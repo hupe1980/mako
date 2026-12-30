@@ -97,8 +97,8 @@ pub mod listenabgleich;
 pub mod profile;
 pub mod summenzeitreihe;
 pub mod zeitreihen;
+pub mod zeitreihentyp;
 pub mod zp_lifecycle;
-pub mod zp_register;
 
 pub use anforderung::{
     ANFORDERUNG_PIDS, AbonnementVorgang, AnforderungCommand, AnforderungData, AnforderungEvent,
@@ -106,11 +106,11 @@ pub use anforderung::{
     WORKFLOW_NAME as ANFORDERUNG_WORKFLOW_NAME,
 };
 pub use bilanzkreisabrechnung::{
-    AUSFALLARBEIT_PIDS, BillingCommand, BillingData, BillingEvent, BillingProjection,
-    BillingRecord, BillingState, Datenstatus, IFTSTA_ABWEISUNG_PID, IFTSTA_DATENSTATUS_PIDS,
-    IFTSTA_PIDS, IFTSTA_PRUEFMITTEILUNG_PIDS, InvalidSzrVersion, MabisBillingWorkflow,
-    Pruefergebnis, RFF_QUALIFIER_VERSION, STS_KATEGORIE_DATENSTATUS, SUMMENZEITREIHE_PID,
-    SzrVersion, VersionRecord, WORKFLOW_NAME as BILLING_WORKFLOW_NAME, ist_zeitreihen_pid,
+    AUSFALLARBEIT_PIDS, BillingCommand, BillingData, BillingEvent, BillingState, Datenstatus,
+    IFTSTA_ABWEISUNG_PID, IFTSTA_DATENSTATUS_PIDS, IFTSTA_PIDS, IFTSTA_PRUEFMITTEILUNG_PIDS,
+    InvalidSzrVersion, MabisBillingWorkflow, Pruefergebnis, RFF_QUALIFIER_VERSION,
+    STS_KATEGORIE_DATENSTATUS, SUMMENZEITREIHE_PID, SzrVersion, VersionRecord,
+    WORKFLOW_NAME as BILLING_WORKFLOW_NAME, ist_zeitreihen_pid,
 };
 pub use clearingliste::{
     CLEARINGLISTE_PIDS, ClearinglisteCommand, ClearinglisteData, ClearinglisteEvent,
@@ -132,6 +132,7 @@ pub use zeitreihen::{
     UnbekannteKategorie, Zeitreihe, aggregationsverantwortung, alle as alle_zeitreihen,
     cav_aus_zeitreihe, cci_aus_rolle, rolle_aus_cci, zeitreihe_aus_cav, zeitreihe_aus_pid,
 };
+pub use zeitreihentyp::{Energierichtung, MaloZeitreihentyp};
 // Canonical balance-group topology IDs (defined in `ids`).
 pub use anforderung::{ABLEHNUNG_PID, all_pids as anforderung_pids};
 pub use ids::{BilanzierungsgebietId, BilanzkreisId, InvalidMabisZaehlpunkt, MabisZaehlpunktId};
@@ -142,7 +143,8 @@ pub use profile::{
     all_pids as profil_pids, issued_profile_key,
 };
 pub use summenzeitreihe::{
-    MABIS_SLOT, SlotResolutionError, SumInterval, Summenzeitreihe, SummenzeitreiheBuilder,
+    MABIS_SLOT, MaloSeriesError, SlotResolutionError, SumInterval, Summenzeitreihe,
+    SummenzeitreiheBuilder, SzrKombination,
 };
 pub use zp_lifecycle::{
     MabisZpLifecycleWorkflow, TAEGLICHE_AAUEZ_ENDE, WORKFLOW_NAME as ZP_LIFECYCLE_WORKFLOW_NAME,

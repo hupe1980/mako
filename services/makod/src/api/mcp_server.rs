@@ -49,7 +49,7 @@
 //! | `wim-geraetewechsel` | Step-by-step guide: WiM Gerätewechsel (meter device change) |
 //! | `msb-preisanfrage` | Step-by-step guide: MSB Preisanfrage (REQOTE/QUOTES PIDs 35001/15001) |
 //! | `wim-gas-anmeldung` | Step-by-step guide: WiM Gas MSB-Wechsel (GMSB Anmeldung approval) |
-//! | `gpke-sperrung` | Step-by-step guide: GPKE Sperrung Strom (disconnection confirmation) |
+//! | `gpke-sperrung` | Step-by-step guide: the NB's side of a Sperr- or Entsperrauftrag, both Sparten |
 
 use std::sync::Arc;
 
@@ -316,13 +316,11 @@ fn rfc3339(stored: String) -> Option<String> {
 pub const DEAD_LETTER_PAGE: usize = 20;
 
 impl DeadLetters {
-    /// The page of `all` (most recent first) and the count of all of them.
-    fn of(all: Vec<mako_engine::store_slatedb::DeadLetterRecord>) -> Self {
-        let gesamt = all.len();
+    /// The most recent records first, beside the count of every one stored.
+    fn of(page: Vec<mako_engine::store_slatedb::DeadLetterRecord>, gesamt: usize) -> Self {
         Self {
-            dead_letters: all
+            dead_letters: page
                 .into_iter()
-                .take(DEAD_LETTER_PAGE)
                 .map(|r| DeadLetter {
                     rejected_at: rfc3339(r.rejected_at),
                     reason_label: r.reason_label,
@@ -1191,7 +1189,12 @@ impl MakodMcpHandler {
 
         match crate::commands_api::in_rolle(
             &effective_role,
-            dispatch_command(&self.state.commands, akteur, &cmd_lower, &p.payload),
+            crate::commands_api::idempotency::in_request(
+                &tenant,
+                &idempotency_key,
+                &fingerprint,
+                dispatch_command(&self.state.commands, akteur, &cmd_lower, &p.payload),
+            ),
         )
         .await
         {
@@ -2076,15 +2079,13 @@ Frist is its own outcome — processd `list_overdue_processes`.",
         >,
     ) -> Result<CallToolResult, McpError> {
         self.require_any_process_read(&parts)?;
-        // The store scans its whole `dr/` key space for any limit, so reading
-        // every record costs what a page did and yields the true total.
-        let all = self
-            .state
-            .process_store
-            .list_dead_letters(usize::MAX)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        serde_json::to_value(DeadLetters::of(all))
+        let store = &self.state.process_store;
+        let (page, gesamt) = tokio::try_join!(
+            store.list_dead_letters(DEAD_LETTER_PAGE),
+            store.count_dead_letters(),
+        )
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        serde_json::to_value(DeadLetters::of(page, gesamt))
             .map(CallToolResult::structured)
             .map_err(|e| McpError::internal_error(e.to_string(), None))
     }
@@ -2366,40 +2367,56 @@ impl MakodMcpHandler {
 
     #[prompt(
         name = "gpke-sperrung",
-        description = "Guided workflow: GPKE Sperrung Strom (LF confirms disconnection execution to NB)"
+        description = "Guided workflow: the NB answers a Sperr- or Entsperrauftrag, reports the act and answers a Stornierung (Strom and Gas)"
     )]
     async fn gpke_sperrung_prompt(&self) -> Vec<PromptMessage> {
+        use mako_engine::sperrung_nb::Baeume;
+        let frist = |pid| {
+            mako_fristen::antwort::antwort_obligation(pid)
+                .map(|o| o.frist.beschreibung())
+                .unwrap_or_default()
+        };
+        let text = format!(
+            "**Sperrprozess — the Netzbetreiber's side**\n\n\
+             Strom: `gpke-sperrung` and `gpke.sperrung.…`, marktrolle `NB`. Gas:\n\
+             `geli-gas-sperrung-nb` and `geli.sperrung.…`, marktrolle `GNB`.\n\n\
+             `processd` keeps this queue and issues the three commands from its\n\
+             `/api/v1/sperr-orders` routes. Call them here only when driving `makod`\n\
+             without it.\n\n\
+             **Step 1 — Find the process.** Call `get_process` with the `malo_id`; every\n\
+             command below takes its `process_id` beside the `malo_id`.\n\n\
+             **Step 2 — Answer the order** (`gpke.sperrung.beantworten`,\n\
+             {frist_auftrag}):\n\
+             `antwortcode`, with `bemerkung` where the code requires a reason and `kosten`\n\
+             beside `A09` on a Sperrauftrag. The code decides between ORDRSP 19116 and\n\
+             19117.\n\n\
+             Sperrauftrag (Strom):\n{sperrauftrag}\n\
+             Entsperrauftrag (Strom):\n{entsperrauftrag}\n\
+             **Step 3 — Report the act** (`gpke.sperrung.ausfuehrung.melden`), one of:\n\
+             - `ergebnis`: {{\"status\": \"executed\", \"completed_at\": \"<RFC 3339>\", \"code\": \"A07\"}}\n\
+             - `ergebnis`: {{\"status\": \"failed\", \"code\": \"<A01–A06, A08>\", \"reason\": \"<why>\"}}\n\
+             - `ergebnis`: {{\"status\": \"refused\", \"code\": \"A01\", \"reason\": \"<the MSB's reason>\"}}\n\n\
+             An Entsperrung reports `A01` when done and `A02` when it failed. The IFTSTA\n\
+             21039 goes to the LF, and after a success to the MSB as well.\n\n\
+             **Step 4 — Answer a Stornierung** (`gpke.sperrung.stornierung.beantworten`,\n\
+             {frist_storno}) with `antwortcode`:\n{stornierung}\n\
+             The LF's own commands are `gpke.sperrung.beauftragen` (17115),\n\
+             `gpke.entsperrung.beauftragen` (17117) and `gpke.sperrung.stornieren` (39000);\n\
+             for Gas the same three under `geli.`, issued as `LFG`.\n\n\
+             **Source:** GPKE Teil 2 Kap. 3.5 (BK6-24-174 Anlage 1b, S. 103–115); BDEW-AWH\n\
+             Sperrprozesse Gas V1.0 Kap. 3.2–3.4; EBD 4.3 Kap. 6.12–6.14 and 18.2–18.4.",
+            frist_auftrag = frist(mako_engine::sperrung_nb::SPERRAUFTRAG_PID),
+            frist_storno = frist(mako_engine::sperrung_nb::STORNIERUNG_PID),
+            sperrauftrag = render_codes(Baeume::STROM.sperrauftrag),
+            entsperrauftrag = render_codes(Baeume::STROM.entsperrauftrag),
+            stornierung = render_codes(Baeume::STROM.stornierung),
+        );
         vec![
             PromptMessage::new_text(
                 Role::User,
-                "The NB has executed a Sperrung (disconnection) for a MaLo. How do I confirm it?",
+                "A Lieferant sent us a Sperrauftrag. How do I answer it and report the outcome?",
             ),
-            PromptMessage::new_text(
-                Role::Assistant,
-                "**GPKE Sperrung — Ausführungsmeldung (GPKE Teil 2 Kap. 3.5)**\n\n\
-                 This is the **NB side**. After the field team has (or has not) carried out the\n\
-                 disconnection, the NB reports the outcome and `makod` dispatches IFTSTA 21039\n\
-                 to the Lieferant.\n\n\
-                 **Step 1 — Retrieve the Sperrung process:**\n\
-                 Call `get_process` with the `malo_id`. Confirm `workflow_name` is\n\
-                 `gpke-sperrung` (the NB-role workflow) and the process is active.\n\n\
-                 **Step 2a — Execution succeeded:**\n\
-                 - command: \"gpke.sperrung.bestaetigen\"\n\
-                 - marktrolle: \"NB\"\n\
-                 - payload: {\"malo_id\": \"<11-digit MaLo>\", \"note\": \"<optional>\"}\n\n\
-                 **Step 2b — Execution failed:**\n\
-                 - command: \"gpke.sperrung.fehlgeschlagen\"\n\
-                 - marktrolle: \"NB\"\n\
-                 - payload: {\"malo_id\": \"<11-digit MaLo>\", \"reason\": \"<why>\"}\n\n\
-                 `reason` is **mandatory** on the failure path — without it the LF waits out\n\
-                 its answer window with no explanation.\n\n\
-                 Note: `processd` issues both commands automatically from its Sperrauftrag\n\
-                 execute/fail endpoints. Call them by hand only when driving `makod` without it.\n\n\
-                 The **LF side** is a different command set: `gpke.sperrung.beauftragen`\n\
-                 (17115), `gpke.entsperrung.beauftragen` (17117), `gpke.sperrung.stornieren`\n\
-                 (ORDCHG 39000) — for Gas the same three under `geli.`, issued as `LFG`.\n\n\
-                 **Source:** GPKE Teil 2 Kap. 3.5 (BK6-24-174 Anlage 1b); ORDERS PIDs 17115/17117, IFTSTA 21039.",
-            ),
+            PromptMessage::new_text(Role::Assistant, text),
         ]
     }
 }
@@ -2790,8 +2807,20 @@ fn next_steps_hint(command: &str) -> String {
                     with the process (GeLi Gas 3.0 Kap. 4.2)."
                 .to_owned();
         }
-        "gpke.sperrung.bestaetigen" | "gpke.sperrung.fehlgeschlagen" => {
-            return "The NB recorded the field report on the addressed supplier order.".to_owned();
+        "gpke.sperrung.beantworten" | "geli.sperrung.beantworten" => {
+            return "The order is answered with ORDRSP 19116 or 19117, as the code decides. A \
+                    confirmed order still owes the act and its report."
+                .to_owned();
+        }
+        "gpke.sperrung.ausfuehrung.melden" | "geli.sperrung.ausfuehrung.melden" => {
+            return "The Auftragsstatus (IFTSTA 21039) goes to the LF, and after a success to the \
+                    MSB as well."
+                .to_owned();
+        }
+        "gpke.sperrung.stornierung.beantworten" | "geli.sperrung.stornierung.beantworten" => {
+            return "The Stornierung is answered with ORDRSP 19128 or 19129, as the code decides. \
+                    A 19128 withdraws the order."
+                .to_owned();
         }
         "geli.sperrung.beauftragen" => (
             "Sperrauftrag sent to the GNB. After its answer the GNB executes within 6 \
@@ -3784,25 +3813,6 @@ mod tool_inventory_tests {
         if let Err(e) = mako_service::mcp_snapshot::compare(&tools, &path) {
             panic!("{e}");
         }
-    }
-
-    /// `gesamt` counts every dead letter, not the page: with 23 recorded the
-    /// page holds 20, the most recent first, and the total says 23.
-    #[test]
-    fn the_dead_letter_total_is_not_the_page() {
-        let all: Vec<_> = (0..23)
-            .rev()
-            .map(|i| mako_engine::store_slatedb::DeadLetterRecord {
-                rejected_at: format!("2026-11-07T10:{i:02}:00Z"),
-                reason_label: "permanent".to_owned(),
-                reason_code: None,
-                reason_detail: format!("record {i}"),
-            })
-            .collect();
-        let view = super::DeadLetters::of(all);
-        assert_eq!(view.gesamt, 23);
-        assert_eq!(view.dead_letters.len(), super::DEAD_LETTER_PAGE);
-        assert_eq!(view.dead_letters[0].reason_detail, "record 22");
     }
 
     /// The tool answers the RFC 3339 instant the engine stores, and nothing

@@ -1,0 +1,58 @@
+{
+  "accountingd": {
+    "untyped": 56,
+    "undescribed": 1
+  },
+  "agentd": {
+    "untyped": 8,
+    "undescribed": 1
+  },
+  "billingd": {
+    "untyped": 18,
+    "undescribed": 3
+  },
+  "edmd": {
+    "untyped": 56,
+    "undescribed": 8
+  },
+  "einsd": {
+    "untyped": 27,
+    "undescribed": 6
+  },
+  "invoicd": {
+    "untyped": 6,
+    "undescribed": 0
+  },
+  "makod": {
+    "untyped": 2,
+    "undescribed": 9
+  },
+  "marktd": {
+    "untyped": 67,
+    "undescribed": 6
+  },
+  "netzbilanzd": {
+    "untyped": 35,
+    "undescribed": 0
+  },
+  "outputd": {
+    "untyped": 0,
+    "undescribed": 0
+  },
+  "portald": {
+    "untyped": 14,
+    "undescribed": 0
+  },
+  "processd": {
+    "untyped": 21,
+    "undescribed": 3
+  },
+  "productd": {
+    "untyped": 25,
+    "undescribed": 0
+  },
+  "vertragd": {
+    "untyped": 57,
+    "undescribed": 0
+  }
+}

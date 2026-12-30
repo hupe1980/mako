@@ -175,25 +175,27 @@ document and each behind the Cedar action `manage-subscription` (the feed:
 | `POST …/{id}/replay` · `POST /api/v1/webhooks/deliveries/{id}/replay` | queue a time window (also events that never had a delivery to the endpoint) or one delivery again |
 | `GET /api/v1/events` | the service's outbox as a feed, in commit order, `type` pattern, keyset-paged |
 
-A delivery carries `webhook-id` (the CloudEvent `id`),
-a per-attempt `webhook-timestamp` and one `v1,` signature per active secret,
-computed with the key the `whsec_` secret encodes, as every Standard Webhooks
-library does. Deliveries of one ordering key — the event's `subject`, unless
-the emitter names another — reach an endpoint in commit order; other keys
-never wait, and a dead-lettered delivery stops holding its key back. A
-`410 Gone` deactivates the endpoint. An API endpoint naming a loopback,
-private or link-local address, as written or as resolved at delivery, is
-refused with `endpoint_url_not_allowed`; redirects are failures. The URL the
-service's config names is the endpoint `default`: listed, delivered to and
-replayable, and refused for writes with `endpoint_config_owned`. An
-in-cluster receiver — another mako service, whose private address the API
-refuses — is a `[[subscriptions.endpoints]]` entry (`name`, `url`, `secret`,
-`event_types`, `extensions`). Removing the entry deactivates the endpoint.
-Choose a name unused by API endpoints. A collision rejects the entire update.
-Each named endpoint requires a signing `secret`, which can be `env:VAR`.
-For rotation, pair `previous_secret` with `previous_secret_until` (for example
-`"2027-01-15T12:00:00Z"`). Both keys sign each delivery before that instant.
-After the cutoff, remove both rotation fields.
+A delivery carries `webhook-id` (the CloudEvent `id`), a per-attempt
+`webhook-timestamp` and one `v1,` signature per active secret, as every Standard
+Webhooks library computes it.
+
+- **Order.** Deliveries of one ordering key (the event's `subject`, unless the
+  emitter names another) reach an endpoint in commit order. Other keys never
+  wait, and a dead-lettered delivery stops holding its key back.
+- **Refused addresses.** An API endpoint naming a loopback, private or link-local
+  address, as written or as resolved at delivery, is refused with
+  `endpoint_url_not_allowed`. Redirects are failures, and a `410 Gone`
+  deactivates the endpoint.
+- **Endpoints from the config.** The URL the service's config names is the
+  endpoint `default`: listed, delivered to and replayable, and refused for writes
+  with `endpoint_config_owned`. An in-cluster receiver is a
+  `[[subscriptions.endpoints]]` entry (`name`, `url`, `secret`, `event_types`,
+  `extensions`) under a name no API endpoint uses; a collision rejects the whole
+  update. Removing the entry deactivates the endpoint.
+- **Secrets.** Each named endpoint requires a signing `secret`, which can be
+  `env:VAR`. For rotation, pair `previous_secret` with `previous_secret_until`
+  (for example `"2027-01-15T12:00:00Z"`): both keys sign until that instant.
+  Remove both fields afterwards.
 
 A partner
 credential sees only its own endpoints, and they receive only events whose
@@ -307,6 +309,7 @@ that list** — an unmapped type is delivered to nobody.
 | WiM 21029, 21030/21031 | Ersteinbau iMS, sending gMSB | `de.mako.engine.process.initiated` → `de.mako.engine.process.answered` on A02/A03/A04 → `de.mako.engine.process.completed` when all LF/NB notices are queued. A01 completes on receipt. |
 | WiM 21029 | Ersteinbau iMS, receiving wMSB | `de.mako.engine.process.initiated` on receipt → `de.mako.engine.process.completed` when the wMSB queues its answer. |
 | WiM 21029 | Ersteinbau iMS, receiving LF or NB | `de.mako.engine.process.completed` on receipt with `data.answer_context = "informational"`. |
+| WiM 17011 | Auftrag Änderung der Technik, receiving MSB | `de.mako.engine.process.initiated` → `de.mako.engine.process.answered` when the MSB confirms with 19005 → `de.mako.engine.process.completed` with `outcome` `executed` or `failed` after the visit. A refusal (19006) completes at once with `rejected`. |
 | Steuerungsauftrag | MSB confirms execution of a load reduction | `de.mako.vpp.dispatch.confirmed` → `billingd` |
 | GeLi Gas 44001–44006 | Lieferbeginn Gas (LFN-initiated) | `de.mako.engine.process.initiated` → `de.mako.engine.aperak.accepted` → `de.mako.engine.process.completed` |
 | GeLi Gas 44016–44018 | Kündigung Lieferbeginn Gas (LFN ↔ LFA) | same |
@@ -397,7 +400,7 @@ The [event catalogue](@/docs/reference/events.md) links the native schema for ea
 | `de.mako.engine.aperak.rejected` | A counterparty's APERAK Fehlermeldung (BGM 313 or a reported `ERC`) arrived | as `aperak.accepted`, plus `error_code` (the first `ERC`, also in `makoerc`) |
 | `de.mako.engine.antwortfrist.abgelaufen` | The counterparty let the business Antwortfrist lapse | Deadline label and ID, with the due instant or the supplier-change context |
 | `de.mako.engine.contrl.received` | A counterparty's CONTRL arrived | `{message_ref, interchange_ref, accepted, action_code, sender, receiver, process_resolved}`; `accepted` is `UCI` DE 0083 = `7` „Übertragung bestätigt", `4` is the rejection (CONTRL MIG 2.0b, UCI); attached to a process as the APERAK is, from the `UCI` interchange reference or a `UCM` message reference |
-| `de.mako.engine.process.answered` | The gMSB received a decision and still owes its LF/NB notices. | MeLo, peer MP-ID, `answer_context`, `antwortcode` and `codeliste`. [Event schema](https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.answered.json) |
+| `de.mako.engine.process.answered` | A request has its answer and work is still due: the gMSB owes its LF/NB notices, the NB the Sperrung, the MSB the visit of a 17011. | The location, peer MP-ID, `answer_context`, `antwortcode` and `codeliste`. [Event schema](https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.answered.json) |
 | `de.mako.engine.process.completed` | A workflow ended. Read its verdict from `data.outcome`, `data.accepted` and the response PID in `makopid`. A confirmed Gas cancellation (44023) has `accepted: true` and `outcome: "cancelled"`. | The workflow result, such as the supplier decision, delivered meter readings or invoice outcome |
 | `de.mako.engine.process.failed` | A Marktnachricht of the process was given up — its delivery budget ran out or the failure is permanent — so the counterparty never received it | `{reason, undelivered_message_id, undelivered_message_type, recipient, pid?}`; `reason` is also `makofailreason` |
 | `de.mako.engine.malo.identified` | MaLo-ID lookup resolved | `tx_id`, `malo_id`, `nb_mp_id`, `sender_market_partner_id`, `tenant_id` |
@@ -565,6 +568,9 @@ stable value per business request — your ERP order or correlation ID. `makod`
 stores the accepted response for **24 hours** and replays it verbatim on a
 retry, with no second dispatch. The same key with a *different* command or
 payload is `422 idempotency_key_reuse`.
+
+A crash after the command committed but before its response was stored loses
+only the response: the retry finds the process its first attempt opened.
 
 ```json
 // 422 — the key already belongs to a different request.

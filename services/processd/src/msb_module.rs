@@ -55,6 +55,7 @@
 
 use tracing::{info, warn};
 
+use crate::freigabe::{ApprovalReason, ApprovalReasonCode};
 use crate::pg::approval::{ApprovalQueueEntry, PgApprovalQueue};
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -340,7 +341,7 @@ pub enum MsbDecisionOutcome {
     /// Requires a human.
     Escalate {
         /// What the operator has to establish.
-        reason: String,
+        reason: ApprovalReason,
     },
 }
 
@@ -358,7 +359,9 @@ impl From<mako_pruefung::msb::MsbEntscheidung> for MsbDecisionOutcome {
                 abweichender_termin: r.antwort.abweichender_termin,
                 kuendigungsfrist: None,
             },
-            E::Escalate { reason } => Self::Escalate { reason },
+            E::Escalate { reason } => Self::Escalate {
+                reason: ApprovalReason::of_check(&reason, None),
+            },
         }
     }
 }
@@ -431,10 +434,7 @@ async fn evaluate(
     if matches!(payload.pid, 55_168 | 44_168) {
         let Some(zuordnungsende) = payload.prozessdatum else {
             return Ok(MsbDecisionOutcome::Escalate {
-                reason: format!(
-                    "Zur Messlokation {} fehlt das Zuordnungsende (DTM+76) der Verpflichtungsanfrage.",
-                    payload.melo_id
-                ),
+                reason: ApprovalReasonCode::AssignmentEndMissing.into(),
             });
         };
         if let Some(frist) = mako_pruefung::msb::pruefe_verpflichtungsanfrage_frist(
@@ -446,11 +446,7 @@ async fn evaluate(
             return Ok(frist.into());
         }
         return Ok(MsbDecisionOutcome::Escalate {
-            reason: format!(
-                "Verpflichtungsanfrage zur Messlokation {}: Entscheide, ob der gMSB übernimmt \
-                 oder der MSBA weiterverpflichtet wird.",
-                payload.melo_id
-            ),
+            reason: ApprovalReasonCode::DefaultOperatorChoice.into(),
         });
     }
 
@@ -459,25 +455,19 @@ async fn evaluate(
     // without them would confirm a Zuordnungsbeginn nobody checked.
     let Some(prozessdatum) = payload.prozessdatum else {
         return Ok(MsbDecisionOutcome::Escalate {
-            reason: format!(
-                "Die Nachricht zur Messlokation {} trägt kein SG4 DTM+76 — ohne \
-                 Zuordnungsbeginn/-ende ist die Mindestvorlaufzeit nicht prüfbar",
-                payload.melo_id
-            ),
+            reason: ApprovalReasonCode::ProcessDateMissing.into(),
         });
     };
 
     // A MeLo-less order names no object the tree can be run against.
     if payload.melo_id.is_empty() {
         return Ok(MsbDecisionOutcome::Escalate {
-            reason: match &payload.geraetenummer {
-                Some(nr) => format!(
-                    "Die Nachricht nennt keine Messlokation, nur das Gerät {nr}. Suche die \
-                     Messlokation dazu und gib sie mit der Antwort an."
-                ),
-                None => "Die Nachricht nennt keine Messlokation, nur eine Anschrift. Suche die \
-                         Messlokation dazu und gib sie mit der Antwort an."
-                    .to_owned(),
+            reason: {
+                let reason = ApprovalReason::from(ApprovalReasonCode::MeterLocationMissing);
+                match &payload.geraetenummer {
+                    Some(device) => reason.with("device", device),
+                    None => reason,
+                }
             },
         });
     }
@@ -525,11 +515,8 @@ async fn evaluate(
                 .is_some_and(mako_wim::geraetewechsel::ist_aufhebung) =>
         {
             Ok(MsbDecisionOutcome::Escalate {
-                reason: format!(
-                    "Der MSB hebt seine zukünftige Zuordnung zur Messlokation {} ab {prozessdatum} \
-                     auf. Prüfe, ob das der bestätigte Zuordnungsbeginn ist.",
-                    payload.melo_id
-                ),
+                reason: ApprovalReason::from(ApprovalReasonCode::AssignmentRevocation)
+                    .with("date", prozessdatum.to_string()),
             })
         }
         55_051 | 44_051 => {
@@ -575,12 +562,8 @@ async fn evaluate(
         }
 
         pid => Ok(MsbDecisionOutcome::Escalate {
-            reason: format!(
-                "PID {pid} ({}) hat keine automatisierbare Entscheidungsregel — die Antwort ist \
-                 innerhalb von {} Werktagen fällig",
-                msb_wechsel_process_name(pid),
-                mako_wim::antwort_frist_werktage(pid).unwrap_or(0),
-            ),
+            reason: ApprovalReason::from(ApprovalReasonCode::NoCheckRule)
+                .finding(format!("PID {pid} has no automatic decision rule")),
         }),
     }
 }
@@ -604,10 +587,8 @@ fn mit_kuendigungsfrist(
                 .and_then(mako_engine::payload::Kuendigungsfrist::rollierend_monate);
             if frist.is_none() {
                 return MsbDecisionOutcome::Escalate {
-                    reason: format!(
-                        "{reason}. Die Kündigungsfrist des Vertrags fehlt, ohne sie geht die \
-                         Ablehnung Z12 nicht heraus."
-                    ),
+                    reason: ApprovalReason::from(ApprovalReasonCode::NoticePeriodMissing)
+                        .finding(reason),
                 };
             }
             MsbDecisionOutcome::Reject {
@@ -888,15 +869,12 @@ async fn dispatch(
                     cfg,
                     payload,
                     queue,
-                    format!(
-                        "{} — die Prüfung ergibt Bestätigung {antwortcode} für {}",
-                        if braucht_stammdaten {
-                            "Die Bestätigung braucht die Stammdaten der Messlokation"
-                        } else {
-                            "auto_accept ist aus"
-                        },
-                        msb_wechsel_process_name(payload.pid)
-                    ),
+                    if braucht_stammdaten {
+                        ApprovalReasonCode::DeviceMasterDataRequired
+                    } else {
+                        ApprovalReasonCode::AcceptHeld
+                    }
+                    .into(),
                     Some(answer_body(
                         payload,
                         antwortcode,
@@ -941,7 +919,7 @@ async fn dispatch(
             warn!(
                 process_id = %payload.process_id,
                 pid = payload.pid,
-                reason,
+                ?reason,
                 "processd MSB: Eskalation — in die Freigabewarteschlange gestellt"
             );
             enqueue(cfg, payload, queue, reason.clone(), None).await
@@ -1044,7 +1022,7 @@ async fn enqueue(
     cfg: &MsbModuleConfig,
     payload: &MsbWechselPayload,
     queue: &PgApprovalQueue,
-    reason: String,
+    reason: ApprovalReason,
     answer: Option<serde_json::Value>,
 ) -> anyhow::Result<()> {
     let (approve, reject) = (
@@ -1056,10 +1034,7 @@ async fn enqueue(
         payload.process_id,
         payload.pid as i32,
         payload.malo_id.clone(),
-        format!(
-            "{reason} (Antwortfrist {}: {})",
-            window.deadline, window.source
-        ),
+        reason_in_tree(reason, entscheidungsbaum(payload.pid)),
         window.expires_at,
         cfg.tenant.clone(),
         "msb-module",
@@ -1075,14 +1050,11 @@ async fn enqueue(
     Ok(())
 }
 
-/// Human-readable name for a WiM MSB-Wechsel PID, for operator-facing reasons.
-fn msb_wechsel_process_name(pid: u32) -> &'static str {
-    match pid {
-        55_039 | 44_039 => "Kündigung MSB",
-        55_042 | 44_042 => "Anmeldung MSB",
-        55_051 | 44_051 => "Ende MSB",
-        55_168 | 44_168 => "Verpflichtungsanfrage",
-        _ => "unknown MSB-Wechsel process",
+/// An undecided check names the Entscheidungsbaum of its PID.
+fn reason_in_tree(reason: ApprovalReason, ebd: Option<&str>) -> ApprovalReason {
+    match ebd {
+        Some(ebd) if reason.code == ApprovalReasonCode::CheckUndecided => reason.with("ebd", ebd),
+        _ => reason,
     }
 }
 
@@ -1148,7 +1120,10 @@ pub async fn handle_preisanfrage_reqote(
         process_id,
         pid as i32,
         None,
-        format!("REQOTE {document} · {sender} → {receiver} · {location}"),
+        ApprovalReason::from(ApprovalReasonCode::QuoteRequested)
+            .with("document", document)
+            .with("sender", sender)
+            .with("location", location),
         window.expires_at,
         tenant.to_owned(),
         "msb-module",
@@ -1707,7 +1682,8 @@ mod tests {
         let MsbDecisionOutcome::Escalate { reason } = outcome else {
             panic!("a known MSBN without a Rahmenvertrag must escalate, got {outcome:?}")
         };
-        assert!(reason.contains("§ 9 Abs. 1 Nr. 3 MsbG"), "{reason}");
+        let finding = reason.finding.expect("the check's text");
+        assert!(finding.contains("§ 9 Abs. 1 Nr. 3 MsbG"), "{finding}");
         assert_eq!(
             stub.asked.lock().unwrap().len(),
             1,
@@ -1851,7 +1827,8 @@ mod tests {
             let MsbDecisionOutcome::Escalate { reason } = outcome else {
                 panic!("{grund}: {outcome:?}")
             };
-            assert!(reason.contains("Zuordnungsbeginn"), "{reason}");
+            assert_eq!(reason.code, ApprovalReasonCode::AssignmentRevocation);
+            assert_eq!(reason.params["date"], "2026-03-04");
         }
     }
 
@@ -1923,8 +1900,9 @@ mod tests {
         let MsbDecisionOutcome::Escalate { reason } = outcome else {
             panic!("a contract to be adapted must escalate, got {outcome:?}")
         };
-        assert!(reason.contains("anzupassen"), "{reason}");
-        assert!(reason.contains("Tenor 15"), "{reason}");
-        assert!(!reason.contains("Kein Vertrag"), "{reason}");
+        let finding = reason.finding.expect("the check's text");
+        assert!(finding.contains("anzupassen"), "{finding}");
+        assert!(finding.contains("Tenor 15"), "{finding}");
+        assert!(!finding.contains("Kein Vertrag"), "{finding}");
     }
 }

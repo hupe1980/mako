@@ -1,7 +1,7 @@
 //! Individuelle Netzentgelte — §19 Abs. 2 StromNEV.
 //!
 //! Two forms, both agreed between Netzbetreiber and Letztverbraucher and both
-//! subject to BNetzA oversight (BK4-22-089, as amended):
+//! subject to BNetzA oversight (BK4-13-739):
 //!
 //! - **Atypische Netznutzung** (Satz 1): the customer's annual peak predictably
 //!   falls in the network's low-load windows. The individual charge must not be
@@ -14,11 +14,18 @@
 //!   8 000 h.
 //!
 //! The floors are statutory — they are in the ordinance text itself, not only
-//! in the Beschlusskammer's methodology. What BK4-22-089 adds is *how* the
+//! in the Beschlusskammer's methodology. What BK4-13-739 adds is *how* the
 //! reduced charge is derived (the physikalischer Pfad); this crate does not
 //! derive it — the agreed percentage arrives as an input, and the engine's job
 //! is to apply it to the right positions and to refuse to let it silently fall
 //! below the floor.
+//!
+//! BK4-22-089 decides something else: which reductions and increases of the
+//! load stay out of the Benutzungsstundenzahl and the Mindeststromverbrauch of
+//! Sätze 2–4. Tenorziffer 18 of GBK-25-01-1#3 (22.12.2026) re-enacts its
+//! Tenorziffern 1 to 5 for 01.01.2027–31.12.2028 (Rn. 973). The hours and the
+//! energy an agreement states are those after that adjustment; the crate does
+//! not compute it.
 //!
 //! ## What the reduction applies to
 //!
@@ -100,7 +107,7 @@ pub struct Sect19Vereinbarung {
     /// §19 Abs. 2 Satz 5 makes a Vereinbarung subject to a **Genehmigung** of
     /// the Regulierungsbehörde; Satz 7 reduces that to a written **Anzeige**
     /// where a Festlegung under §29 Abs. 1 EnWG has concretised the criteria,
-    /// which BK4-22-089 does. One or the other always exists, so an agreement
+    /// which BK4-13-739 does. One or the other always exists, so an agreement
     /// carrying neither reference is one the settlement reports.
     pub genehmigung: Option<String>,
 }

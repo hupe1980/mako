@@ -751,6 +751,9 @@ pub fn router(handler: Arc<MakodApiHandler>) -> Router {
 /// handler that needs a caller refuses, because nothing distinguishes a proxy's
 /// assertion from a value the client set itself.
 ///
+/// `signers` are the SM-PKI certificates a request's content signature must be
+/// issued under.
+///
 /// Health routes are deliberately **not** included: the caller merges them
 /// afterwards so that Kubernetes probes stay reachable without a token.
 pub fn build_app(
@@ -758,12 +761,13 @@ pub fn build_app(
     auth: Option<WebdiensteAuthState>,
     max_body_bytes: usize,
     trust_client_mp_id_header: bool,
+    signers: crate::transport::sm_pki::SignerTrust,
 ) -> Router {
     let routes = router(handler)
         // Innermost, so the handlers only ever see a request whose signature
         // verified.
         .layer(axum::middleware::from_fn_with_state(
-            max_body_bytes,
+            (max_body_bytes, signers),
             content_signature_middleware,
         ))
         .layer(axum::extract::DefaultBodyLimit::max(max_body_bytes))
@@ -805,14 +809,18 @@ pub const HEADER_BDEW_CERT: &str = "x-bdew-cert";
 /// `initialTransactionId` header; the signature, the digest and
 /// the signer's certificate travel in [`HEADER_BDEW_SIGNATURE`],
 /// [`HEADER_BDEW_DIGEST`] and [`HEADER_BDEW_CERT`]. A request carrying a
-/// signature that does not verify against the certificate it names is refused
-/// with `401` — a forged or altered order never reaches the workflow.
+/// signature that does not verify against the certificate it names, or whose
+/// certificate no configured SM-PKI CA issued, is refused with `401` — a forged
+/// or altered order never reaches the workflow.
 ///
 /// What this checks and what it does not:
 ///
 /// - The signature is checked against the public key of the certificate in
-///   [`HEADER_BDEW_CERT`]. That certificate's SM-PKI chain is not validated
-///   here; the mTLS-terminating proxy authenticates the caller.
+///   [`HEADER_BDEW_CERT`], which must be issued under the configured root and
+///   Sub-CAs and be inside its validity. Where a proxy names the calling
+///   Marktpartner, the certificate's OU must name the same one: anyone in the
+///   SM-PKI holds a certificate, only the caller holds the caller's. Revocation
+///   is not checked.
 /// - The signed URI is rebuilt as `https://{Host}{path?query}`, the URL the
 ///   caller addressed through the proxy.
 /// - A request carrying no signature at all is refused with `401`: Kap. 3.3
@@ -820,7 +828,10 @@ pub const HEADER_BDEW_CERT: &str = "x-bdew-cert";
 ///   signiert", so an unsigned order is never one a counterparty sent under
 ///   the Regelungen.
 pub async fn content_signature_middleware(
-    axum::extract::State(max_body_bytes): axum::extract::State<usize>,
+    axum::extract::State((max_body_bytes, signers)): axum::extract::State<(
+        usize,
+        crate::transport::sm_pki::SignerTrust,
+    )>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -872,7 +883,14 @@ pub async fn content_signature_middleware(
             .path_and_query()
             .map_or("/", axum::http::uri::PathAndQuery::as_str)
     );
-    let key = match verifying_key_from_rfc9440(&cert) {
+    let key = match der_from_rfc9440(&cert).and_then(|der| {
+        signers.check(
+            &der,
+            caller_mp_id().as_deref(),
+            std::time::SystemTime::now(),
+        )?;
+        energy_api::transport::content_security::certificate_key(&der).map_err(|e| e.to_string())
+    }) {
         Ok(k) => k,
         Err(e) => return refuse(e),
     };
@@ -953,7 +971,7 @@ impl ContentSigning {
         let cert_der = base64::engine::general_purpose::STANDARD
             .decode(body)
             .map_err(|e| format!("signing certificate is not a PEM CERTIFICATE: {e}"))?;
-        let named = verifying_key_from_rfc9440(&cs::cert_header_value(&cert_der))?;
+        let named = cs::certificate_key(&cert_der).map_err(|e| e.to_string())?;
         if named != *key.verifying_key() {
             return Err("the signing certificate names a different key".to_owned());
         }
@@ -987,21 +1005,18 @@ pub(crate) fn verifying_key_from_cert_pem(
         .map_err(|e| e.to_string())
 }
 
-/// The verifying key of the certificate in an RFC 9440 §2.1 header value — the
-/// DER, standard Base64, between colons.
-fn verifying_key_from_rfc9440(
-    value: &str,
-) -> Result<energy_api::transport::content_security::ContentVerifyingKey, String> {
+/// The certificate in an RFC 9440 §2.1 header value: the DER, standard Base64,
+/// between colons.
+fn der_from_rfc9440(value: &str) -> Result<Vec<u8>, String> {
     use base64::Engine as _;
     let inner = value
         .trim()
         .strip_prefix(':')
         .and_then(|v| v.strip_suffix(':'))
         .ok_or_else(|| format!("{HEADER_BDEW_CERT} is not an RFC 9440 byte sequence"))?;
-    let der = base64::engine::general_purpose::STANDARD
+    base64::engine::general_purpose::STANDARD
         .decode(inner)
-        .map_err(|e| format!("{HEADER_BDEW_CERT} Base64: {e}"))?;
-    energy_api::transport::content_security::certificate_key(&der).map_err(|e| e.to_string())
+        .map_err(|e| format!("{HEADER_BDEW_CERT} Base64: {e}"))
 }
 
 /// The `subjectPublicKeyInfo` of a DER X.509 certificate (RFC 5280 §4.1):

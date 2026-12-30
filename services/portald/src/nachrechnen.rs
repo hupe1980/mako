@@ -38,7 +38,7 @@ pub const LIMIT_PER_MINUTE: u32 = 30;
 /// rotating addresses.
 pub const GLOBAL_LIMIT_PER_MINUTE: u32 = 600;
 
-/// The window key every request also counts against.
+/// The window key every admitted request also counts against.
 const GLOBAL: &str = "*";
 
 /// How the page addresses the reader.
@@ -59,12 +59,14 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    /// Count one request from `key` and against the global window; `false`
-    /// once either is over its limit.
+    /// Count one request from `key`; `false` once the client or all clients
+    /// together are over the limit.
+    ///
+    /// A request its own window refuses does not count against the global one:
+    /// otherwise a single client spends the page for everybody.
     pub fn admit(&self, key: &str, now: Instant) -> bool {
-        let global = self.count(GLOBAL, now) <= GLOBAL_LIMIT_PER_MINUTE;
-        let own = self.count(key, now) <= LIMIT_PER_MINUTE;
-        global && own
+        self.count(key, now) <= LIMIT_PER_MINUTE
+            && self.count(GLOBAL, now) <= GLOBAL_LIMIT_PER_MINUTE
     }
 
     fn count(&self, key: &str, now: Instant) -> u32 {
@@ -489,6 +491,18 @@ mod tests {
             "another peer has its own window"
         );
         assert!(l.admit("203.0.113.7", t + Duration::from_secs(61)));
+    }
+
+    /// Whoever keeps asking after the refusal spends their own window, not the
+    /// one all other readers share.
+    #[test]
+    fn a_refused_client_does_not_spend_the_global_window() {
+        let l = Limiter::default();
+        let t = Instant::now();
+        for _ in 0..GLOBAL_LIMIT_PER_MINUTE * 2 {
+            l.admit("203.0.113.7", t);
+        }
+        assert!(l.admit("198.51.100.9", t));
     }
 
     #[test]

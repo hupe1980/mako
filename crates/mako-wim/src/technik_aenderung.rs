@@ -420,6 +420,44 @@ pub struct AuftragKopf {
     pub beauftragung: String,
     /// Single day from DTM+203 or interval from DTM+469/472 (ORDERS AHB 1.1b Kap. 4.12, pp. 83–84).
     pub requested_period: Option<ExecutionPeriod>,
+    /// `SG29 PIA+5+<code>:Z11` — the ordered Produkt-Codes: what is to be done
+    /// on site ([`MESSLOKATION_PRODUKTE`] names the direct ones).
+    #[serde(default)]
+    pub produkte: Vec<String>,
+}
+
+impl EingangData {
+    /// The notice of a lifecycle step on this order: the field work it asks
+    /// for, and what came of it.
+    fn notiz(&self, kind: &'static str, extra: serde_json::Value) -> PendingOutbox {
+        let mut data = serde_json::json!({
+            "pid": self.orders_pid.as_u32(),
+            "sparte": "STROM",
+            "own_role": "MSB",
+            "own_mp_id": self.kopf.empfaenger,
+            "partner_mp_id": self.sender,
+            "document_number": self.kopf.dokumentennummer,
+            "answer_context": "owed",
+            "melo_id": self.location_id,
+            "produkte": self.kopf.produkte,
+        });
+        if let Some(data) = data.as_object_mut() {
+            if let Some(period) = self.kopf.requested_period {
+                data.insert(
+                    "fruehestens_am".to_owned(),
+                    period.first_day.to_string().into(),
+                );
+                data.insert(
+                    "spaetestens_am".to_owned(),
+                    period.last_day.to_string().into(),
+                );
+            }
+            if let serde_json::Value::Object(extra) = extra {
+                data.extend(extra);
+            }
+        }
+        PendingOutbox::new(kind, "", data)
+    }
 }
 
 /// Current state of a WiM Technikänderung process.
@@ -629,6 +667,14 @@ impl CommandPayload for TechnikAenderungCommand {}
 
 // ── The MSB's answer ──────────────────────────────────────────────────────────
 
+/// The Marktrolle of the party that ordered, as a notice names it.
+const fn marktrolle(besteller: mako_pruefung::codes::TechnikBesteller) -> &'static str {
+    match besteller {
+        mako_pruefung::codes::TechnikBesteller::Netzbetreiber => "NB",
+        mako_pruefung::codes::TechnikBesteller::Lieferant => "LF",
+    }
+}
+
 /// The MSB's ORDRSP 19005 / 19006 to a received 17011 (ORDRSP AHB 1.1b Kap.
 /// 4.12, S. 50–53): `BGM` the ORDERS' DE 1001, `DTM+203` the ORDERS'
 /// Ausführungsdatum on a `Z12` Auftrag (`[83]`), `SG1 RFF+ON` its DE 1004,
@@ -742,9 +788,19 @@ fn antwort(
         message_ref,
         execution,
     };
+    let mut outbox = outbox;
+    let entscheidung = serde_json::json!({
+        "besteller": marktrolle(besteller),
+        "antwortcode": event.antwort().map(|a| a.code),
+        "codeliste": tree,
+    });
     let Some(confirmed) = execution else {
+        let mut data = entscheidung;
+        data["outcome"] = "rejected".into();
+        outbox.push(eingang.notiz("ProcessCompleted", data).caused_by(0));
         return Ok(WorkflowOutput::with_outbox(vec![event], outbox));
     };
+    outbox.push(eingang.notiz("ProcessAnswered", entscheidung).caused_by(0));
     let obligation = match art {
         TechnikBeauftragung::DirekteBeauftragung => {
             mako_fristen::vorlauf::vorlauf("wim.scheitern-aenderung-technik")
@@ -1013,19 +1069,31 @@ impl Workflow for WimTechnikAenderungWorkflow {
                         "not an ORDERS the MSB receives in the Technikänderung: {orders_pid}",
                     )));
                 }
-                let mut events = vec![TechnikAenderungEvent::AuftragEingegangen {
+                let eingang = EingangData {
                     orders_pid,
                     sender,
                     location_id,
                     message_ref,
                     kopf,
+                };
+                let notiz = eingang.notiz("ProcessInitiated", serde_json::Value::Null);
+                let mut events = vec![TechnikAenderungEvent::AuftragEingegangen {
+                    orders_pid,
+                    sender: eingang.sender,
+                    location_id: eingang.location_id,
+                    message_ref: eingang.message_ref,
+                    kopf: eingang.kopf,
                 }];
                 if !validation_passed {
                     events.push(TechnikAenderungEvent::AuftragUngueltig {
                         reason: validation_errors.join("; "),
                     });
+                    return Ok(events.into());
                 }
-                Ok(events.into())
+                Ok(WorkflowOutput::with_outbox(
+                    events,
+                    vec![notiz.caused_by(0)],
+                ))
             }
 
             TechnikAenderungCommand::SendAntwort {
@@ -1109,16 +1177,19 @@ impl Workflow for WimTechnikAenderungWorkflow {
                         state.label(),
                     ));
                 };
+                // A visit after the confirmed period is reported with its real
+                // day: WiM Strom Teil 1 Kap. 3.3.1.2 Nr. 5 (S. 54) and the AWH
+                // Änderung der Technik V1.1 Kap. 2.1.2 Nr. 6 (S. 10) count the
+                // report's Frist from the period's last day and bound no visit.
                 if eingang.sender != recipient
                     || eingang.kopf.empfaenger != msb.as_str()
                     || field_report.trim().is_empty()
                     || field_report.trim() != field_report
                     || visit_on > recorded_on
                     || visit_on < confirmed.period.first_day
-                    || visit_on > confirmed.period.last_day
                 {
                     return Err(WorkflowError::rejected(
-                        "the field report must document a visit in this confirmed order’s period and name its parties",
+                        "the field report must document a visit from the confirmed order’s first day on and name its parties",
                     ));
                 }
                 let location = eingang
@@ -1154,6 +1225,18 @@ impl Workflow for WimTechnikAenderungWorkflow {
                     };
                     outbox.push(PendingOutbox::typed(recipient.as_str(), &payload).caused_by(0));
                 }
+                outbox.push(
+                    eingang
+                        .notiz(
+                            "ProcessCompleted",
+                            serde_json::json!({
+                                "besteller": marktrolle(confirmed.ordering_party),
+                                "outcome": if failure_pid.is_some() { "failed" } else { "executed" },
+                                "besuch_am": visit_on.to_string(),
+                            }),
+                        )
+                        .caused_by(0),
+                );
                 Ok(WorkflowOutput::with_outbox(
                     vec![TechnikAenderungEvent::ExecutionRecorded {
                         field_report,
@@ -1243,6 +1326,7 @@ mod eingang_tests {
                     first_day: time::macros::date!(2027 - 01 - 01),
                     last_day: time::macros::date!(2027 - 01 - 01),
                 }),
+                produkte: vec!["9991000002305".to_owned()],
             },
             validation_passed: true,
             validation_errors: vec![],
@@ -1353,6 +1437,11 @@ mod eingang_tests {
         assert_eq!(p["antwort_codeliste"], "E_0249");
         assert_eq!(p["document_code"], "Z12");
         assert_eq!(p["order_reference"], "TECH-4711");
+        let notiz = &out.outbox[1];
+        assert_eq!(&*notiz.message_type, "ProcessAnswered");
+        assert_eq!(notiz.payload["antwortcode"], "A02");
+        assert_eq!(notiz.payload["fruehestens_am"], "2027-01-01");
+        assert_eq!(notiz.payload["produkte"][0], "9991000002305");
         assert_eq!(p["ausfuehrungsdatum"], "2027-01-01");
         assert_eq!(p["sender"], "9900555000005");
         assert_eq!(
@@ -1372,6 +1461,7 @@ mod eingang_tests {
         .expect("refused");
         assert_eq!(out.outbox[0].payload["pid"], ABLEHNUNG_PID);
         assert_eq!(out.outbox[0].payload["antwort_codeliste"], "E_0250");
+        assert_eq!(out.outbox[1].payload["outcome"], "rejected");
         use mako_engine::payload::OutboundPayload as _;
         let typed = mako_engine::payload::OrdrspPayload::from_payload(&out.outbox[0].payload)
             .expect("an ORDRSP payload");
@@ -1441,7 +1531,7 @@ mod eingang_tests {
                 assert!(
                     WimTechnikAenderungWorkflow::handle(
                         state,
-                        report(TechnikDurchfuehrung::Erfolgreich, date!(2027 - 04 - 03))
+                        report(TechnikDurchfuehrung::Erfolgreich, date!(2027 - 03 - 15))
                     )
                     .is_err()
                 );
@@ -1453,17 +1543,35 @@ mod eingang_tests {
                 )
                 .is_err()
             );
+            // A visit after the period is reported with the day it took place.
+            let late = WimTechnikAenderungWorkflow::handle(
+                &lapsed,
+                report(TechnikDurchfuehrung::Erfolgreich, date!(2027 - 04 - 06)),
+            )
+            .unwrap();
+            let late = late
+                .outbox
+                .iter()
+                .find(|o| &*o.message_type == "ProcessCompleted")
+                .unwrap();
+            assert_eq!(late.payload["besuch_am"], "2027-04-06");
             for outcome in [
                 TechnikDurchfuehrung::Erfolgreich,
                 TechnikDurchfuehrung::KeinZugang,
             ] {
                 let sent =
                     WimTechnikAenderungWorkflow::handle(&lapsed, report(outcome, visit)).unwrap();
+                let (notizen, berichte): (Vec<_>, Vec<_>) = sent
+                    .outbox
+                    .iter()
+                    .partition(|o| &*o.message_type == "ProcessCompleted");
+                assert_eq!(notizen.len(), 1);
+                assert_eq!(notizen[0].payload["besuch_am"], "2027-04-02");
                 assert_eq!(
-                    sent.outbox.len(),
+                    berichte.len(),
                     usize::from(outcome != TechnikDurchfuehrung::Erfolgreich)
                 );
-                if let Some(notice) = sent.outbox.first() {
+                if let Some(notice) = berichte.first() {
                     assert_eq!(notice.payload["pid"], pid);
                     assert_eq!(notice.payload["antwort_code"], "A01");
                     assert_eq!(notice.payload["receiver"], "9900000000003");

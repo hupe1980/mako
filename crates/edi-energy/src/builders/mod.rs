@@ -279,6 +279,30 @@ macro_rules! emit_comp {
 // The macros reach the sibling builder modules through textual scope — they
 // are defined above the `mod` declarations, so no re-export is needed.
 
+/// Write `FTX+<4451>+++<C108>`, the text split into the five `an..512`
+/// components the MIG gives DE 4440 (IFTSTA MIG 2.1, ORDRSP MIG 1.4c). A longer
+/// text is refused: cut, the counterparty reads a reason nobody wrote.
+#[cfg(any(feature = "iftsta", feature = "ordrsp"))]
+fn write_text(
+    writer: &mut edifact::MessageBuilder,
+    qualifier: &str,
+    text: &str,
+) -> Result<(), crate::Error> {
+    let chars: Vec<char> = text.chars().collect();
+    let chunks: Vec<String> = chars.chunks(512).map(|c| c.iter().collect()).collect();
+    if chunks.len() > 5 {
+        return Err(crate::Error::Serialize(format!(
+            "FTX+{qualifier} carries at most 2560 characters, the text has {}",
+            chars.len()
+        )));
+    }
+    let chunks: Vec<&str> = chunks.iter().map(String::as_str).collect();
+    let elements: [&[&str]; 4] = [&[qualifier], &[""], &[""], &chunks];
+    writer
+        .write_composites("FTX", &elements)
+        .map_err(crate::Error::write)
+}
+
 /// Write one logical FTX value, using the five DE 4440 slots for SM-PKI names.
 #[cfg(any(feature = "reqote", feature = "utilmd"))]
 #[must_use = "the name may not fit in C108"]

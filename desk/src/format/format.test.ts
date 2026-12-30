@@ -8,10 +8,10 @@ import {
   vorschlagText,
 } from "./bilanz";
 import type { BusinessDate, Decimal, Instant } from "./brands";
-import { formatBusinessDate, formatInstant, formatInstantUtc } from "./date";
+import { berlinZeitpunkt, formatBusinessDate, formatInstant, formatInstantUtc } from "./date";
 import { faktenZumCode, faktKoerper, readMasterData } from "./fakt";
 import { band, distance, seit } from "./frist";
-import { formatCent, formatDecimal, formatEuro } from "./money";
+import { formatCent, formatDecimal, formatEuro, parseBetrag } from "./money";
 
 const instant = (s: string) => s as Instant;
 
@@ -22,6 +22,20 @@ describe("dates (tests run with TZ=America/New_York, see test-setup.ts)", () => 
 
   it("renders a business date without moving it a day", () => {
     expect(formatBusinessDate("2026-01-01" as BusinessDate)).toBe("01.01.2026");
+  });
+
+  it("reads what a person types as the Berlin clock, on both sides of the change", () => {
+    const utc = (s: string) => {
+      const at = berlinZeitpunkt(s);
+      return at && new Date(at).toISOString();
+    };
+    expect(utc("2026-07-01T14:05")).toBe("2026-07-01T12:05:00.000Z");
+    expect(utc("2026-12-01T14:05")).toBe("2026-12-01T13:05:00.000Z");
+    // 29.03.2026: the clock goes from 02:00 to 03:00, so 02:30 never was.
+    expect(utc("2026-03-29T02:30")).toBeNull();
+    // 25.10.2026: 02:30 is shown twice; the first is Sommerzeit.
+    expect(utc("2026-10-25T02:30")).toBe("2026-10-25T00:30:00.000Z");
+    expect(utc("")).toBeNull();
   });
 
   it("renders a Lieferbeginn instant as Berlin midnight in winter", () => {
@@ -212,5 +226,22 @@ describe("faktKoerper", () => {
     });
     for (const invalid of ["3.250,5", "-1", "1e3", "abc"])
       expect(faktKoerper(fakten, { vorjahresverbrauch_kwh: invalid })).toEqual({});
+  });
+});
+
+describe("an amount a person types", () => {
+  it("reads the German style and refuses what is ambiguous or no amount", () => {
+    for (const [eingabe, betrag] of [
+      ["45", "45"],
+      ["45,5", "45.5"],
+      ["1.234,56", "1234.56"],
+      [" 1234,56 ", "1234.56"],
+      ["45.50", null],
+      ["1.23,4", null],
+      ["1,234", null],
+      ["-3", null],
+      ["", null],
+    ] as const)
+      expect(parseBetrag(eingabe), eingabe).toBe(betrag);
   });
 });

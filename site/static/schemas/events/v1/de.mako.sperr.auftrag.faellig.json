@@ -20,6 +20,10 @@
       "type": "string",
       "description": "The ordering Lieferant's MP-ID."
     },
+    "sparte": {
+      "$ref": "#/$defs/Sparte",
+      "description": "`STROM` or `GAS`: whose technician goes."
+    },
     "order_type": {
       "$ref": "#/$defs/OrderType",
       "description": "`sperrung` or `entsperrung`."
@@ -31,6 +35,14 @@
       ],
       "description": "`DTM+203` — the fixed day the Lieferant requires.",
       "format": "date"
+    },
+    "ausfuehrung_um": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The hour of that day, RFC 3339, where the Lieferant fixes one.",
+      "format": "date-time"
     },
     "fruehestens_am": {
       "type": [
@@ -72,8 +84,10 @@
     "external_ref",
     "malo_id",
     "lf_mp_id",
+    "sparte",
     "order_type",
     "ausfuehrung_am",
+    "ausfuehrung_um",
     "fruehestens_am",
     "ausfuehrung_faellig_am",
     "arbeitszeit",
@@ -84,6 +98,13 @@
   "title": "AuftragFaellig",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "Sparte": {
+      "type": "string",
+      "enum": [
+        "STROM",
+        "GAS"
+      ]
+    },
     "OrderType": {
       "oneOf": [
         {

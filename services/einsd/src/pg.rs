@@ -196,6 +196,15 @@ pub struct AnlageUpsertRequest {
     /// is settled under the Solarspitzengesetz §51 regime and its anzulegender
     /// Wert rises by 0,6 ct/kWh.
     pub sect51_optin_erklaert_am: Option<String>,
+    /// § 3 Nr. 36b EEG — the day the operator declared to the Netzbetreiber
+    /// that the plant runs as a Nulleinspeiseanlage (ISO 8601). From
+    /// 01.01.2027 § 52 Abs. 1 Nr. 1 and 9 then charge nothing (§ 100 Abs. 10
+    /// EEG).
+    #[serde(default)]
+    pub nulleinspeisung_erklaert_am: Option<String>,
+    /// The first day the plant no longer runs as one (ISO 8601).
+    #[serde(default)]
+    pub nulleinspeisung_beendet_am: Option<String>,
     /// § 100 Abs. 7 EEG 2023 — whether the plant had a claim to the
     /// Einspeisevergütung on 31.12.2020. `POST_EEG_SPOT` requires `true`.
     #[serde(default)]
@@ -436,10 +445,18 @@ pub struct AnlageRow {
     #[schema(value_type = Option<String>, format = Date)]
     pub imesys_rollout_datum: Option<Date>,
     pub pilot_wind_basis: Option<String>,
-    // §100: date the Solarspitzengesetz opt-in was declared (Textform to the NB)
+    // § 102 EEG 2027: the day the operator declared §§ 51 and 51a applicable
     #[schemars(with = "Option<String>", extend("format" = "date"))]
     #[schema(value_type = Option<String>, format = Date)]
     pub sect51_optin_erklaert_am: Option<Date>,
+    /// § 3 Nr. 36b EEG — the day the Nulleinspeisung was declared.
+    #[schemars(with = "Option<String>", extend("format" = "date"))]
+    #[schema(value_type = Option<String>, format = Date)]
+    pub nulleinspeisung_erklaert_am: Option<Date>,
+    /// The first day the plant no longer runs as a Nulleinspeiseanlage.
+    #[schemars(with = "Option<String>", extend("format" = "date"))]
+    #[schema(value_type = Option<String>, format = Date)]
+    pub nulleinspeisung_beendet_am: Option<Date>,
     /// § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
     pub verguetungsanspruch_ende_2020: Option<bool>,
     // §21c notification tracking
@@ -595,6 +612,24 @@ pub async fn upsert_anlage(
         .map(|s| Date::parse(s, &Iso8601::DEFAULT))
         .transpose()
         .context("parse sect51_optin_erklaert_am")?;
+    let nulleinspeisung_erklaert_am = req
+        .nulleinspeisung_erklaert_am
+        .as_deref()
+        .map(|s| Date::parse(s, &Iso8601::DEFAULT))
+        .transpose()
+        .context("parse nulleinspeisung_erklaert_am")?;
+    let nulleinspeisung_beendet_am = req
+        .nulleinspeisung_beendet_am
+        .as_deref()
+        .map(|s| Date::parse(s, &Iso8601::DEFAULT))
+        .transpose()
+        .context("parse nulleinspeisung_beendet_am")?;
+    if let Some(ende) = nulleinspeisung_beendet_am {
+        anyhow::ensure!(
+            nulleinspeisung_erklaert_am.is_some_and(|ab| ab < ende),
+            "nulleinspeisung_beendet_am needs an earlier nulleinspeisung_erklaert_am"
+        );
+    }
 
     let fernsteuerbarkeit_datum = req
         .fernsteuerbarkeit_datum
@@ -722,6 +757,7 @@ pub async fn upsert_anlage(
                sect51_optin_erklaert_am, sect9_fernsteuerbarkeit, fernsteuerbarkeit_datum,
                sect9_begrenzung_60, wechselrichterleistung_va,
                gebotstermin, feed_in_contract, verguetungsanspruch_ende_2020,
+               nulleinspeisung_erklaert_am, nulleinspeisung_beendet_am,
                updated_at
            ) VALUES (
                $1, $2, $3, $4, $5, $6,
@@ -741,6 +777,7 @@ pub async fn upsert_anlage(
                $41, $42, $43,
                $47, $48,
                $49, $52, $53,
+               $54, $55,
                now()
            )
            ON CONFLICT (tr_id, tenant) DO UPDATE SET
@@ -796,6 +833,8 @@ pub async fn upsert_anlage(
                einspeiser_id             = EXCLUDED.einspeiser_id,
                feed_in_contract          = EXCLUDED.feed_in_contract,
                verguetungsanspruch_ende_2020 = EXCLUDED.verguetungsanspruch_ende_2020,
+               nulleinspeisung_erklaert_am = EXCLUDED.nulleinspeisung_erklaert_am,
+               nulleinspeisung_beendet_am = EXCLUDED.nulleinspeisung_beendet_am,
                notes                     = EXCLUDED.notes,
                is_biogas_sect51b         = EXCLUDED.is_biogas_sect51b,
                zuschlag_erloeschen_datum = EXCLUDED.zuschlag_erloeschen_datum,
@@ -857,6 +896,8 @@ pub async fn upsert_anlage(
     .bind(kwk_verbindliche_bestellung) // $51
     .bind(&req.feed_in_contract) // $52
     .bind(req.verguetungsanspruch_ende_2020) // $53
+    .bind(nulleinspeisung_erklaert_am) // $54
+    .bind(nulleinspeisung_beendet_am) // $55
     .execute(pool)
     .await
     .map_err(|e| {
@@ -950,26 +991,6 @@ pub async fn list_anlagen(
     .context("list eeg_anlagen")
 }
 
-/// Plants whose `foerderendedatum` is within `horizon_days` of today.
-pub async fn list_expiring(
-    pool: &PgPool,
-    tenant: &str,
-    horizon_days: i32,
-) -> anyhow::Result<Vec<AnlageRow>> {
-    sqlx::query_as::<_, AnlageRow>(
-        r"SELECT * FROM eeg_anlagen
-          WHERE tenant = $1
-            AND status = 'aktiv'
-            AND foerderendedatum BETWEEN heute() AND heute() + ($2 * INTERVAL '1 day')
-          ORDER BY foerderendedatum ASC",
-    )
-    .bind(tenant)
-    .bind(horizon_days)
-    .fetch_all(pool)
-    .await
-    .context("list_expiring")
-}
-
 /// Expiring plants that have not been alerted yet.
 ///
 /// The alert worker sweeps every six hours over a 180-day window, so without
@@ -1058,6 +1079,8 @@ pub struct SettleInput {
     /// Marktlokation of the plant — the Anlagenbetreiber, recipient of the §14 UStG
     /// Gutschrift (the Gutschriftverfahren has the NB *issue* the document).
     pub malo_id: String,
+    /// MaStR-Nummer of the plant, which the Gutschrift states (§ 26 Abs. 3 EEG 2027).
+    pub mastr_nummer: Option<String>,
     pub billing_year: i16,
     pub billing_month: i16,
     pub einspeisemenge_kwh: Option<Decimal>,
@@ -1188,8 +1211,9 @@ pub struct SettleInput {
     /// §51 Abs. 3 EEG: calendar days of an unreported negative-price period on
     /// the Ausfallvergütung. Zero when the figure was established.
     pub sect51_abs3_unreported_days: u32,
-    /// §100 EEG: when the Solarspitzengesetz opt-in takes effect, if it does.
-    pub sect51_optin_wirksam_ab: Option<Date>,
+    /// The plant's § 102 declaration runs for this month
+    /// ([`crate::settle::sect102_optin`]).
+    pub sect102_optin: bool,
     /// § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
     pub verguetungsanspruch_ende_2020: Option<bool>,
     /// §3 EEG 2023: plant lifecycle type (Erstinbetriebnahme / Wiederinbetriebnahme / Repowering …).
@@ -1352,11 +1376,13 @@ async fn load_aw_reductions(
             SELECT 1 FROM eeg_regionalnachweise
              WHERE tr_id = $1 AND tenant = $2
                AND effective_from <= $3
-               AND (effective_until IS NULL OR effective_until >= $3))",
+               AND COALESCE(effective_until, $4) >= $3)",
     )
     .bind(tr_id)
     .bind(tenant)
     .bind(billing_date)
+    // An open-ended record ends with the last generation a Nachweis can cover.
+    .bind(eeg_billing::aw_reductions::SECT53B_LETZTER_TAG)
     .fetch_one(&mut *conn)
     .await
     .context("load §53b Regionalnachweis periods")?;
@@ -1817,8 +1843,8 @@ fn parse_kwk_verwendung(s: &str) -> anyhow::Result<eeg_billing::KwkVerwendung> {
 ///
 /// ## Settlement-engine rules driven by the returned struct
 ///
-/// - **§ 39i Abs. 1 EEG 2023**: a plant holding a Zuschlag whose Getreide- und
-///   Mais-Anteil exceeds the Höchstanteil for its Gebotstermin has no § 19
+/// - **§ 39i Abs. 1**: a plant holding a Zuschlag whose Getreide- und
+///   Mais-Anteil exceeds the Höchstanteil of the calendar year has no § 19
 ///   Abs. 1 claim, and the settlement returns `KeinAnspruch` (EUR 0).
 /// - **§ 44 EEG 2023 Güllekleinanlage**: `ist_guellebonusanlage = true` is
 ///   recorded in the audit position label. The Güllekleinanlage
@@ -1868,7 +1894,7 @@ fn derive_biomasse(anlage: &AnlageRow) -> Option<eeg_billing::biomasse::BiomassS
         getreide_mais_anteil,
         anlage.leistung_kwp,
         // § 39i Abs. 1 conditions only a claim „durch einen Zuschlag erworben";
-        // two of its Nummern read the Gebotstermin, two the award year, so the
+        // up to 2026 two of its Nummern read the Gebotstermin, two the award year, so the
         // Zuschlag needs both (`run_settlement` refuses a half-recorded one).
         anlage
             .gebotstermin
@@ -2109,6 +2135,8 @@ pub struct SettleOverrides {
     pub ausfallverguetung: crate::sect52::AusfallverguetungNutzung,
     /// See [`SettleInput::gehalten`].
     pub gehalten: bool,
+    /// See [`SettleInput::sect102_optin`].
+    pub sect102_optin: bool,
     /// `[policy] sect52_aufrechnung = "aufrechnen"` — see
     /// [`SettleInput::sect52_aufrechnen`].
     pub sect52_aufrechnen: bool,
@@ -2224,6 +2252,7 @@ pub fn build_settle_input(
         kwk_bimschg_genehmigung: anlage.kwk_bimschg_genehmigung,
         kwk_verbindliche_bestellung: anlage.kwk_verbindliche_bestellung,
         sanktion: None, // derived from mastr_registriert in run_settlement
+        mastr_nummer: anlage.mastr_nummer.clone(),
         mastr_registriert: anlage.mastr_registriert,
         kwh_during_negative_epex: overrides.kwh_during_negative_epex,
         inbetriebnahme: Some(anlage.inbetriebnahme),
@@ -2271,12 +2300,8 @@ pub fn build_settle_input(
         imesys_rollout_datum: anlage.imesys_rollout_datum,
         pilot_wind_basis: parse_pilot_wind_basis(anlage.pilot_wind_basis.as_deref())?,
         sect51_abs3_unreported_days: overrides.sect51_abs3_unreported_days,
-        // §100 EEG: the declaration alone does nothing — it starts running at the
-        // turn of the year after the plant's iMSys went in.
         verguetungsanspruch_ende_2020: anlage.verguetungsanspruch_ende_2020,
-        sect51_optin_wirksam_ab: anlage.sect51_optin_erklaert_am.and_then(|erklaert| {
-            eeg_billing::negativpreis::optin_wirksam_ab(erklaert, anlage.imesys_rollout_datum)
-        }),
+        sect102_optin: overrides.sect102_optin,
         inbetriebnahme_typ: anlage.inbetriebnahme_typ.clone(),
         // §§42–44 EEG 2023: derive biomass fuel composition from the three typed
         // DB columns. `None` for non-biomass plants.
@@ -2409,7 +2434,16 @@ fn build_gutschrift(
         // document.
         aussteller: Some(input.tenant.clone()), // NB issues the Gutschrift
         empfaenger: Some(input.malo_id.clone()), // Anlagenbetreiber
+        mastr_nummer: input.mastr_nummer.clone(),
     };
+    // The claim exists without the number, so the payment is not held for it.
+    if header.mastr_nummer_fehlt() {
+        tracing::warn!(
+            tr_id = %input.tr_id, gutschrift = %nummer,
+            "einsd: plant has no mastr_nummer — its Gutschrift lacks the number § 26 Abs. 3 \
+             EEG 2027 requires; record it through …/mastr-registrierung"
+        );
+    }
 
     match settlement_to_gutschrift_with_document(output, vat, &header) {
         Ok((rechnung, doc)) => {
@@ -2746,9 +2780,12 @@ pub async fn run_settlement(
         input.negative_price_quarter_hours = Some(0);
     }
     // § 39i Abs. 1 Satz 1: a tendered Biogasanlage's Getreide-und-Mais share is
-    // capped by the Gebotstermin (Nr. 2, 3) or the award year (Nr. 1, 4). Missing
-    // either date, or named by two Nummern at different shares, the cap is not
-    // decided here.
+    // capped, up to 2026, by the Gebotstermin (Nr. 2, 3) or the award year
+    // (Nr. 1, 4). Missing either date, or named by two Nummern at different
+    // shares, the cap is not decided here. From 2027 the cap reads no date
+    // (§ 100 Abs. 11 EEG 2027); the engine still needs the Zuschlag to apply it,
+    // so only a share inside it settles without one.
+    let sect39i_jahr = i32::from(input.billing_year);
     if input
         .biomasse
         .as_ref()
@@ -2759,20 +2796,26 @@ pub async fn run_settlement(
         )
     {
         match input.gebotstermin.zip(input.zuschlag_datum) {
+            None if sect39i_jahr >= eeg_billing::SECT39I_EEG_2027_AB
+                && input.biomasse.as_ref().is_some_and(|b| {
+                    b.getreide_mais_anteil <= eeg_billing::SECT39I_HOECHSTANTEIL_EEG_2027
+                }) => {}
             None => {
                 return Err(crate::settle::Verweigert(format!(
                     "Anlage {}: Biogasanlage mit Zuschlag ohne gebotstermin und zuschlag_datum — \
-                     § 39i Abs. 1 Satz 1 EEG 2023 bemisst den Höchstanteil an Getreidekorn und \
-                     Mais nach beiden",
+                     § 39i Abs. 1 Satz 1 EEG begrenzt für sie den Anteil von Getreidekorn und Mais",
                     input.tr_id
                 ))
                 .into());
             }
             Some((gebotstermin, erteilt_am))
-                if eeg_billing::sect39i_mehrdeutig(eeg_billing::Zuschlag39 {
-                    gebotstermin,
-                    erteilt_am,
-                }) =>
+                if eeg_billing::sect39i_mehrdeutig(
+                    eeg_billing::Zuschlag39 {
+                        gebotstermin,
+                        erteilt_am,
+                    },
+                    sect39i_jahr,
+                ) =>
             {
                 return Err(crate::settle::Verweigert(format!(
                     "Anlage {}: Gebotstermin {gebotstermin} und Zuschlag vom {erteilt_am} fallen \
@@ -3282,8 +3325,7 @@ pub async fn run_settlement(
         pilot_wind_basis: input.pilot_wind_basis,
         // §51 Abs. 3 EEG: the Ausfallvergütung reporting duty.
         sect51_abs3_unreported_days: input.sect51_abs3_unreported_days,
-        // §100 EEG: a Bestandsanlage that opted into the Solarspitzengesetz regime.
-        sect51_optin_wirksam_ab: input.sect51_optin_wirksam_ab,
+        sect102_optin: input.sect102_optin,
         marktwert_kategorie: None,
         // § 147 AO / GoBD: the engine labels the audit positions differently for
         // a correction, so it has to be told it is one rather than inferring a
@@ -4694,6 +4736,15 @@ pub async fn record_regionalnachweis(
     effective_from: time::Date,
     effective_until: Option<time::Date>,
 ) -> anyhow::Result<uuid::Uuid> {
+    let letzter = eeg_billing::aw_reductions::SECT53B_LETZTER_TAG;
+    if effective_until.unwrap_or(effective_from) > letzter {
+        return Err(crate::settle::Verweigert(format!(
+            "Anlage {tr_id}: Regionalnachweis bis {} — für Strom, der nach dem {letzter} erzeugt \
+             wird, wird keiner ausgestellt (§ 101 Abs. 1 Satz 1 EEG 2027)",
+            effective_until.unwrap_or(effective_from)
+        ))
+        .into());
+    }
     sqlx::query_scalar(
         r"INSERT INTO eeg_regionalnachweise
               (tr_id, tenant, nachweis_ref, effective_from, effective_until)

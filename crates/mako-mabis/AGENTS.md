@@ -28,12 +28,6 @@
   with `zp_antwort_ist_zustimmung`; an uncatalogued tree answers `None` and must
   be refused, not defaulted to Ablehnung. `A12` is the Zustimmung of `E_0020`
   and an Ablehnung in `E_0071` — the pair is the whole discriminator.
-- `zp_register::ZpRegister` folds the lifecycle streams into *which MaBiS-ZP are
-  activated now*, which no single process knows: an Aktivierung and the
-  Deaktivierung that ends it are two streams. A family with no Antwort PID (the
-  tägliche AAÜZ is one) activates on `Erfasst` alone — counting only confirmed
-  answers would report zero active Zählpunkte for exactly the series BK6-23-241
-  Tenorziffer 5 repeals on 30.09.2026.
 
 ## Cross-crate rules
 

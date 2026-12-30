@@ -46,7 +46,8 @@ Port: **`:9480`**
   invoice rendering belong to the services that own them. `portald` validates
   request *shape* and relays their verdicts unchanged.
 - **Degrade a tile, not the screen.** On the dashboard, a field is `null` when
-  its upstream is unconfigured or has no data.
+  its upstream is unconfigured or has no data. One whose upstream failed is
+  `null` and named in `unavailable`.
 
 ---
 
@@ -61,17 +62,36 @@ header.
 
 | `vertragd` answers | `portald` answers |
 |---|---|
-| `2xx` with a `customer_id` | the request proceeds |
+| `2xx` with the customer and their supply periods | the request proceeds |
 | `401` or `404`, or no bearer token on the request | `401` |
 | `403` | `403` |
-| unreachable, `5xx`, or `2xx` without a `customer_id` | `503` |
+| unreachable, `5xx`, or an incomplete `2xx` | `503` |
 
 Every customer-scoped handler takes the `PortalAuthCtx` only `auth::authorize`
 returns; `tests/it/authorization_guard.rs` fails if any handler answers a
-refusing `vertragd` with upstream data. `…/invoices/{record_id}/download` also
-compares the record's `malo_id` with the
-authorised one. Starting without `vertragd_url` is refused unless
+refusing `vertragd` with upstream data. Starting without `vertragd_url` is refused unless
 `allow_insecure_no_auth = true`.
+
+### The customer's own supply {#own-supply}
+
+A Marktlokation had other customers before this one, and `edmd`, `billingd`,
+`accountingd` and `outputd` hold their data under the same `malo_id`. `portald`
+therefore reads only through functions that take the authorised context with its
+supply periods:
+
+| Data | What the customer gets |
+|---|---|
+| Lastgang, meter summary | the days of their own uninterrupted supply, whatever range is asked for |
+| Invoices and the download | the records of their own contracts (`vertrags_nr`) |
+| Documents | those naming their Kundennummer or one of their invoice numbers |
+| Balance, account statement | cut to their supply, without the balance the account carried into it |
+| Abschlag, supply status, plants, `PUT /sepa` | only while their supply is running |
+
+Before Lieferbeginn the customer sees the contract, their contact details and
+their documents; everything else answers `409 supply_not_started`. After the
+last supplied day it is `409 supply_ended`, and a period without own supply is
+`404 no_supply_in_period`. Where nobody else was ever contracted at the
+Marktlokation, invoices, documents and account are read by `malo_id` alone.
 
 **One route without a customer session:** `GET /nachrechnen/{token}`. The
 verify token printed on the invoice is the credential, and all it reaches is
@@ -92,8 +112,8 @@ All paths are prefixed `/api/v1/portal/{malo_id}`.
 | Method | Path | Upstream |
 |--------|------|----------|
 | `GET` | `/dashboard` | `marktd` · `accountingd` · `billingd` · `edmd` — five reads, concurrently |
-| `GET` | `/lastgang?from=&to=` | `edmd` — BO4E `Lastgang` array |
-| `GET` | `/invoices?limit=&outcome=` | `billingd` — page size defaults to 24, clamped to 1–100 |
+| `GET` | `/lastgang?from=&to=` | `edmd` — BO4E `Lastgang` array; dates `YYYY-MM-DD`, both inclusive. The last 31 days without `from`, two years at most |
+| `GET` | `/invoices?limit=&outcome=` | `billingd` — page size defaults to 24, clamped to 1–100; only issued invoices, never one the risk gate withholds; `outcome` is one of `dispatched`, `paid`, `partial`, `disputed`, `cancelled` |
 | `GET` | `/invoices/{record_id}/download` | `billingd` — the EN 16931 CII XML of the stored model (`GET /billing/{id}/xrechnung`); BT-24 declares the XRechnung CIUS only on the B2G path |
 | `GET` | `/dokumente?kind=&limit=` | `outputd` — the **document inbox**: what was issued and sent. `kind` is an allowlist (`INVOICE`, `MAHNUNG`, `PREISANPASSUNG`); page size defaults to 50, clamped to 1–200 |
 | `GET` | `/dokumente/{document_id}` | `outputd` — the bytes as issued; opening it records the portal read receipt |
@@ -104,7 +124,7 @@ All paths are prefixed `/api/v1/portal/{malo_id}`.
 | `GET` | `/versorgung` | `marktd` — supply state |
 | `GET` | `/vertrag` | `vertragd` — active supply contract |
 | `GET` | `/kuendigungsfrist` | `vertragd` — reachable end dates per reason |
-| `POST` | `/tarifwechsel` | `vertragd` |
+| `POST` | `/tarifwechsel` | `vertragd` — `{"angebot_id", "wirksamkeit", "grund"}`: the customer accepts a frozen `productd` offer and names no product |
 | `POST` | `/kuendigen` | `vertragd` |
 | `GET` | `/kontakt` | `vertragd` — DSGVO Art. 15; read it before a `PUT`, which replaces the `Geschaeftspartner` whole. Projected: operator notes and the ERP key are left out |
 | `PUT` | `/kontakt` | `vertragd` — DSGVO Art. 16. `geschaeftspartner` crosses [the BO4E gate](@/docs/architecture/domain-model.md#the-bo4e-gate) here, so a mistyped enum is a `422` naming the field |
@@ -128,7 +148,7 @@ name and an `error_id` the log line carries; its own error text stays in the
 log. A `4xx` refusal from `vertragd` or `accountingd` on a write is relayed
 with its status and body, because it names the rule the customer ran into (a
 notice period, a contract state, an IBAN check). A record, document or
-contract that does not exist, or belongs to another Marktlokation, is `404`.
+contract that does not exist, or is not this customer's, is `404`.
 
 ### Invoices and documents are two different lists
 
@@ -143,20 +163,25 @@ Kundennummer.
 ## Rechnung nachrechnen {#nachrechnen}
 
 `GET /nachrechnen/{token}` (no `/api/v1/portal` prefix, no sign-in) renders
-billingd's `POST /api/v1/billing/nachrechnen` (the token in the body; billingd admits it only from
-the service key it names `portald`, which `billingd_api_key` carries) as one HTML page that needs
-no script: the verdict („Stimmt überein ✓" or „Weicht ab"), the
-Rechnungsnummer, the period, the masked MaLo-ID, the total, then each line with
-its arithmetic and inputs and each total. The page identifies which check fails — arithmetic, invoice seal or charge evidence. It shows no name and no address.
-Mobile first, light and dark from the reader's system setting, German,
-addressed as `nachrechnen_anrede` says (`sie`, the default, or `du` — set it to
-outputd's `[policy] anrede`). An unknown, malformed or revoked token answers
-the same `404`. Each client address may ask 30 times a minute, all clients
-together 600 (`429` beyond). The client address is the TCP peer; behind a
-reverse proxy list it in `trusted_proxies`, and only then is the last entry of
-its `X-Forwarded-For` taken. The route's metrics label is its template, so a
-token never reaches `/metrics`.
-billingd issues the token; see [billingd](@/docs/services/billingd.md#nachrechnen).
+billingd's `POST /api/v1/billing/nachrechnen` as one HTML page that needs no
+script. [billingd](@/docs/services/billingd.md#nachrechnen) issues the token and
+admits the request only from the service key it names `portald`
+(`billingd_api_key`).
+
+- **Shown.** The verdict („Stimmt überein ✓" or „Weicht ab"), the
+  Rechnungsnummer, the period, the masked MaLo-ID, each line with its arithmetic
+  and inputs, and the totals. A failure names its check: arithmetic, invoice seal
+  or charge evidence. No name and no address appear.
+- **Address.** `nachrechnen_anrede` is `sie` (the default) or `du`; set it to
+  outputd's `[policy] anrede`.
+- **Unknown token.** An unknown, malformed or revoked token answers the same
+  `404`. The route's metrics label is its template, so a token never reaches
+  `/metrics`.
+- **Limits.** 30 requests a minute per client address and 600 for all clients
+  together, `429` beyond. A request refused by a client's own window does not
+  count against the shared one.
+- **Client address.** The TCP peer. Behind a reverse proxy list it in
+  `trusted_proxies`; only then is the last entry of its `X-Forwarded-For` taken.
 
 ---
 
@@ -174,9 +199,15 @@ concurrently and returns one object:
   "balance":       { "balance_ct": -4500, "currency": "EUR" },
   "last_invoice":  [ { "id": "…", "total_brutto_eur": "126.14" } ],
   "meter_summary": { "arbeitsmenge_kwh": "312.5", "sparte": "STROM" },
-  "vorauszahlung": { "betrag_ct": 8900, "naechste_faelligkeit": "2026-07-01" }
+  "vorauszahlung": { "betrag_ct": 8900, "naechste_faelligkeit": "2026-07-01" },
+  "unavailable": []
 }
 ```
+
+`unavailable` names each field whose upstream did not answer or answered with
+an error, for example `["balance", "vorauszahlung"]` while `accountingd` is down.
+Show those as „derzeit nicht verfügbar", never as „kein Saldo". A field that is
+`null` and not named there has nothing to show.
 
 ---
 
@@ -184,7 +215,7 @@ concurrently and returns one object:
 
 ### Notice periods live in `vertragd`
 
-`portald` validates the date format only. Whether a `lieferende` or
+`portald` validates the request's shape only. Whether a `lieferende` or
 `wirksamkeit` is reachable depends on Vertragsart, Haushaltskunde status (§ 3
 Nr. 57 EnWG) and the reason — § 20 Abs. 1 StromGVV/GasGVV in the
 Grundversorgung, § 41b Abs. 5 EnWG on a move, § 41 Abs. 5 Satz 4 EnWG after a

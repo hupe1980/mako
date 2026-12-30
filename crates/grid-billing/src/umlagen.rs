@@ -5,7 +5,7 @@
 //! | Levy | Basis | Funds |
 //! |---|---|---|
 //! | Aufschlag für besondere Netznutzung (§19 StromNEV-Umlage) | §19 Abs. 2 StromNEV, EnFG | reduced individual network charges |
-//! | Offshore-Netzumlage | §17f EnWG, EnFG | offshore connection cost and compensation |
+//! | Offshore-Netzumlage | §17f EnWG until 31.12.2026, §17i EnWG after, EnFG | offshore connection cost and compensation |
 //! | KWKG-Umlage | §26 KWKG, EnFG | the KWK-Zuschlag paid to CHP operators |
 //!
 //! All three are set annually by the Übertragungsnetzbetreiber and published

@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use processd::sperr::model::OrderType;
+use processd::sperr::model::{OrderType, Sparte};
 use processd::sperr::pg::{self, CreateOrderRequest, Treffpunkt};
 use sqlx::PgPool;
 use tower::ServiceExt as _;
@@ -57,9 +57,12 @@ fn order() -> CreateOrderRequest {
     CreateOrderRequest {
         malo_id: "51238696012".to_owned(),
         lf_mp_id: "9900012345678".to_owned(),
+        sparte: Sparte::Strom,
         order_type: OrderType::Sperrung,
-        process_id: Some(format!("proc-{}", uuid::Uuid::new_v4().simple())),
+        process_id: None,
+        beauftragt_at: None,
         ausfuehrung_am: Some(mako_fristen::heute() + time::Duration::days(7)),
+        ausfuehrung_um: None,
         fruehestens_am: None,
         arbeitszeit: None,
         treffpunkt: Treffpunkt {

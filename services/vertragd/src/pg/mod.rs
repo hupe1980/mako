@@ -32,7 +32,7 @@ pub use gdpr::{GdprExportRow, anonymize_kunde, gdpr_export};
 pub use kunden::{
     CreateKundeInput, KundeListRow, PortalWrite, RechnungsempfaengerRow, UpdateKundeInput,
     UpsertIdentitaetInput, deactivate_identitaet_by_sub, fetch_identitaet_by_sub, fetch_kunde,
-    fetch_kunde_by_sub, fetch_person, fetch_rechnungsempfaenger_by_ggv,
+    fetch_kunde_by_sub, fetch_occupancy, fetch_person, fetch_rechnungsempfaenger_by_ggv,
     fetch_rechnungsempfaenger_by_malo, fetch_rechnungsempfaenger_by_rahmenvertrag,
     fetch_zahlungsinformation, list_identitaeten, list_kunden, rechnungsempfaenger_of,
     update_kunde, update_letzter_login, upsert_ggv_betreiber, upsert_identitaet, upsert_kunde,
@@ -58,7 +58,7 @@ pub use sect14a::{
 };
 pub(crate) use vertraege::close_due_supply;
 pub use vertraege::{
-    BillingCandidateRow, CreateKomponenteInput, CreateRahmenvertragInput,
+    AngebotTarifwechselInput, BillingCandidateRow, CreateKomponenteInput, CreateRahmenvertragInput,
     CreateVersorgungsvertragInput, InsertedKomponente, InsertedVertrag, KuendigungInput,
     KuendigungResult, KundeAnmeldedaten, PortfolioItemRow, RahmenvertragMaloRow, StornierungError,
     TarifwechselInput, WiderrufResult, beende_komponenten, billing_candidates_in_window,

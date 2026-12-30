@@ -262,6 +262,13 @@ impl Daemon for Accountingd {
             )
     }
 
+    fn operations(cfg: &Arc<config::AccountingdConfig>, ctx: &ServiceContext) -> Router {
+        Router::new()
+            .route("/accountingd/metrics", get(handlers::metrics))
+            .layer(Extension(Arc::clone(cfg)))
+            .layer(Extension(ctx.pool().clone()))
+    }
+
     async fn build(
         cfg: Arc<config::AccountingdConfig>,
         ctx: ServiceContext,
@@ -365,17 +372,15 @@ impl Daemon for Accountingd {
         let (documented, doc) = crate::openapi::api_router();
         let app = Router::new()
             .merge(documented)
-            .merge(mako_service::openapi::serve(doc))
+            .merge(mako_service::openapi::serve_with_mcp(
+                doc,
+                include_str!("../mcp.snapshot.json"),
+            ))
             // ── Readiness and operator posture: GET /admin/einrichtung (Cedar
             // `read-config`) and GET /api/v1/policy (Cedar `read-policy`) ──────
             .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
             // ── CloudEvent ingest ──────────────────────────────────────────────────
             .route("/webhook", post(handlers::ingest_webhook))
-            // Not `/metrics`: `mako_service::run` mounts that itself, and
-            // merging two routers that both claim `GET /metrics` panics while
-            // the router is assembled — i.e. at startup. The ledger gauges get
-            // their own path, the way `invoicd` and `processd` already do.
-            .route("/accountingd/metrics", get(handlers::metrics))
             .layer(Extension(Arc::clone(&cfg)))
             .layer(Extension(
                 cfg.makod_url

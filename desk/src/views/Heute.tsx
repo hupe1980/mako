@@ -13,6 +13,7 @@ import { Icon } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
+import { Rohtext } from "../design/Rohtext";
 import { Skeleton } from "../design/Skeleton";
 import type { BusinessDate } from "../format/brands";
 import { formatCount } from "../format/count";
@@ -174,6 +175,8 @@ function Zeile({
   const ai = e.quelle === "hinweise";
   const ding = entscheidbar(e);
   const anker = warumAnker(e);
+  // A decision or the next step opens under the row; everything else has a view.
+  const klappt = Boolean(ding || e.naechster);
   return (
     <li data-quelle={e.quelle} className="@container border-b border-separator last:border-b-0">
       <div
@@ -191,12 +194,12 @@ function Zeile({
             zeilen.current[index] = el;
           }}
           tabIndex={aktiv ? 0 : -1}
-          aria-expanded={ding ? offen : undefined}
+          aria-expanded={klappt ? offen : undefined}
           onFocus={onFocus}
           onClick={() => {
             // A Freigabe, a Disput, a Prüfposten and a geparkte Buchung are decided here;
-            // everything else opens its view.
-            if (ding) onOeffnen(offen ? null : e.id);
+            // everything else opens its view, or says the next step.
+            if (klappt) onOeffnen(offen ? null : e.id);
             else if (e.ziel) router.navigate(e.ziel);
           }}
           className="flex min-w-0 flex-1 cursor-default flex-col items-start gap-1 @md:flex-row @md:gap-4 border-0 bg-transparent py-2.5 pl-5 text-left"
@@ -216,17 +219,18 @@ function Zeile({
                   : [e.titel, e.detail].filter(Boolean).join(" · ")}
             </span>
           </span>
-          {/* The trailing column has one width in every row, so the Fristen align. */}
-          <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1 @md:w-32 @md:shrink-0 @md:flex-col @md:items-end @md:text-right">
+          {/* The trailing column has one width in every row, so the Fristen align —
+              wide enough for the longest Frist beside „Warum?". */}
+          <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1 @md:w-48 @md:shrink-0 @md:flex-col @md:items-end @md:text-right">
             {e.frist ? (
               <FristUhr due={e.frist} />
             ) : (
               <span className="text-body text-text-2">{t.heute.keineFrist}</span>
             )}
             {ding && <Entscheidungsstand ding={ding} fehlschlag={!offen} />}
-            {ding && (
+            {klappt && (
               <span className="text-callout text-accent">
-                {offen ? t.heute.schliessen : t.heute.entscheiden}
+                {offen ? t.heute.schliessen : ding ? t.heute.entscheiden : t.heute.wasTun}
               </span>
             )}
           </span>
@@ -278,6 +282,11 @@ function Zeile({
           ))}
         </div>
       )}
+      {offen && e.naechster && (
+        <p className="m-0 border-t border-separator bg-fill/40 px-5 py-4 text-body text-text">
+          {e.naechster}
+        </p>
+      )}
       {offen && ding && (
         <div className="flex flex-col gap-3 border-t border-separator bg-fill/40 px-5 py-4">
           {e.freigabe && <Entscheiden f={e.freigabe} onDone={onEntschieden} sofort={sofort} />}
@@ -296,6 +305,7 @@ function Zeile({
 /** Where a source's row opens: its own view where the Desk has one, else Heute narrowed to it. */
 function zielVon(quelle: QuelleId) {
   if (quelle === "freigaben") return { to: "/freigaben" as const, search: {} };
+  if (quelle === "klaerfaelle") return { to: "/klaerfaelle" as const, search: {} };
   if (quelle === "zahlungen" || quelle === "guthaben")
     return { to: "/zahlungen" as const, search: {} };
   return { to: "/heute" as const, search: { quelle } };
@@ -317,7 +327,8 @@ function Arbeitsvorrat({ staende, agent }: { staende: Stand[]; agent: string | n
           {staende.map((s) => {
             const seit = s.eintraege.flatMap((e) => (e.seit ? [e.seit] : []));
             const aelteste = seit.sort((a, b) => epochMs(a) - epochMs(b))[0];
-            const n = s.eintraege.length;
+            // The service's own total where it states one, else the page's count.
+            const n = s.gesamt ?? s.eintraege.length;
             const billing = s.quelle === "abrechnungen";
             const incomplete = billing && s.discovery?.status !== "completed";
             const zeile = s.fehler
@@ -355,12 +366,17 @@ function Arbeitsvorrat({ staende, agent }: { staende: Stand[]; agent: string | n
                     <span
                       className={`text-title2 font-semibold tabular-nums ${n === 0 ? "text-text-2" : "text-text"}`}
                     >
-                      {formatCount(n, s.mehr)}
+                      {formatCount(n, s.mehr && s.gesamt === undefined)}
                     </span>
                   )}
                   {s.fehler && <Icon name="warn" size={16} className="text-critical" />}
                   <Icon name="chevron" size={14} className="text-text-2" />
                 </Link>
+                {s.fehler && s.roh && (
+                  <div className="mx-5 mb-2">
+                    <Rohtext text={s.roh} />
+                  </div>
+                )}
                 {billing && s.discovery && !s.fehler && (
                   <details className="mx-5 mb-2 text-callout text-text-2">
                     <summary className="min-h-8 w-fit cursor-pointer content-center rounded-control py-1 text-accent">
@@ -543,10 +559,7 @@ function InboxPage({ titleRef }: { titleRef: RefObject<HTMLHeadingElement | null
       {anmeldungen && !quelle && <p>{k.registrationRole}</p>}
       {quelle?.fehler && (
         <Notice tone="failure" title={k.registrationReadFailed}>
-          <details>
-            <summary className="cursor-pointer">{t.refusal.details}</summary>
-            {quelle.fehler}
-          </details>
+          {quelle.roh && <Rohtext text={quelle.roh} />}
         </Notice>
       )}
       {pages > 1 && (

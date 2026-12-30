@@ -108,7 +108,7 @@ async function nichtVerdeckt(page: Page, ziel: Locator, zustand: string): Promis
 
 async function frageStellen(page: Page, base: string) {
   await page.goto(`${base}freigaben?id=q-1`);
-  await page.getByRole("heading", { name: /verbundenen Lieferanten/ }).waitFor();
+  await page.getByRole("heading", { name: /gehört zum eigenen Unternehmen/ }).waitFor();
   // ⌘J puts the focus in the question; ↵ sends it.
   await page.keyboard.press("ControlOrMeta+j");
   await page.keyboard.type("Warum wartet die Anmeldung?");
@@ -368,7 +368,7 @@ async function durchgang(browser: Browser, base: string, theme: "light" | "dark"
   {
     const { context, page } = await neu("beantwortet");
     await page.goto(`${base}ueberblick`);
-    await page.getByRole("link", { name: /^Fristen überschritten/ }).waitFor();
+    await page.getByRole("link", { name: /^Antwortfristen überschritten/ }).waitFor();
     await pruefen(page, zustand("Überblick"), "main");
     await context.close();
   }
@@ -437,7 +437,13 @@ async function durchgang(browser: Browser, base: string, theme: "light" | "dark"
     }
     await pruefen(page, zustand("Fristen, Detail"), "main");
     await page.keyboard.press("Escape");
-    const zurueck = await zeile.evaluate((el) => el === document.activeElement);
+    // The view hands the focus back on the next frame.
+    const zurueck = await page
+      .waitForFunction((el) => el === document.activeElement, await zeile.elementHandle(), {
+        timeout: 2000,
+      })
+      .then(() => true)
+      .catch(() => false);
     if (!zurueck) fehler.push(`${zustand("Fristen")}: esc führt den Fokus nicht zur Zeile zurück`);
     else sagen(`${zustand("Fristen")}: ↵ öffnet ins Detail, esc kehrt zur Zeile zurück`);
     await page.evaluate(() => localStorage.setItem("mako-desk.sprache", "en"));
@@ -541,7 +547,7 @@ async function durchgang(browser: Browser, base: string, theme: "light" | "dark"
   {
     const { context, page } = await neu("beantwortet");
     await page.goto(`${base}heute`);
-    await page.getByRole("button", { name: /verbundenen Lieferanten/ }).waitFor();
+    await page.getByRole("button", { name: /gehört zum eigenen Unternehmen/ }).waitFor();
     await page.keyboard.press("ControlOrMeta+k");
     await page.keyboard.type("q-1");
     await waehlen(page, /Freigabe/);

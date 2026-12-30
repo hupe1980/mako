@@ -1,38 +1,5 @@
 [
   {
-    "name": "get_correlation",
-    "_meta": {
-      "x-mcp": {
-        "level": "read"
-      }
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    },
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "process_id": {
-          "description": "UUID of the `makod` workflow process (from `de.mako.engine.process.initiated` CloudEvents `process_id` extension).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "erp_order_id": {
-          "description": "ERP-side order reference (from `erp_order_id` CloudEvents extension).\nMatches the reference set by the ERP when submitting a command.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "outputSchema": null
-  },
-  {
     "name": "get_lokationsbuendel",
     "_meta": {
       "x-mcp": {
@@ -559,6 +526,194 @@
       }
     },
     "outputSchema": null
+  },
+  {
+    "name": "get_netzanschlussbegehren",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Id of the Begehren"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "description": "A recorded Netzanschlussbegehren with every answer owed on it.",
+      "required": [
+        "id",
+        "nb_mp_id",
+        "referenz",
+        "anlagenart",
+        "leistung_gesamt_kw",
+        "klasse",
+        "eingang_am",
+        "pflichten"
+      ],
+      "properties": {
+        "anlagenart": {
+          "type": "string",
+          "description": "What is to be connected."
+        },
+        "eingang_am": {
+          "type": "string",
+          "format": "date",
+          "description": "The day it arrived."
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "The id mako gave it."
+        },
+        "informationen_vollstaendig_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "description": "The day the required information was complete."
+        },
+        "klasse": {
+          "type": "string",
+          "description": "`kleine_anlage`, `solar_bis_100_kw`, `anlage` or `ohne_eeg`."
+        },
+        "leistung_gesamt_kw": {
+          "type": "string",
+          "description": "Installed power in kW, in total."
+        },
+        "nb_mp_id": {
+          "type": "string",
+          "description": "The Netzbetreiber the Begehren reached."
+        },
+        "pflichten": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PflichtStand"
+          },
+          "description": "Every answer owed, the next due first."
+        },
+        "referenz": {
+          "type": "string",
+          "description": "The portal's or the operator's own reference."
+        },
+        "unterlagen_fehlen_seit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "description": "The day documents were found missing."
+        },
+        "verknuepfungspunkt_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "description": "The day the Verknüpfungspunkt was fixed."
+        },
+        "zurueckgezogen_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "description": "The day it was withdrawn; nothing is owed after it."
+        }
+      },
+      "$defs": {
+        "PflichtStand": {
+          "type": "object",
+          "description": "One answer owed on a Begehren.",
+          "required": [
+            "pflicht",
+            "lfd_nr",
+            "grundlage",
+            "faelligkeit",
+            "zustand",
+            "folgen"
+          ],
+          "properties": {
+            "dokument": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Where the sent document is kept."
+            },
+            "faellig_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The last day, where the statute names one."
+            },
+            "faelligkeit": {
+              "type": "string",
+              "description": "`am` (see `faellig_am`), `unverzueglich`, `wartet_auf_informationen` or\n`ohne_frist`."
+            },
+            "folgen": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "What the Anschlussbegehrende may do because this answer is late."
+            },
+            "grundlage": {
+              "type": "string",
+              "description": "Where the duty is written."
+            },
+            "lfd_nr": {
+              "type": "integer",
+              "format": "int32",
+              "description": "Counts the repeated Statusinformationen; 1 for every other answer."
+            },
+            "pflicht": {
+              "type": "string",
+              "description": "`eingangsbestaetigung`, `nachforderung`, `zeitplan`,\n`statusinformation`, `ergebnis` or `einspeiseort`."
+            },
+            "uebermittelt_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The day it was sent."
+            },
+            "zustand": {
+              "$ref": "#/$defs/Zustand",
+              "description": "How it stands today."
+            }
+          }
+        },
+        "Zustand": {
+          "type": "string",
+          "description": "How an owed answer stands today.",
+          "enum": [
+            "offen",
+            "faellig_bald",
+            "versaeumt",
+            "erfuellt",
+            "verspaetet_erfuellt"
+          ]
+        }
+      }
+    }
   },
   {
     "name": "get_paket_id_at",
@@ -1593,6 +1748,219 @@
     "outputSchema": null
   },
   {
+    "name": "list_netzanschlussbegehren",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "offen": {
+          "type": "boolean",
+          "description": "Only Begehren on which an answer is still owed. Default `true`."
+        },
+        "ab": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0,
+          "description": "How many to skip; a page holds 200."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "description": "`GET /api/v1/netzanschluss/begehren`.",
+      "required": [
+        "begehren",
+        "gesamt"
+      ],
+      "properties": {
+        "begehren": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Begehren"
+          },
+          "description": "The Begehren, the most urgent first."
+        },
+        "gesamt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "How many match in all."
+        }
+      },
+      "$defs": {
+        "Begehren": {
+          "type": "object",
+          "description": "A recorded Netzanschlussbegehren with every answer owed on it.",
+          "required": [
+            "id",
+            "nb_mp_id",
+            "referenz",
+            "anlagenart",
+            "leistung_gesamt_kw",
+            "klasse",
+            "eingang_am",
+            "pflichten"
+          ],
+          "properties": {
+            "anlagenart": {
+              "type": "string",
+              "description": "What is to be connected."
+            },
+            "eingang_am": {
+              "type": "string",
+              "format": "date",
+              "description": "The day it arrived."
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The id mako gave it."
+            },
+            "informationen_vollstaendig_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The day the required information was complete."
+            },
+            "klasse": {
+              "type": "string",
+              "description": "`kleine_anlage`, `solar_bis_100_kw`, `anlage` or `ohne_eeg`."
+            },
+            "leistung_gesamt_kw": {
+              "type": "string",
+              "description": "Installed power in kW, in total."
+            },
+            "nb_mp_id": {
+              "type": "string",
+              "description": "The Netzbetreiber the Begehren reached."
+            },
+            "pflichten": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PflichtStand"
+              },
+              "description": "Every answer owed, the next due first."
+            },
+            "referenz": {
+              "type": "string",
+              "description": "The portal's or the operator's own reference."
+            },
+            "unterlagen_fehlen_seit": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The day documents were found missing."
+            },
+            "verknuepfungspunkt_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The day the Verknüpfungspunkt was fixed."
+            },
+            "zurueckgezogen_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The day it was withdrawn; nothing is owed after it."
+            }
+          }
+        },
+        "PflichtStand": {
+          "type": "object",
+          "description": "One answer owed on a Begehren.",
+          "required": [
+            "pflicht",
+            "lfd_nr",
+            "grundlage",
+            "faelligkeit",
+            "zustand",
+            "folgen"
+          ],
+          "properties": {
+            "dokument": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Where the sent document is kept."
+            },
+            "faellig_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The last day, where the statute names one."
+            },
+            "faelligkeit": {
+              "type": "string",
+              "description": "`am` (see `faellig_am`), `unverzueglich`, `wartet_auf_informationen` or\n`ohne_frist`."
+            },
+            "folgen": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "What the Anschlussbegehrende may do because this answer is late."
+            },
+            "grundlage": {
+              "type": "string",
+              "description": "Where the duty is written."
+            },
+            "lfd_nr": {
+              "type": "integer",
+              "format": "int32",
+              "description": "Counts the repeated Statusinformationen; 1 for every other answer."
+            },
+            "pflicht": {
+              "type": "string",
+              "description": "`eingangsbestaetigung`, `nachforderung`, `zeitplan`,\n`statusinformation`, `ergebnis` or `einspeiseort`."
+            },
+            "uebermittelt_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The day it was sent."
+            },
+            "zustand": {
+              "$ref": "#/$defs/Zustand",
+              "description": "How it stands today."
+            }
+          }
+        },
+        "Zustand": {
+          "type": "string",
+          "description": "How an owed answer stands today.",
+          "enum": [
+            "offen",
+            "faellig_bald",
+            "versaeumt",
+            "erfuellt",
+            "verspaetet_erfuellt"
+          ]
+        }
+      }
+    }
+  },
+  {
     "name": "list_partners",
     "_meta": {
       "x-mcp": {
@@ -1773,7 +2141,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The last attempt's failure."
+                "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
               },
               "last_status": {
                 "type": [

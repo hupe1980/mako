@@ -8,8 +8,11 @@
 //! - Accepts only asymmetric algorithms: RS256/384/512, ES256/384, PS256/384/512
 //! - HS* (symmetric HMAC) algorithms are rejected unconditionally
 //! - JWKS is cached in-process; a background task refreshes it on a configurable interval
-//! - The [`Claims`] extractor requires the `mako_tenant` custom claim — tokens
-//!   without it are rejected with 401.  Services that call
+//! - The [`Claims`] extractor requires the `mako_tenant` custom claim (401
+//!   without it) and at least one role of [`PLATFORM_ROLES`] (403,
+//!   `market_role_required`), so a customer's token of the same issuer is
+//!   refused by every route. A route written for customers takes
+//!   [`CustomerClaims`], which needs the tenant and no role.  Services that call
 //!   [`OidcVerifier::verify`] directly (e.g. `makod`, which authorizes via
 //!   Cedar on the `sub` claim alone) accept tenant-less tokens.
 //!
@@ -37,7 +40,7 @@
 //! | Claim | Type | Required | Description |
 //! |---|---|---|---|
 //! | `mako_tenant` | `string` | **yes** (for the [`Claims`] extractor) | Data-isolation key — typically the operator's BDEW-/DVGW-Codenummer, but any stable unique string is valid |
-//! | `mako_roles`  | `string[]` | no | Energy-market roles: `"NB"`, `"LF"`, `"MSB"`, … |
+//! | `mako_roles`  | `string[]` | **yes** (for the [`Claims`] extractor) | Energy-market roles: `"NB"`, `"LF"`, `"MSB"`, … |
 //! | `mako_sparte` | `string[]` | no | Grid commodity: `"STROM"`, `"GAS"` |
 
 use std::sync::{Arc, RwLock};
@@ -72,6 +75,15 @@ const ALLOWED_ALGORITHMS: &[Algorithm] = &[
     Algorithm::PS512,
 ];
 
+/// The role strings `mako_roles` carries — what the platform's Cedar policies
+/// match, in this exact spelling: the Marktrollen makod's `[[party]]` parser
+/// accepts, the sub-qualifiers it normalises onto one, and `ADMIN`, the
+/// operator role.
+pub const PLATFORM_ROLES: &[&str] = &[
+    "NB", "LF", "MSB", "NMSB", "AMSB", "BKV", "UENB", "ÜNB", "UNB", "FNB", "BIKO", "ESA", "MGV",
+    "GNB", "ANB", "VNB", "LFG", "GMSB", "ADMIN",
+];
+
 // ── JwtClaims ─────────────────────────────────────────────────────────────────
 
 /// Verified claims extracted from a valid JWT.
@@ -96,6 +108,14 @@ impl JwtClaims {
     #[must_use]
     pub fn has_role(&self, role: &str) -> bool {
         self.mako_roles.iter().any(|r| r.eq_ignore_ascii_case(role))
+    }
+
+    /// Returns `true` if the caller holds a role of [`PLATFORM_ROLES`].
+    #[must_use]
+    pub fn has_platform_role(&self) -> bool {
+        self.mako_roles
+            .iter()
+            .any(|r| PLATFORM_ROLES.contains(&r.as_str()))
     }
 
     /// The `mako_tenant` claim, when present.
@@ -156,6 +176,11 @@ pub enum OidcError {
     /// The token carries no `mako_tenant` claim.
     #[error("JWT is missing the required `mako_tenant` claim")]
     MissingTenant,
+
+    /// The caller holds no role of [`PLATFORM_ROLES`]: a customer's token, or
+    /// an account of the issuer nobody gave a role.
+    #[error("the token carries no platform role in `mako_roles`")]
+    MissingRole,
 
     /// The request carries more than one `Authorization` header.
     #[error(
@@ -239,7 +264,8 @@ pub struct ServiceKey {
 }
 
 impl ServiceKey {
-    /// Build a service key. `roles`/`sparte` default to all when empty.
+    /// Build a service key carrying `roles`. An empty `roles` is a caller no
+    /// policy admits; an empty `sparte` is both Sparten.
     #[must_use]
     pub fn new(
         secret: SecretString,
@@ -252,21 +278,7 @@ impl ServiceKey {
             secret,
             sub: sub.into(),
             tenant: tenant.into(),
-            roles: if roles.is_empty() {
-                // An unscoped service key is a full peer principal; withholding
-                // one role here would make a peer service fail on exactly one
-                // endpoint, which reads as a bug rather than as a policy. Set
-                // `roles` explicitly to grant less.
-                vec![
-                    "NB".to_owned(),
-                    "LF".to_owned(),
-                    "MSB".to_owned(),
-                    "ESA".to_owned(),
-                    "ADMIN".to_owned(),
-                ]
-            } else {
-                roles
-            },
+            roles,
             sparte: if sparte.is_empty() {
                 vec!["STROM".to_owned(), "GAS".to_owned()]
             } else {
@@ -642,6 +654,16 @@ impl OidcVerifier {
 #[derive(Debug, Clone)]
 pub struct Claims(pub JwtClaims);
 
+/// The verified caller of a route written for customers: signature, issuer,
+/// audience, expiry and tenant are checked as for [`Claims`], a role is not
+/// required.
+///
+/// The route must bind what it answers to the subject or authorise the
+/// caller by an action of its own — a customer's token proves an identity and
+/// no permission.
+#[derive(Debug, Clone)]
+pub struct CustomerClaims(pub JwtClaims);
+
 impl Claims {
     /// Returns `true` if the caller holds `role` (case-insensitive).
     #[must_use]
@@ -713,6 +735,11 @@ impl IntoResponse for AuthError {
                 "rejected a validly signed token issued for another tenant"
             );
         }
+        if matches!(self.0, OidcError::MissingRole) {
+            return crate::ApiError::forbidden(self.0.client_detail())
+                .with_code("market_role_required")
+                .into_response();
+        }
         crate::ApiError::unauthorized(self.0.client_detail()).into_response()
     }
 }
@@ -729,6 +756,29 @@ where
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let claims = JwtClaims::from_parts(parts, state).await?;
+        if !claims.has_platform_role() {
+            return Err(AuthError(OidcError::MissingRole));
+        }
+        Ok(Self(claims))
+    }
+}
+
+impl<S> FromRequestParts<S> for CustomerClaims
+where
+    S: Send + Sync,
+{
+    type Rejection = AuthError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        JwtClaims::from_parts(parts, state).await.map(Self)
+    }
+}
+
+impl JwtClaims {
+    /// The verified caller of a request, its tenant present and this
+    /// deployment's; whether it carries a role is the extractor's to decide.
+    async fn from_parts<S: Send + Sync>(parts: &mut Parts, state: &S) -> Result<Self, AuthError> {
         let Extension(verifier): Extension<OidcVerifier> =
             Extension::from_request_parts(parts, state)
                 .await
@@ -746,10 +796,10 @@ where
                     actual: claims.tenant().unwrap_or_default().to_owned(),
                 }));
             }
-            return Ok(Claims(claims.clone()));
+            return Ok(claims.clone());
         }
         if verifier.is_disabled() {
-            return Ok(Claims(verifier.disabled_claims()));
+            return Ok(verifier.disabled_claims());
         }
 
         // A repeated `Authorization` header is refused rather than read
@@ -762,11 +812,9 @@ where
         // Demo: a request without a persona token — the seeder, a peer
         // service's opaque key — is the synthetic principal, as with auth off.
         if verifier.is_demo() && !bearer.is_some_and(OidcVerifier::looks_like_jwt) {
-            return Ok(Claims(
-                bearer
-                    .and_then(|t| verifier.service_claims(t))
-                    .unwrap_or_else(|| verifier.disabled_claims()),
-            ));
+            return Ok(bearer
+                .and_then(|t| verifier.service_claims(t))
+                .unwrap_or_else(|| verifier.disabled_claims()));
         }
 
         let token = bearer.ok_or(AuthError(OidcError::MissingKid))?;
@@ -774,13 +822,15 @@ where
         // Opaque (non-JWT) Bearer → service-to-service key. A service principal
         // always carries a tenant, so it satisfies the invariant below directly.
         if !OidcVerifier::looks_like_jwt(token) {
-            return verifier.service_claims(token).map(Claims).ok_or(AuthError(
-                OidcError::TokenInvalid(jsonwebtoken::errors::ErrorKind::InvalidToken.into()),
-            ));
+            return verifier
+                .service_claims(token)
+                .ok_or(AuthError(OidcError::TokenInvalid(
+                    jsonwebtoken::errors::ErrorKind::InvalidToken.into(),
+                )));
         }
 
         let claims = verifier.verify(token).map_err(AuthError)?;
-        // Enforce the tenant invariant at extraction time: every `Claims`
+        // Enforce the tenant invariant at extraction time: every caller
         // handed to a handler carries `mako_tenant` (data-isolation boundary).
         let Some(ref tenant) = claims.mako_tenant else {
             return Err(AuthError(OidcError::MissingTenant));
@@ -797,7 +847,7 @@ where
                 actual: tenant.clone(),
             }));
         }
-        Ok(Claims(claims))
+        Ok(claims)
     }
 }
 
@@ -864,7 +914,8 @@ pub enum OidcMode {
     Production,
     /// Tokens signed by the public demo key ([`demo`]) — `just token`, the
     /// Desk's persona switcher. A request without one is admitted as the
-    /// synthetic dev principal. Never in production.
+    /// synthetic dev principal. Refused unless the process runs with
+    /// `MAKO_DEMO=1` ([`demo::admitted`]).
     Demo,
 }
 
@@ -874,9 +925,9 @@ pub struct ServiceKeyConfig {
     /// Principal `sub` for the calling service (e.g. `"einsd"`).
     pub name: String,
     /// The shared secret. Supports `env:VAR` indirection.
-    pub key: String,
-    /// Market roles granted to the service (defaults to NB/LF/MSB).
-    #[serde(default)]
+    pub key: SecretString,
+    /// The roles the service acts under ([`PLATFORM_ROLES`]) — required: what
+    /// a peer may do is stated where its key is.
     pub roles: Vec<String>,
     /// Sparten granted (defaults to STROM/GAS).
     #[serde(default)]
@@ -889,14 +940,51 @@ impl OidcConfig {
     }
 
     /// What this block means for the deployment's readiness, at TOML path
-    /// `pfad` (normally `oidc`): demo mode is a warning that says so, and a
-    /// production block without its issuer, its audience, or naming the demo
-    /// issuer is blocking.
+    /// `pfad` (normally `oidc`). Blocking: demo mode where `demo_admitted` is
+    /// false ([`demo::admitted`]), a production block without its issuer, its
+    /// audience, or naming the demo issuer, and a service key without a role
+    /// of [`PLATFORM_ROLES`]. Admitted demo mode is a warning that says so.
     #[must_use]
-    pub fn befunde(&self, pfad: &str) -> Vec<crate::findings::Befund> {
+    pub fn befunde(&self, pfad: &str, demo_admitted: bool) -> Vec<crate::findings::Befund> {
         use crate::findings::{Befund, Bereich};
         let mut out = Vec::new();
+        for (i, k) in self.service_keys.iter().enumerate() {
+            let unbekannt: Vec<&str> = k
+                .roles
+                .iter()
+                .map(String::as_str)
+                .filter(|r| !PLATFORM_ROLES.contains(r))
+                .collect();
+            if k.roles.is_empty() || !unbekannt.is_empty() {
+                out.push(
+                    Befund::blockiert(
+                        format!("{pfad}.service_keys[{i}].roles"),
+                        format!(
+                            "the key of {:?} needs the roles it acts under, spelled as one of \
+                             {}{}",
+                            k.name,
+                            PLATFORM_ROLES.join(", "),
+                            if unbekannt.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — not {}", unbekannt.join(", "))
+                            },
+                        ),
+                    )
+                    .bereich(Bereich::Zugriff),
+                );
+            }
+        }
         match self.mode {
+            OidcMode::Demo if !demo_admitted => out.push(
+                Befund::blockiert(
+                    format!("{pfad}.mode"),
+                    "the demo sign-in outside a demonstration: a request without a token is \
+                     admitted as the dev principal and the demo key is public, so it needs \
+                     MAKO_DEMO=1 in the environment, which `just dev` and `just demo` set",
+                )
+                .bereich(Bereich::Zugriff),
+            ),
             OidcMode::Demo => out.push(
                 Befund::warnung(
                     format!("{pfad}.mode"),
@@ -975,7 +1063,7 @@ impl OidcConfig {
         let resolve_keys = |c: &OidcConfig| -> anyhow::Result<Vec<ServiceKey>> {
             let mut keys = Vec::with_capacity(c.service_keys.len());
             for sk in &c.service_keys {
-                let secret = crate::config::resolve_env_secret(&sk.key)
+                let secret = crate::config::resolve_env_secret(sk.key.expose_secret())
                     .with_context(|| format!("service_key {:?}", sk.name))?;
                 keys.push(ServiceKey::new(
                     secret,
@@ -1244,14 +1332,15 @@ pub(crate) mod tests {
             SecretString::from("s3cr3t-einsd-key"),
             "einsd",
             "9900357000004",
-            vec![],
+            vec!["MSB".to_owned()],
             vec![],
         )]);
         // A matching opaque key yields the service principal with the tenant.
         let claims = v.service_claims("s3cr3t-einsd-key").expect("key matches");
         assert_eq!(claims.sub, "einsd");
         assert_eq!(claims.mako_tenant.as_deref(), Some("9900357000004"));
-        assert!(claims.has_role("MSB"));
+        // Exactly the roles the key was given.
+        assert_eq!(claims.mako_roles, ["MSB"]);
         // A wrong key does not.
         assert!(v.service_claims("wrong-key").is_none());
         // An opaque token is not mistaken for a JWT.
@@ -1378,8 +1467,13 @@ mod expected_tenant_extraction_tests {
     use axum::http::Request;
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
 
-    /// Mint a real RS256 token carrying `mako_tenant`, signed by the test key.
     fn token_for_tenant(tenant: &str) -> String {
+        token(tenant, &["LF"])
+    }
+
+    /// Mint a real RS256 token carrying `mako_tenant` and `mako_roles`, signed
+    /// by the test key.
+    fn token(tenant: &str, roles: &[&str]) -> String {
         #[derive(serde::Serialize)]
         struct C<'a> {
             sub: &'a str,
@@ -1387,6 +1481,7 @@ mod expected_tenant_extraction_tests {
             aud: &'a str,
             exp: u64,
             mako_tenant: &'a str,
+            mako_roles: &'a [&'a str],
         }
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some(TEST_KID.to_owned());
@@ -1398,6 +1493,7 @@ mod expected_tenant_extraction_tests {
                 aud: "makod",
                 exp: 9_999_999_999,
                 mako_tenant: tenant,
+                mako_roles: roles,
             },
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY_PEM.as_bytes()).unwrap(),
         )
@@ -1405,6 +1501,13 @@ mod expected_tenant_extraction_tests {
     }
 
     async fn extract(token: &str, expected: Option<&str>) -> Result<Claims, AuthError> {
+        extract_as::<Claims>(token, expected).await
+    }
+
+    async fn extract_as<T>(token: &str, expected: Option<&str>) -> Result<T, AuthError>
+    where
+        T: FromRequestParts<(), Rejection = AuthError>,
+    {
         let verifier =
             OidcVerifier::from_jwks_for_testing("https://idp.example.com", "makod", test_jwks());
         let mut builder = Request::builder()
@@ -1415,7 +1518,40 @@ mod expected_tenant_extraction_tests {
             builder = builder.extension(ExpectedTenant(t.to_owned()));
         }
         let (mut parts, ()) = builder.body(()).unwrap().into_parts();
-        Claims::from_request_parts(&mut parts, &()).await
+        T::from_request_parts(&mut parts, &()).await
+    }
+
+    /// The end customers of a utility sign in at an issuer its staff may share.
+    /// A customer's token verifies like any other, so the extractor every
+    /// route uses must refuse it: a policy that tests the tenant alone would
+    /// serve it every customer's data.
+    #[tokio::test]
+    async fn a_token_without_a_platform_role_reaches_customer_routes_only() {
+        let faelle: [&[&str]; 3] = [&[], &["offline_access"], &["lf"]];
+        for roles in faelle {
+            let kunde = token("9900357000004", roles);
+            let err = extract(&kunde, Some("9900357000004"))
+                .await
+                .expect_err("no platform role");
+            assert!(matches!(err.0, OidcError::MissingRole), "{roles:?}");
+            let resp = err.into_response();
+            assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], "market_role_required");
+
+            let own = extract_as::<CustomerClaims>(&kunde, Some("9900357000004"))
+                .await
+                .expect("a customer route takes it");
+            assert_eq!(own.0.sub, "user-1");
+        }
+        // The tenant pin holds on the customer routes too.
+        assert!(matches!(
+            extract_as::<CustomerClaims>(&token("9900987654321", &[]), Some("9900357000004"))
+                .await
+                .map_err(|e| e.0),
+            Err(OidcError::TenantMismatch { .. })
+        ));
     }
 
     // ── BearerAuthenticator (the Cedar path) ─────────────────────────────

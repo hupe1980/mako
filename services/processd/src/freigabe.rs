@@ -9,15 +9,183 @@
 //! ([`mako_pruefung::codes::lookup`]): a bare code means nothing, `A02` is four
 //! unrelated refusals across `E_0607`, `E_0622`, `E_0249` and `E_0250`.
 
+use std::collections::BTreeMap;
+
 use rmcp::schemars;
 use schemars::JsonSchema;
 use serde::Serialize;
+use utoipa::ToSchema;
 
 use crate::pg::approval::{ApprovalQueueEntry, QueueStatus, fehlende_fakten};
 use mako_pruefung::codes::{self, Cluster};
 
+macro_rules! approval_reason_codes {
+    ($($(#[$doc:meta])* $variant:ident => $wire:tt,)+) => {
+        /// Why an entry needs a person, as a stable code. The sentence a person
+        /// reads is the reader's own: the Desk holds one per code and language.
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Serialize, JsonSchema, ToSchema,
+        )]
+        pub enum ApprovalReasonCode {
+            $($(#[$doc])* #[serde(rename = $wire)] $variant,)+
+        }
+
+        impl ApprovalReasonCode {
+            /// Every code, in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            /// The wire literal.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire,)+
+                }
+            }
+        }
+    };
+}
+
+approval_reason_codes! {
+    /// The check confirms; `auto_accept` / `auto_respond` leaves the sending to a person.
+    AcceptHeld => "accept_held",
+    /// The check refuses; `auto_reject` / `auto_respond` leaves the sending to a person.
+    RefusalHeld => "refusal_held",
+    /// An affiliated supplier's request takes no faster path than another's (§ 20 Abs. 1 EnWG).
+    AffiliateHeld => "affiliate_held",
+    /// A Lieferantenwechsel on a Marktlokation whose Letztverbraucher is its own Netznutzer.
+    SelfSupplierHeld => "self_supplier_held",
+    /// An Ersatz-/Grundversorgung answer waits for its own opt-in.
+    FallbackSupplyHeld => "fallback_supply_held",
+    /// The answer is decided and lacks a fact the message must state; `finding` names it.
+    AnswerFactMissing => "answer_fact_missing",
+    /// The Bestätigung states Stammdaten of the Messlokation a person supplies.
+    DeviceMasterDataRequired => "device_master_data_required",
+    /// The Entscheidungsbaum `ebd` ends without an answer; `finding` is what it found.
+    CheckUndecided => "check_undecided",
+    /// The Entscheidungsbaum asks the LFA again although an answer is on record.
+    InquiryRepeated => "inquiry_repeated",
+    /// The Entscheidungsbaum of an Abmeldung asks for an inquiry it does not publish.
+    InquiryUnexpected => "inquiry_unexpected",
+    /// A REQOTE waits for a priced offer.
+    QuoteRequested => "quote_requested",
+    /// Two Anmeldungen compete and their order of receipt is open.
+    ApplicationReceiptOrderUnresolved => "application_receipt_order_unresolved",
+    /// The confirmed Tranche has no Tranchen-ID yet.
+    TrancheAllocationMissing => "tranche_allocation_missing",
+    /// The Tranche and its share on the Zuordnungsbeginn are unknown.
+    TrancheAssignmentUnresolved => "tranche_assignment_unresolved",
+    /// The Tranchengröße of the Anmeldung is unknown.
+    TranchePercentageUnresolved => "tranche_percentage_unresolved",
+    /// One supplier holds several Tranchen, so its answer names none of them.
+    TrancheInquiryAmbiguous => "tranche_inquiry_ambiguous",
+    /// Every incumbent and share belongs in one joint Information.
+    TrancheNoticeRoster => "tranche_notice_roster",
+    /// Another open Anmeldung competes for the Tranche.
+    TrancheCompetingRegistration => "tranche_competing_registration",
+    /// Several suppliers are assigned on the Zuordnungsbeginn.
+    SupplierAssignmentAmbiguous => "supplier_assignment_ambiguous",
+    /// The incumbent's Lieferende is not established.
+    SupplierEndUnresolved => "supplier_end_unresolved",
+    /// A Verpflichtungsanfrage without its Zuordnungsende.
+    AssignmentEndMissing => "assignment_end_missing",
+    /// Whether the gMSB takes over or the MSBA stays obliged.
+    DefaultOperatorChoice => "default_operator_choice",
+    /// The message carries no Zuordnungsbeginn or -ende.
+    ProcessDateMissing => "process_date_missing",
+    /// The message names no Messlokation; `device` is the meter number it does name.
+    MeterLocationMissing => "meter_location_missing",
+    /// The MSB lifts its future Zuordnung, on `date`.
+    AssignmentRevocation => "assignment_revocation",
+    /// The Ablehnung has to state a Kündigungsfrist nobody recorded.
+    NoticePeriodMissing => "notice_period_missing",
+    /// No Entscheidungsbaum answers this message automatically.
+    NoCheckRule => "no_check_rule",
+    /// An ESA order that does not say whether it is an Abo or one-off.
+    OrderModeMissing => "order_mode_missing",
+    /// An ESA order that names no Bindungsfrist of the offer.
+    BindingPeriodMissing => "binding_period_missing",
+    /// `product` is not in the Codeliste der Konfigurationen Kapitel 4.6.
+    ProductUnknown => "product_unknown",
+    /// Whether the installed meters deliver the values of `product` is not on record.
+    DeviceCapabilityUnknown => "device_capability_unknown",
+    /// Whether this MSB offers `product` is not in its catalogue.
+    ProductOfferUnrecorded => "product_offer_unrecorded",
+    /// `product` is optional and offering it is the MSB's commercial decision.
+    ProductOptional => "product_optional",
+    /// Which MSB serves the location in the Leistungszeitraum is not on record.
+    OperatorAssignmentUnknown => "operator_assignment_unknown",
+    /// An Abbestellung without its end date.
+    EndDateMissing => "end_date_missing",
+    /// The start of the Abo being ended is unknown.
+    SubscriptionStartUnknown => "subscription_start_unknown",
+    /// An ESA Werteanfrage passes every check and waits for a priced offer.
+    ValueOfferDue => "value_offer_due",
+}
+
+/// Why an entry needs a person.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, Serialize, JsonSchema, ToSchema)]
+pub struct ApprovalReason {
+    pub code: ApprovalReasonCode,
+    /// The values the code's sentence names (`ebd`, `product`, `device`, …).
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+    /// What the check found, in the service's own words: for „Details", never
+    /// the headline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
+}
+
+impl From<ApprovalReasonCode> for ApprovalReason {
+    fn from(code: ApprovalReasonCode) -> Self {
+        Self {
+            code,
+            params: BTreeMap::new(),
+            finding: None,
+        }
+    }
+}
+
+impl ApprovalReason {
+    /// Name a value of the sentence.
+    #[must_use]
+    pub fn with(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.params.insert(name.to_owned(), value.into());
+        self
+    }
+
+    /// Attach what the check found.
+    #[must_use]
+    pub fn finding(mut self, finding: impl Into<String>) -> Self {
+        self.finding = Some(finding.into());
+        self
+    }
+
+    /// The reason of an escalation `mako-pruefung` returned: the code its text
+    /// opens with (`code: text`), else [`ApprovalReasonCode::CheckUndecided`]
+    /// in the tree `ebd`. The text itself is the finding either way.
+    #[must_use]
+    pub fn of_check(text: &str, ebd: Option<&str>) -> Self {
+        let coded = text.split_once(": ").and_then(|(code, rest)| {
+            ApprovalReasonCode::ALL
+                .iter()
+                .find(|c| c.as_str() == code)
+                .map(|c| (*c, rest))
+        });
+        match coded {
+            Some((code, rest)) => Self::from(code).finding(rest),
+            None => {
+                let reason = Self::from(ApprovalReasonCode::CheckUndecided).finding(text);
+                match ebd {
+                    Some(ebd) => reason.with("ebd", ebd),
+                    None => reason,
+                }
+            }
+        }
+    }
+}
+
 /// Whether the answer is already decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum FreigabeArt {
     /// The module decided the answer and froze it; approving dispatches exactly
@@ -29,7 +197,7 @@ pub enum FreigabeArt {
 }
 
 /// One code with the BDEW's own wording for it in its tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema, ToSchema)]
 pub struct CodeBedeutung {
     /// DE 9013 — the Antwortcode.
     pub code: String,
@@ -38,7 +206,7 @@ pub struct CodeBedeutung {
 }
 
 /// The codes an answer of one cluster may carry, and the tree they come from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema, ToSchema)]
 pub struct CodeAuswahl {
     /// The Entscheidungsbaum (`E_0623`, …); state it as `antwort_tree`.
     pub ebd: String,
@@ -47,7 +215,7 @@ pub struct CodeAuswahl {
 }
 
 /// The decided answer a held entry is approved with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema, ToSchema)]
 pub struct Antwort {
     /// DE 9013 — the frozen Antwortcode.
     pub code: String,
@@ -59,7 +227,7 @@ pub struct Antwort {
 }
 
 /// The first market command in an approved pair still awaiting acknowledgement.
-#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PendingDelivery {
     Confirmation,
@@ -67,7 +235,7 @@ pub enum PendingDelivery {
 }
 
 /// The dated evidence for the GPKE Geschäftsvorfall 3 Information.
-#[derive(Debug, Clone, serde::Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, serde::Deserialize, Serialize, JsonSchema, ToSchema)]
 pub struct TrancheReview {
     /// SG4 IDE+24 on the originating Anmeldung.
     pub application_reference: Option<String>,
@@ -79,7 +247,7 @@ pub struct TrancheReview {
 }
 
 /// One supplier's specific effective assignment on the generating MaLo.
-#[derive(Debug, Clone, serde::Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, serde::Deserialize, Serialize, JsonSchema, ToSchema)]
 pub struct TrancheShare {
     /// Incumbent supplier's market-partner ID.
     pub supplier_id: String,
@@ -91,7 +259,7 @@ pub struct TrancheShare {
 }
 
 /// One approval-queue entry, as a person deciding it sees it.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema, ToSchema)]
 pub struct Freigabe {
     /// The queue entry — what approve / reject address.
     pub id: String,
@@ -106,8 +274,8 @@ pub struct Freigabe {
     pub malo_id: Option<String>,
     /// The Marktrolle the answer is dispatched under (`NB`, `LF`, `MSB`).
     pub marktrolle: Option<String>,
-    /// Why the entry needs a person, with the Antwortfrist it runs against.
-    pub grund: String,
+    /// Why the entry needs a person. The Frist it runs against is `expires_at`.
+    pub grund: ApprovalReason,
     /// Original application and NB roster requiring manual market clarification.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tranche_review: Option<TrancheReview>,
@@ -173,7 +341,7 @@ pub struct Freigabe {
 }
 
 /// A fact a decision states beside its code, under the body key `feld`.
-#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, JsonSchema, ToSchema, PartialEq, Eq)]
 pub struct Fakt {
     /// The key of the field the decision body requires.
     pub feld: String,
@@ -188,7 +356,7 @@ pub struct Fakt {
 }
 
 /// One admissible value of a [`Fakt`].
-#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, JsonSchema, ToSchema, PartialEq, Eq)]
 pub struct FaktWert {
     /// What the decision sends — a code, or a number written as text.
     pub wert: String,
@@ -339,15 +507,89 @@ fn fakten(
     fakten
 }
 
-/// `list_pending_approvals`' answer.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+/// One page of the queue, as `list_pending_approvals` and `GET /api/v1/queue`
+/// answer it.
+#[derive(Debug, Clone, Serialize, JsonSchema, ToSchema)]
 pub struct Freigaben {
     /// The earliest `expires_at` first.
     pub freigaben: Vec<Freigabe>,
-    /// How many entries `freigaben` holds.
-    pub count: usize,
-    /// At least `limit` entries matched: more may be waiting than were listed.
-    pub saturated: bool,
+    /// How many entries the filter selects, on this page or not.
+    pub gesamt: i64,
+    /// Pass as `nach` for the next page; absent on the last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weiter: Option<String>,
+}
+
+/// Which entries of the queue to list.
+#[derive(Debug, Default, serde::Deserialize, JsonSchema, utoipa::IntoParams)]
+#[serde(deny_unknown_fields, default)]
+#[into_params(parameter_in = Query)]
+pub struct ListQueueParams {
+    /// `Pending` (default), `Approved`, `Rejected` or `Expired`.
+    pub status: Option<String>,
+    /// Only the entries answered under this Marktrolle (`NB`, `LF`, `MSB`);
+    /// every role's when absent.
+    pub marktrolle: Option<String>,
+    /// Only the entries of this process (its UUID) — every Freigabe a
+    /// Prozess holds, however long the queue.
+    pub process_id: Option<String>,
+    /// Only the entries on this Marktlokation (the location for an ESA order).
+    pub malo_id: Option<String>,
+    /// Only the entries answering this Prüfidentifikator.
+    pub pid: Option<i32>,
+    /// At most this many entries (default 50, at most 200).
+    pub limit: Option<u32>,
+    /// The `weiter` of the previous page.
+    pub nach: Option<String>,
+}
+
+/// Why a page of the queue was not listed.
+#[derive(Debug, thiserror::Error)]
+pub enum ListQueueError {
+    /// The named parameter does not parse.
+    #[error("{0} is not valid")]
+    Invalid(&'static str),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// The page `params` selects of `tenant`'s queue.
+///
+/// # Errors
+///
+/// [`ListQueueError::Invalid`] naming the parameter, or a database failure.
+pub async fn list_queue(
+    queue: &crate::pg::approval::PgApprovalQueue,
+    tenant: &str,
+    params: &ListQueueParams,
+) -> Result<Freigaben, ListQueueError> {
+    use crate::pg::approval::{QueueCursor, QueueFilter};
+    fn stated(v: Option<&String>) -> Option<&str> {
+        v.map(|s| s.trim()).filter(|s| !s.is_empty())
+    }
+    let filter = QueueFilter {
+        status: Some(match stated(params.status.as_ref()) {
+            Some(s) => s.parse().map_err(|_| ListQueueError::Invalid("status"))?,
+            None => QueueStatus::Pending,
+        }),
+        marktrolle: stated(params.marktrolle.as_ref()).map(str::to_owned),
+        process_id: stated(params.process_id.as_ref())
+            .map(str::parse::<uuid::Uuid>)
+            .transpose()
+            .map_err(|_| ListQueueError::Invalid("process_id"))?,
+        malo_id: stated(params.malo_id.as_ref()).map(str::to_owned),
+        pid: params.pid,
+    };
+    let after = stated(params.nach.as_ref())
+        .map(|c| QueueCursor::decode(c).ok_or(ListQueueError::Invalid("nach")))
+        .transpose()?;
+    let limit = params.limit.unwrap_or(50).clamp(1, 200);
+    let page = queue.list_page(tenant, &filter, after, limit).await?;
+    Ok(Freigaben {
+        freigaben: page.entries.iter().map(Freigabe::from_entry).collect(),
+        gesamt: page.gesamt,
+        weiter: page.weiter.map(|c| c.encode()),
+    })
 }
 
 fn rfc3339(t: time::OffsetDateTime) -> String {
@@ -477,7 +719,7 @@ impl Freigabe {
             request_document: entry.request_document.clone(),
             malo_id: entry.malo_id.clone(),
             marktrolle: entry.marktrolle.clone(),
-            grund: entry.reason.clone(),
+            grund: entry.grund.clone(),
             tranche_review: entry.tranche_review.clone(),
             art,
             antwort,
@@ -533,7 +775,7 @@ mod tests {
             Uuid::nil(),
             55_001,
             Some("51238696012".into()),
-            "test".into(),
+            ApprovalReasonCode::AcceptHeld.into(),
             time::macros::datetime!(2026-07-09 09:00 UTC),
             "t".into(),
             "test-regel",
@@ -543,6 +785,50 @@ mod tests {
             mako_markt::commands::GPKE_LIEFERBEGINN_ABLEHNEN,
             Some("NB"),
         )
+    }
+
+    /// The Desk's catalogues hold a sentence for every code a service can queue
+    /// with, in both languages: a code without one leaves the operator a
+    /// Freigabe that does not say why it waits.
+    #[test]
+    fn every_reason_code_has_a_sentence_in_both_desk_languages() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../desk/src/i18n/freigabegruende.ts"
+        );
+        let catalogue = std::fs::read_to_string(path).expect("the Desk's approval reasons");
+        for code in ApprovalReasonCode::ALL {
+            let key = format!("    {}: ", code.as_str());
+            let multiline = format!("    {}:\n", code.as_str());
+            assert_eq!(
+                catalogue.matches(&key).count() + catalogue.matches(&multiline).count(),
+                2,
+                "{} needs one German and one English sentence in {path}",
+                code.as_str()
+            );
+            assert_eq!(
+                serde_json::to_value(code).unwrap(),
+                serde_json::json!(code.as_str())
+            );
+        }
+    }
+
+    /// An escalation of the check carries its code when its text opens with a
+    /// known one, and names its Entscheidungsbaum when it does not; the text is
+    /// the finding, never the headline.
+    #[test]
+    fn a_check_escalation_becomes_a_code_with_its_text_as_finding() {
+        let coded = ApprovalReason::of_check(
+            "tranche_competing_registration: another Anmeldung is open",
+            Some("E_0623"),
+        );
+        assert_eq!(coded.code, ApprovalReasonCode::TrancheCompetingRegistration);
+        assert_eq!(coded.finding.as_deref(), Some("another Anmeldung is open"));
+
+        let free = ApprovalReason::of_check("MaLo 1: no supply record", Some("E_0622"));
+        assert_eq!(free.code, ApprovalReasonCode::CheckUndecided);
+        assert_eq!(free.params["ebd"], "E_0622");
+        assert_eq!(free.finding.as_deref(), Some("MaLo 1: no supply record"));
     }
 
     /// A held Accept shows the code it was frozen with and the BDEW's wording
@@ -618,7 +904,7 @@ mod tests {
             Uuid::nil(),
             55_042,
             None,
-            "x".into(),
+            ApprovalReasonCode::AcceptHeld.into(),
             time::OffsetDateTime::UNIX_EPOCH,
             "t".into(),
             "test-regel",
@@ -693,7 +979,7 @@ mod tests {
             Uuid::nil(),
             44_013,
             Some("51238696012".into()),
-            "test".into(),
+            ApprovalReasonCode::AcceptHeld.into(),
             time::macros::datetime!(2026-07-09 09:00 UTC),
             "t".into(),
             "test-regel",
@@ -711,7 +997,7 @@ mod tests {
             Uuid::nil(),
             55_013,
             Some("51238696012".into()),
-            "test".into(),
+            ApprovalReasonCode::AcceptHeld.into(),
             time::macros::datetime!(2026-07-09 09:00 UTC),
             "t".into(),
             "test-regel",

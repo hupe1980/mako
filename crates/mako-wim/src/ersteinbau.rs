@@ -50,19 +50,15 @@
 //! - **Entscheidungsbaum-Diagramme und Codelisten 4.3** Kap. 8.8.2
 //! - **Anwendungsübersicht der Prüfidentifikatoren 4.0**, lfd. Nr. 30790–30890
 
-use std::collections::HashMap;
-
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::payload::IftstaPayload;
 use mako_engine::types::Preisreferenz;
 
 use crate::geraetewechsel::IftstaReferenz;
 use mako_engine::{
-    envelope::EventEnvelope,
     error::WorkflowError,
     ids::DeadlineId,
     outbox::PendingOutbox,
-    projection::Projection,
     types::{MarktpartnerCode, MeLo, MessageRef, Pruefidentifikator},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
@@ -1641,96 +1637,6 @@ impl Workflow for WimErsteinbauWorkflow {
                     return Ok(WorkflowOutput::events(vec![]));
                 }
                 Ok(vec![ErsteinbauEvent::DeadlineExpired { deadline_id, label }].into())
-            }
-        }
-    }
-}
-
-// ── Read-model projection ─────────────────────────────────────────────────────
-
-/// One Ersteinbau stream, as the read model sees it.
-#[derive(Debug, Default)]
-pub struct ErsteinbauRecord {
-    /// Whether the gMSB has queued the notices to the NB and LF.
-    pub information_beauftragt: bool,
-    /// Current lifecycle label.
-    pub status: &'static str,
-    /// The Messlokation, once known.
-    pub melo_id: Option<String>,
-    /// The `E_0233` code that closed the process, once answered.
-    pub antwort_code: Option<String>,
-    /// Whether the gMSB is cleared to fit the iMS.
-    pub rollout_freigegeben: bool,
-}
-
-/// Read model over [`ErsteinbauEvent`].
-#[derive(Debug, Default)]
-pub struct ErsteinbauProjection {
-    /// One record per process stream.
-    pub records: HashMap<String, ErsteinbauRecord>,
-}
-
-impl Projection for ErsteinbauProjection {
-    fn name(&self) -> &'static str {
-        "ErsteinbauProjection"
-    }
-
-    fn handle_event(&mut self, envelope: &EventEnvelope) {
-        let Ok(event) = envelope.decode::<ErsteinbauEvent>() else {
-            return;
-        };
-        let record = self
-            .records
-            .entry(envelope.stream_id.as_str().to_owned())
-            .or_default();
-        match event {
-            ErsteinbauEvent::WmsbDeliveryConfirmed { .. }
-            | ErsteinbauEvent::ErneutEmpfangen { .. }
-            | ErsteinbauEvent::WmsbFailureReceived { .. } => {}
-            ErsteinbauEvent::MarktpartnerinformationBeauftragt { .. } => {
-                record.information_beauftragt = true;
-            }
-            ErsteinbauEvent::InformationEmpfangen(EmpfangeneInformation { melo_id, .. }) => {
-                record.status = "Informiert";
-                record.melo_id = Some(melo_id.as_str().to_owned());
-            }
-            ErsteinbauEvent::VorabinformationEmpfangen { melo_id, .. }
-            | ErsteinbauEvent::VorabinformationGesendet { melo_id, .. } => {
-                record.status = "Angekuendigt";
-                record.melo_id = Some(melo_id.as_str().to_owned());
-            }
-            ErsteinbauEvent::AntwortGesendet {
-                pruefidentifikator,
-                antwort_code,
-            }
-            | ErsteinbauEvent::AntwortErhalten {
-                pruefidentifikator,
-                antwort_code,
-                ..
-            } => {
-                let zustimmung = pruefidentifikator.as_u32() == ZUSTIMMUNG_PID;
-                record.status = if zustimmung {
-                    "Zugestimmt"
-                } else if antwort_code == SELBSTEINBAU_CODE {
-                    "Eigenausbau"
-                } else {
-                    "Abgelehnt"
-                };
-                record.rollout_freigegeben = zustimmung;
-                record.antwort_code = Some(antwort_code);
-            }
-            ErsteinbauEvent::ScheiternGemeldet { .. } => {
-                record.status = "Gescheitert";
-                record.rollout_freigegeben = false;
-            }
-            ErsteinbauEvent::Rejected { .. } => record.status = "Rejected",
-            ErsteinbauEvent::DeadlineExpired { label, .. } => {
-                if label.as_ref() == INFORMATION_WINDOW_LABEL {
-                    record.status = "InformationUeberfaellig";
-                } else if record.status == "Angekuendigt" {
-                    record.status = "FristAbgelaufen";
-                    record.rollout_freigegeben = false;
-                }
             }
         }
     }

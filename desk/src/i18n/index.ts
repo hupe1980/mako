@@ -44,6 +44,7 @@ function remembered(): Sprache {
 
 let aktuell: Sprache = "de";
 let ersatz: Katalog | null = null;
+let ersatzWorte: (<T>(k: T) => T) | null = null;
 /** Moves on every change, so `useT` renders again for a catalogue swap too. */
 let stand = 0;
 const gestand = () => stand;
@@ -110,12 +111,28 @@ export function useT(): Katalog {
 }
 
 /**
+ * The words of one lazily loaded view (`ansichten/<view>.ts`), in the Sprache
+ * in force. Both languages travel with the view's chunk, so a view's text
+ * costs the first paint nothing.
+ */
+export function useWorte<T extends object>(worte: Record<Sprache, T>): T {
+  useSyncExternalStore(abonnieren, gestand, gestand);
+  return worteVon(worte);
+}
+
+/** The same outside a component. */
+export function worteVon<T extends object>(worte: Record<Sprache, T>): T {
+  return ersatzWorte ? ersatzWorte(worte.de) : worte[aktuell];
+}
+
+/**
  * Tests only: render with `k` in place of the chosen catalogue — a pseudo
  * catalogue marks every string, so a test can find the ones that bypass it.
- * `null` restores the chosen one.
+ * `worte` does the same to a view's own words. `null` restores the chosen ones.
  */
-export function katalogErsetzen(k: Katalog | null) {
+export function katalogErsetzen(k: Katalog | null, worte: (<T>(k: T) => T) | null = null) {
   ersatz = k;
+  ersatzWorte = worte;
   stand += 1;
   for (const h of hoerer) h();
 }

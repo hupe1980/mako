@@ -978,28 +978,42 @@ fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -
         };
     }
 
-    // ── § 39i Abs. 1 EEG 2023 — Getreidekorn und Mais ────────────────────────
+    // ── § 39i Abs. 1 — Getreidekorn und Mais ─────────────────────────────────
     // „Ein durch einen Zuschlag erworbener Anspruch nach § 19 Absatz 1 für Strom
     // aus Biogas besteht nur, wenn der … eingesetzte Anteil von Getreidekorn und
     // Mais … höchstens X Masseprozent beträgt." The condition reaches only a
-    // plant holding a Zuschlag, measures those two feedstocks, and steps down by
-    // Gebotstermin. Failing it leaves no claim to settle — the operator is owed
+    // plant holding a Zuschlag and measures those two feedstocks. Up to 2026 it
+    // steps down by Gebotstermin, from 2027 it is one share for all; a caller
+    // that states no `billing_date` is held to the former. Failing it leaves no claim to settle — the operator is owed
     // nothing rather than being penalised, so the Gutschrift states the reason
     // at a zero rate.
+    let sect39i_jahr = input
+        .billing_date
+        .map_or(crate::biomasse::SECT39I_EEG_2027_AB - 1, time::Date::year);
     if let Some(biomasse) = &input.biomasse
-        && !biomasse.sect39i_eingehalten()
+        && !biomasse.sect39i_eingehalten(sect39i_jahr)
     {
-        let grenze =
-            (biomasse.sect39i_hoechstanteil().unwrap_or(Decimal::ZERO) * dec!(100)).normalize();
+        let grenze = (biomasse
+            .sect39i_hoechstanteil(sect39i_jahr)
+            .unwrap_or(Decimal::ZERO)
+            * dec!(100))
+        .normalize();
+        // A plant commissioned before 2027 stays under the EEG 2023; § 100
+        // Abs. 11 EEG 2027 replaces this one Satz for it.
+        let grundlage = if sect39i_jahr >= crate::biomasse::SECT39I_EEG_2027_AB {
+            "§39i Abs. 1 i.V.m. §100 Abs. 11 EEG 2027"
+        } else {
+            "§39i Abs. 1 EEG 2023"
+        };
         return SettleOutput {
             settlement_eur: Some(Decimal::ZERO),
             eligible_kwh: input.einspeisemenge_kwh,
             positions: vec![crate::model::SettlePosition {
                 description: format!(
-                    "§39i Abs. 1 EEG 2023: Anteil von Getreidekorn und Mais über \
+                    "{grundlage}: Anteil von Getreidekorn und Mais über \
                      {grenze} Masseprozent — kein Anspruch nach §19 Abs. 1"
                 ),
-                legal_basis: "§39i Abs. 1 EEG 2023".to_owned(),
+                legal_basis: grundlage.to_owned(),
                 kwh: input.einspeisemenge_kwh.unwrap_or(Decimal::ZERO),
                 rate_ct_kwh: Decimal::ZERO,
                 eur: Decimal::ZERO,
@@ -1163,12 +1177,12 @@ fn apply_aw_cuts(
     aw_ct: Decimal,
     input: &SettleInput,
 ) -> (Decimal, Vec<crate::aw_reductions::AwReductionApplied>) {
-    // §100 EEG — a Bestandsanlage that opted into the Solarspitzengesetz regime
+    // § 102 EEG 2027 — a Bestandsanlage that declared §§ 51 and 51a applicable
     // is paid 0,6 ct/kWh more on everything it does feed in, in exchange for
     // forgoing payment during negative prices. The uplift is on the AW and so
     // comes before the §§53b–54 cuts, which are also AW-level.
-    let aw_ct = if sect51_optin_active(input) {
-        aw_ct + crate::negativpreis::SECT51_OPTIN_ZUSCHLAG_CT_KWH
+    let aw_ct = if sect102_zuschlag(input) {
+        aw_ct + crate::negativpreis::SECT102_ZUSCHLAG_CT_KWH
     } else {
         aw_ct
     };
@@ -1195,17 +1209,17 @@ fn apply_aw_cuts(
     )
 }
 
-/// Whether the §100 Solarspitzengesetz opt-in is in force for this period.
+/// Whether the uplift of § 102 EEG 2027 is owed for this period.
 ///
-/// § 101 Abs. 1 S. 1 EEG 2023 reserves § 100 Abs. 47 until the Commission's
-/// state-aid approval, so an effective declaration earns nothing before it
-/// ([`crate::version::sect100_abs47_anwendbar`]).
-fn sect51_optin_active(input: &SettleInput) -> bool {
-    crate::version::sect100_abs47_anwendbar(input.billing_date)
-        && matches!(
-            (input.sect51_optin_wirksam_ab, input.billing_date),
-            (Some(ab), Some(bd)) if bd >= ab
-        )
+/// § 102 covers plants whose own Fassung lowers the AW „nicht oder erst nach
+/// Ablauf aufeinanderfolgender Stunden"; one that § 51 cuts from the first
+/// quarter-hour gives nothing up by declaring.
+fn sect102_zuschlag(input: &SettleInput) -> bool {
+    use crate::negativpreis::NegativpreisRegime as R;
+    input.sect102_optin
+        && input
+            .inbetriebnahme
+            .is_some_and(|ibn| R::fuer_anlage(ibn, input.gebotstermin, false) != R::Solarspitzen)
 }
 
 /// Render each AW cut as a zero-euro audit position.

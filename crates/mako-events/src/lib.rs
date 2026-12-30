@@ -26,14 +26,8 @@
 //!   `.updated` and `.geaendert` are interchangeable: in `de.mako.markt.*` they name
 //!   different facts (any master-data write vs. a regulated GPKE
 //!   Stammdatenänderung carrying its patch).
-//! - `⚠ phantom:` in a doc comment means **no service in this workspace emits
-//!   this type**. That is the whole claim, and it is the one
-//!   `unreferenced_constants_are_marked_phantom` checks. It says nothing about
-//!   whether anything *subscribes*: some phantoms are subscriptions placed ahead
-//!   of their emitter, others are neither emitted nor consumed, and each
-//!   constant's own doc comment says which and why. A phantom is a recorded gap,
-//!   not a promise — an external consumer may match on it, but this platform
-//!   will not make it fire.
+//! - A declared type is emitted by a service of this workspace. A type nothing
+//!   emits is not declared: a subscriber matching on it would wait for ever.
 //!
 //! Enable `envelope` to parse a CloudEvent or evaluate subscription filters.
 
@@ -57,7 +51,8 @@ pub mod mako {
     pub const PROCESS_INITIATED: &str = "de.mako.engine.process.initiated";
     /// The partner receipt or the hosted recipient’s commit establishes delivery.
     pub const PROCESS_DELIVERED: &str = "de.mako.engine.process.delivered";
-    /// The counterparty answered and the process still has work to complete.
+    /// The answer to a request was given or received, and the process still has
+    /// work to complete.
     pub const PROCESS_ANSWERED: &str = "de.mako.engine.process.answered";
     /// A market workflow ended. The payload carries its outcome.
     pub const PROCESS_COMPLETED: &str = "de.mako.engine.process.completed";
@@ -105,7 +100,7 @@ pub mod mako {
     // (`.bestaetigt`/`.abgelehnt`/`.completed`/…) so a future fine-grained
     // emitter would be consumed without code changes. Minting per-process
     // constants here without an emitter would institutionalize fiction.
-    /// §20 NZV Netzzugang: aggregated Übermittlungsbedarf toward the NB.
+    /// § 20b EnWG Netzzugangsplattform: aggregated Übermittlungsbedarf toward the NB.
     pub const NETZZUGANG_UEBERMITTLUNGSBEDARF: &str =
         "de.mako.engine.netzzugang.uebermittlungsbedarf";
     /// A test delivery to one webhook endpoint, sent on request by any service
@@ -139,34 +134,25 @@ pub mod markt {
     /// Steuerbare-Ressource Konfigurationsprodukt changed (§14a).
     pub const SR_KONFIGURATIONSPRODUKT_UPDATED: &str =
         "de.mako.markt.sr.konfigurationsprodukt.updated";
-    /// §20 NZV Netzzugang application state changed.
+    /// A § 20b EnWG Netzzugangsplattform request changed.
     pub const NETZZUGANG_ANTRAG_UPDATED: &str = "de.mako.markt.netzzugang.antrag.updated";
+    /// A Netzanschlussbegehren was recorded, moved on or answered. `data`
+    /// names what happened in `anlass`.
+    pub const NETZANSCHLUSS_BEGEHREN_UPDATED: &str = "de.mako.markt.netzanschluss.begehren.updated";
+    /// An answer owed on a Netzanschlussbegehren (§ 17d EnWG, §§ 8, 8b EEG) is
+    /// close to its due date or past it: `data.zustand` is `faellig_bald` or
+    /// `versaeumt`.
+    pub const NETZANSCHLUSS_FRIST_FAELLIG: &str = "de.mako.markt.netzanschluss.frist.faellig";
     /// Einwilligung (consent) granted.
     pub const EINWILLIGUNG_ERTEILT: &str = "de.mako.markt.einwilligung.erteilt";
     /// Einwilligung (consent) revoked.
     pub const EINWILLIGUNG_WIDERRUFEN: &str = "de.mako.markt.einwilligung.widerrufen";
     /// Versorgung state changed (generic transition).
     pub const VERSORGUNG_CHANGED: &str = "de.mako.markt.versorgung.changed";
-    /// ⚠ phantom: no emitter. Versorgung entered `BELIEFERT` (supply active).
-    ///
-    /// Superseded before it was ever wired. `marktd` announces **every**
-    /// Versorgung transition — the EDIFACT-driven one in `event_ingest` and the
-    /// REST one in `handlers::versorgung` alike — as [`VERSORGUNG_CHANGED`]
-    /// carrying `data.lieferstatus`, so reaching `Beliefert` is already on the
-    /// bus and a second type for one particular value of that field would put
-    /// the same fact on two types. The family keeps exactly two status-specific
-    /// types beside the generic one, and both earn it by carrying a payload the
-    /// generic event does not: [`VERSORGUNG_GAP_DETECTED`] (no announced
-    /// successor) and [`VERSORGUNG_EOG_BEGONNEN`] (`eog_art`, `eog_seit`).
-    /// `Beliefert` carries nothing extra.
-    ///
-    /// Kept rather than deleted: it is *redundant*, not *wrong*. It names a fact
-    /// the bus already carries, so its presence misleads nobody, and the
-    /// catalogue is a published contract where withdrawing a declared type
-    /// breaks a consumer matching on it for no gain. A phantom whose emission
-    /// would itself be a defect gets deleted instead — that is why there is no
-    /// generic `de.mako.eeg.settlement.berechnet` (see the [`crate::eeg`] module).
-    pub const VERSORGUNG_BELIEFERT: &str = "de.mako.markt.versorgung.beliefert";
+    //
+    // `Beliefert` has no type of its own: `VERSORGUNG_CHANGED` carries
+    // `data.lieferstatus`, and the two status-specific types below exist for the
+    // payload the generic event does not carry.
     /// Supply gap detected: a MaLo became `Unbeliefert` with no announced
     /// successor — the NB must activate Ersatz-/Grundversorgung (§38 EnWG).
     /// Consumed by the `processd` EoG gap-closure automation.
@@ -406,14 +392,6 @@ pub mod tarif {
     pub const PRODUCT_UPDATED: &str = "de.mako.tarif.product.updated";
     /// B2B Angebot accepted — vertragd auto-creates the Rahmenvertrag.
     pub const ANGEBOT_ANGENOMMEN: &str = "de.mako.tarif.angebot.angenommen";
-    /// ⚠ phantom: B2B quote expired. Subscribed by agentd (`productd-agent`),
-    /// emitted by nothing — `productd` expires an Angebot in place without
-    /// announcing it.
-    pub const ANGEBOT_ABGELAUFEN: &str = "de.mako.tarif.angebot.abgelaufen";
-    /// ⚠ phantom: EPEX D-1 prices not imported by 18:00 CET. Subscribed by
-    /// agentd (`productd-agent`), emitted by nothing — no worker watches the
-    /// import window.
-    pub const EPEX_MISSING: &str = "de.mako.tarif.epex.missing";
 }
 
 /// Contract lifecycle events (`de.mako.vertrag.*`), emitted by `vertragd`.
@@ -540,14 +518,6 @@ pub mod agent {
 /// GaBi Gas balancing event types. makod publishes allocation and NOMRES
 /// deadline notices, nomination curtailments and nomination rejections.
 pub mod gabi {
-    /// ⚠ phantom: no emitter.
-    pub const MEASUREMENT_RECEIVED: &str = "de.mako.gabi.measurement.received";
-    /// ⚠ phantom: no emitter.
-    pub const ALLOCATION_COMPLETED: &str = "de.mako.gabi.allocation.completed";
-    /// ⚠ phantom: no emitter.
-    pub const NOMINATION_CREATED: &str = "de.mako.gabi.nomination.created";
-    /// ⚠ phantom: no emitter.
-    pub const NOMINATION_CONFIRMED: &str = "de.mako.gabi.nomination.confirmed";
     /// The FNB/MGV confirmed **less** than was nominated.
     ///
     /// Emitted by `makod` from `gabi-gas-nomination` when the NOMRES states a
@@ -568,14 +538,6 @@ pub mod gabi {
     /// nomination's status is unknown at gas-day start, which is an operator
     /// call rather than something to assume either way.
     pub const NOMRES_MISSING: &str = "de.mako.gabi.nomres.missing";
-    /// ⚠ phantom: no emitter.
-    pub const IMBALANCE_CALCULATED: &str = "de.mako.gabi.imbalance.calculated";
-    /// ⚠ phantom: no emitter.
-    pub const CORRECTION_CREATED: &str = "de.mako.gabi.correction.created";
-    /// ⚠ phantom: no emitter.
-    pub const INVOIC_MMM_RECEIVED: &str = "de.mako.gabi.invoic.mmm.received";
-    /// ⚠ phantom: no emitter.
-    pub const INVOIC_KAPAZITAET_RECEIVED: &str = "de.mako.gabi.invoic.kapazitaet.received";
     /// The § 47 Ziffer 1 KoV XV final-allocation window closed with no binding final
     /// ALOCAT on file, so the gas day's imbalance cannot be settled.
     ///
@@ -586,10 +548,6 @@ pub mod gabi {
     /// (`mako_gabi_gas::allocation`). The operator's action is to open a
     /// Clearingfall with the FNB/MGV.
     pub const ALOCAT_MISSING: &str = "de.mako.gabi.alocat.missing";
-    /// ⚠ phantom: no emitter.
-    pub const GAS_QUALITY_VIOLATION: &str = "de.mako.gabi.quality.violation";
-    /// ⚠ phantom: no emitter.
-    pub const FINAL_ALOCAT_DEADLINE: &str = "de.mako.gabi.alocat.final.deadline";
 }
 
 /// Process-observability events (`de.mako.obs.*`).
@@ -621,7 +579,13 @@ pub mod sperr {
     /// A Sperr-/Entsperrauftrag entered the field-service queue — either from an
     /// inbound ORDERS 17115/17117 or from an operator creating one directly.
     pub const AUFTRAG_EINGEGANGEN: &str = "de.mako.sperr.auftrag.eingegangen";
-    /// The day a pending order may be carried out has arrived: its requested
+    /// The Lieferant was answered with ORDRSP 19116 or 19117: the order is field
+    /// work from here on, or closed.
+    pub const AUFTRAG_BEANTWORTET: &str = "de.mako.sperr.auftrag.beantwortet";
+    /// The Lieferant cancels its order (ORDCHG 39000). The order is held back
+    /// from the field until the Stornierung is answered.
+    pub const STORNIERUNG_EINGEGANGEN: &str = "de.mako.sperr.stornierung.eingegangen";
+    /// The day a confirmed order may be carried out has arrived: its requested
     /// date, or at once for an order that names none. Announced once per
     /// order, with the Treffpunkt and the window.
     pub const AUFTRAG_FAELLIG: &str = "de.mako.sperr.auftrag.faellig";
@@ -636,8 +600,9 @@ pub mod sperr {
     /// Teil 2 Kap. 3.5.1.2 Nr. 5 gives the NB **two** Sperrversuche within one
     /// Sperrauftrag, and only the second turns into `FEHLGESCHLAGEN`.
     pub const VERSUCH_GESCHEITERT: &str = "de.mako.sperr.versuch.gescheitert";
-    /// A pending order was withdrawn before execution (operator action, or an
-    /// inbound ORDCHG 39000 Stornierung). No IFTSTA is dispatched.
+    /// A pending order was withdrawn before execution: an operator's own order
+    /// by the operator, the Lieferant's by its confirmed Stornierung. No IFTSTA
+    /// is dispatched.
     pub const STORNIERT: &str = "de.mako.sperr.storniert";
     /// A pending order is past the window GPKE Teil 2 Kap. 3.5.1.2 Nr. 1 gives the
     /// NB for the physical act — 6 Werktage after the frühestmöglicher
@@ -654,6 +619,24 @@ pub mod sperr {
     pub const IFTSTA_AUSSTEHEND: &str = "de.mako.sperr.iftsta.ausstehend";
 }
 
+/// Field-work events (`de.mako.feld.*`), emitted by `processd` for every order
+/// that needs a person on site. The `data` of each is the order as it stands.
+pub mod feld {
+    /// An order was opened, by hand or by a market order the MSB confirmed.
+    pub const AUFTRAG_ANGELEGT: &str = "de.mako.feld.auftrag.angelegt";
+    /// The tool's reference or the appointment changed.
+    pub const AUFTRAG_GEAENDERT: &str = "de.mako.feld.auftrag.geaendert";
+    /// The order was withdrawn: nobody has to go.
+    pub const AUFTRAG_STORNIERT: &str = "de.mako.feld.auftrag.storniert";
+    /// The work is done; `ergebnis` holds what the visit reported.
+    pub const AUFTRAG_ERLEDIGT: &str = "de.mako.feld.auftrag.erledigt";
+    /// The work is not done and no further visit is planned.
+    pub const AUFTRAG_GESCHEITERT: &str = "de.mako.feld.auftrag.gescheitert";
+    /// A result came in for an order already withdrawn. It is kept in
+    /// `ergebnis_nach_storno` and applied to nothing; a person resolves it.
+    pub const ERGEBNIS_NACH_STORNO: &str = "de.mako.feld.ergebnis.nach-storno";
+}
+
 /// MaBiS Summenzeitreihe submission events (`de.mako.mabis.*`), emitted by
 /// `netzbilanzd`.
 ///
@@ -663,12 +646,13 @@ pub mod sperr {
 pub mod mabis {
     /// A Summenzeitreihe aggregation or BIKO submission failed
     /// (BK6-24-174 Anlage 3 Kap. 3.10). Carries the run id, the
-    /// Bilanzierungsgebiet, the period, the phase and `attempt_count` — after
-    /// three attempts the scheduler stops retrying and a human has to look.
+    /// period, the Abrechnungslauf, the phase, `attempt_count` and the error,
+    /// which names every MaLo or series in the way.
     pub const SUBMISSION_FAILED: &str = "de.mako.mabis.submission.failed";
-    /// A negative Prüfmitteilung opened a Korrekturbedarf (Kap. 9.8.1): the BIKO
-    /// or a BKV objected to a filed Summenzeitreihe, and a corrected version
-    /// must be submitted within the Clearing window.
+    /// A negative Prüfmitteilung opened a Korrekturbedarf (Kap. 10.10.2,
+    /// S. 136–137): the BKV objected to one filed BK-SZR. Carries that series'
+    /// Bilanzkreis and Zeitreihentyp; its corrected version is owed within the
+    /// Clearing window.
     pub const KORREKTURBEDARF_OPENED: &str = "de.mako.mabis.korrekturbedarf.opened";
 }
 
@@ -752,10 +736,11 @@ catalog! {
     markt::GERAET_KONFIGURATION_UPDATED => Personal,
     markt::SR_KONFIGURATIONSPRODUKT_UPDATED => Personal,
     markt::NETZZUGANG_ANTRAG_UPDATED => Personal,
+    markt::NETZANSCHLUSS_BEGEHREN_UPDATED => Personal,
+    markt::NETZANSCHLUSS_FRIST_FAELLIG => Personal,
     markt::EINWILLIGUNG_ERTEILT => Personal,
     markt::EINWILLIGUNG_WIDERRUFEN => Personal,
     markt::VERSORGUNG_CHANGED => Personal,
-    markt::VERSORGUNG_BELIEFERT => Personal,
     markt::VERSORGUNG_GAP_DETECTED => Personal,
     markt::VERSORGUNG_EOG_BEGONNEN => Personal,
     markt::VERSORGUNG_ERSATZ_AUSLAUFEND => Personal,
@@ -818,8 +803,6 @@ catalog! {
     messwert::SMGW_CERT_EXPIRY_WARNING => Personal,
     tarif::PRODUCT_UPDATED => Commercial,
     tarif::ANGEBOT_ANGENOMMEN => Personal,
-    tarif::ANGEBOT_ABGELAUFEN => Personal,
-    tarif::EPEX_MISSING => Internal,
     vertrag::ERSTELLT => Personal,
     vertrag::BELIEFERUNG_BEENDET => Personal,
     vertrag::AKTIV => Personal,
@@ -851,23 +834,21 @@ catalog! {
     vpp::DISPATCH_CONFIRMED => Personal,
     vpp::SETTLEMENT_BERECHNET => Personal,
     agent::DECISION_MADE => Personal,
-    gabi::MEASUREMENT_RECEIVED => Commercial,
-    gabi::ALLOCATION_COMPLETED => Commercial,
-    gabi::NOMINATION_CREATED => Commercial,
     gabi::NOMINATION_CURTAILED => Commercial,
     gabi::NOMINATION_REJECTED => Commercial,
     gabi::NOMRES_MISSING => Commercial,
-    gabi::NOMINATION_CONFIRMED => Commercial,
-    gabi::IMBALANCE_CALCULATED => Commercial,
-    gabi::CORRECTION_CREATED => Commercial,
-    gabi::INVOIC_MMM_RECEIVED => Commercial,
-    gabi::INVOIC_KAPAZITAET_RECEIVED => Commercial,
     gabi::ALOCAT_MISSING => Commercial,
-    gabi::GAS_QUALITY_VIOLATION => Commercial,
-    gabi::FINAL_ALOCAT_DEADLINE => Commercial,
     obs::STP_PARITY_ALERT => Internal,
     obs::DEADLINE_APPROACHING => Personal,
+    feld::AUFTRAG_ANGELEGT => Personal,
+    feld::AUFTRAG_GEAENDERT => Personal,
+    feld::AUFTRAG_STORNIERT => Personal,
+    feld::AUFTRAG_ERLEDIGT => Personal,
+    feld::AUFTRAG_GESCHEITERT => Personal,
+    feld::ERGEBNIS_NACH_STORNO => Personal,
     sperr::AUFTRAG_EINGEGANGEN => Personal,
+    sperr::AUFTRAG_BEANTWORTET => Personal,
+    sperr::STORNIERUNG_EINGEGANGEN => Personal,
     sperr::AUFTRAG_FAELLIG => Personal,
     sperr::VERSUCH_GESCHEITERT => Personal,
     sperr::AUSFUEHRUNG_UEBERFAELLIG => Personal,
@@ -970,8 +951,8 @@ mod tests {
     /// subscription guard refuses a pattern that matches no catalogue entry, so
     /// a specialist that should watch it *cannot be wired* — and the refusal
     /// names the pattern, which reads like a typo rather than like a gap here.
-    /// The phantom check asks the opposite question — *is this referenced
-    /// anywhere* — and cannot see a constant that is emitted and uncatalogued.
+    /// `every_constant_is_named_by_a_service` asks the opposite question and
+    /// cannot see a constant that is emitted and uncatalogued.
     #[test]
     fn every_declared_constant_is_in_the_catalogue() {
         let src = include_str!("lib.rs");
@@ -1011,20 +992,15 @@ mod tests {
         );
     }
 
-    /// A constant nothing references must say so.
-    ///
-    /// `⚠ phantom:` marks a type the catalog declares but no service emits, so
-    /// any constant not named anywhere outside this crate must carry it. The
-    /// reverse does not hold: being *named* outside this crate is not being
-    /// emitted (`de.mako.eeg.compliance.*` is subscribed by agentd with no emitter),
-    /// so a marked constant this test would not demand is legitimate.
+    /// A constant nothing outside this crate names has no emitter, so it is
+    /// deleted rather than declared. Being *named* is weaker than being emitted:
+    /// that an emitted type has a producer schema is `cargo xtask event-catalog`'s.
     #[test]
-    fn unreferenced_constants_are_marked_phantom() {
+    fn every_constant_is_named_by_a_service() {
         let src = include_str!("lib.rs");
         let catalog = src.split("#[cfg(test)]").next().expect("catalog section");
 
-        // Every `pub const NAME: &str = "value";` with its module and the doc
-        // block above it.
+        // Every `pub const NAME: &str = "value";` with its module.
         let lines: Vec<&str> = catalog.lines().collect();
         let mut entries: Vec<Entry> = Vec::new();
         let mut module = String::new();
@@ -1051,26 +1027,10 @@ mod tests {
             else {
                 continue;
             };
-            // Walk back over *this* constant's own doc block only. A fixed
-            // lookback window spans into the previous entry's comment, and in
-            // `gabi` every neighbour carries the marker — so a constant whose
-            // own marker is missing would still read as marked.
-            let mut phantom = false;
-            for prev in lines[..i].iter().rev() {
-                let t = prev.trim();
-                if t.starts_with("///") {
-                    if t.contains("⚠ phantom:") {
-                        phantom = true;
-                    }
-                } else if !t.is_empty() {
-                    break;
-                }
-            }
             entries.push(Entry {
                 module: module.clone(),
                 name: name.trim().to_owned(),
                 value: value.to_owned(),
-                phantom,
             });
         }
         assert!(
@@ -1089,40 +1049,33 @@ mod tests {
             collect_rs(&root.join(dir), &mut blob);
         }
 
-        let unmarked: Vec<&str> = entries
+        let unused: Vec<&str> = entries
             .iter()
-            .filter(|e| !e.phantom && !e.is_referenced(&blob, &entries))
+            .filter(|e| !e.is_referenced(&blob, &entries))
             .map(|e| e.name.as_str())
             .collect();
 
         assert!(
-            unmarked.is_empty(),
-            "these constants are referenced nowhere outside `mako-events` but carry no \
-             `⚠ phantom:` marker:\n  {unmarked:?}\n\
-             Either wire an emitter, or document the gap with `⚠ phantom:` so the \
-             catalog does not imply the event exists."
+            unused.is_empty(),
+            "these constants are named nowhere outside `mako-events`: {unused:?}. \
+             Wire an emitter or delete the constant — the catalog must not imply \
+             the event exists."
         );
     }
 
-    /// One catalogue constant as the phantom guard parses it.
+    /// One catalogue constant as the guard parses it.
     struct Entry {
         module: String,
         name: String,
         value: String,
-        phantom: bool,
     }
 
     impl Entry {
         /// Is this constant named anywhere outside `mako-events`?
         ///
         /// The bare constant name is **not** enough on its own when two modules
-        /// declare the same one. `vpp::SETTLEMENT_BERECHNET` is emitted by
-        /// `billingd`; a search for the string `SETTLEMENT_BERECHNET` therefore
-        /// hit, and reported the long-dead `eeg::SETTLEMENT_BERECHNET` — which
-        /// no service emitted and no glob matched — as live. The marker it
-        /// should have carried was never demanded, so the catalog declared a
-        /// settlement type that could not fire, with a doc comment naming an
-        /// emitter that emits something else.
+        /// declare the same one: `vpp::SETTLEMENT_BERECHNET` being emitted would
+        /// make a dead `eeg::SETTLEMENT_BERECHNET` read as live.
         ///
         /// So a name shared by two modules must be found *qualified*
         /// (`eeg::SETTLEMENT_BERECHNET`) or by its wire value. A unique name

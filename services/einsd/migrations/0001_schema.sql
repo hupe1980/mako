@@ -398,13 +398,20 @@ CREATE TABLE eeg_anlagen (
             AND gebotstermin <= zuschlag_datum
         )
     ),
-    -- §100 EEG: the date the operator declared, in Textform to the NB, that
-    -- §§51 and 51a shall apply to this Bestandsanlage. The declaration runs at
-    -- the earliest from the end of the calendar year in which the plant is
-    -- fitted with an iMSys, so the *effective* date is derived from this and
-    -- `imesys_rollout_datum` rather than stored. From then on the plant forgoes
-    -- payment during negative prices and its AW rises by 0,6 ct/kWh.
+    -- § 102 EEG 2027: the day the operator declared, in Textform to the NB,
+    -- that §§ 51 and 51a apply to this Bestandsanlage. Whether it runs for a
+    -- month follows from this, `imesys_rollout_datum` and the recorded approval
+    -- (`einsd::settle::sect102_optin`), so no effective date is stored.
     sect51_optin_erklaert_am   DATE,
+
+    -- § 3 Nr. 36b EEG (BGBl. 2026 I Nr. 426): the day the operator declared
+    -- that the plant runs as a Nulleinspeiseanlage, and the first day it no
+    -- longer does.
+    nulleinspeisung_erklaert_am DATE,
+    nulleinspeisung_beendet_am  DATE,
+    CONSTRAINT nulleinspeisung_reihenfolge
+        CHECK (nulleinspeisung_beendet_am IS NULL
+            OR nulleinspeisung_beendet_am > nulleinspeisung_erklaert_am),
 
     -- When the 180-day Förderende alert was emitted; NULL until it is. The alert
     -- worker sweeps a 180-day window every six hours, so without this it emitted
@@ -1212,7 +1219,10 @@ CREATE TABLE eeg_regionalnachweise (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT fk_rn_anlage FOREIGN KEY (tr_id, tenant)
         REFERENCES eeg_anlagen (tr_id, tenant) ON DELETE CASCADE,
-    CONSTRAINT rn_period_forward CHECK (effective_until IS NULL OR effective_until >= effective_from)
+    CONSTRAINT rn_period_forward CHECK (effective_until IS NULL OR effective_until >= effective_from),
+    -- § 101 Abs. 1 Satz 1 EEG 2027: none is issued for electricity generated
+    -- from 2027. An open-ended row ends there.
+    CONSTRAINT rn_strom_bis_2026 CHECK (COALESCE(effective_until, effective_from) <= DATE '2026-12-31')
 );
 
 COMMENT ON TABLE eeg_regionalnachweise IS

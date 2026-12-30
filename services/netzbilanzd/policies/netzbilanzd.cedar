@@ -73,7 +73,7 @@
 // between the NB that steered the resource and the ÜNB that requested it.
 
 // ── Reads ─────────────────────────────────────────────────────────────────────
-// Any authenticated caller of the tenant may read its invoices, its Redispatch
+// Any role of the tenant may read its invoices, its Redispatch
 // cost sheets, and the § 147 AO export, and may run the stateless BilAReM
 // calculators — which touch no stored data, take their whole input from the
 // request body and persist nothing, so they disclose nothing about the tenant.
@@ -93,7 +93,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── Invoicing ─────────────────────────────────────────────────────────────────
@@ -152,13 +153,14 @@ permit(
 // first.
 //
 // Reading run state is authorised within the tenant. Run history discloses
-// which Bilanzierungsgebiete a tenant settles, so it is not public.
+// each Bilanzkreis's energy, so it is not public.
 permit(
     principal,
     action == Action::"read-mabis-run",
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // Recording what the BIKO said states what arrived and files nothing, so the
@@ -169,20 +171,20 @@ permit(
     action == Action::"record-biko-response",
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
-// Filing a Summenzeitreihe: only NB and ÜNB. These are the roles that
-// aggregate a Bilanzierungsgebiet and file it with the BIKO; no other market
-// role has standing to send a Summenzeitreihe in this tenant's name.
+// Filing a Summenzeitreihe: the NB alone. What this service files is the
+// BK-SZR of Kategorie A, which is the Netzbetreiber's; the ÜNB's Kategorie B is
+// not formed here (BK6-24-174 Anlage 3 Tabelle 1, S. 8 f.).
 permit(
     principal,
     action == Action::"trigger-mabis-run",
     resource
 ) when {
     context.principal_tenant == context.resource_tenant &&
-    (context.principal_roles.contains("NB") ||
-     context.principal_roles.contains("UENB"))
+    context.principal_roles.contains("NB")
 };
 
 // ── Webhook subscriptions ─────────────────────────────────────────────────────
@@ -212,7 +214,8 @@ permit(
     action == Action::"use-mcp",
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── On four-eyes, and why it is not here ──────────────────────────────────────

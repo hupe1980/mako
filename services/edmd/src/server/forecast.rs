@@ -331,7 +331,7 @@ pub(crate) async fn get_netzverlust(
                 "einspeisung_kwh": losses.einspeisung_kwh(),
                 "entnahme_kwh": losses.entnahme_kwh(),
                 "verlust_kwh": losses.verlust_kwh(),
-                "verlust_prozent": losses.verlust_prozent(),
+                "verlust_prozent": losses.verlust_pct(),
                 "legal_basis": "§22 Abs. 1 EnWG (Verlustenergie)",
                 "hinweis": "Indikative Kennzahl — Genauigkeit hängt von der \
                             Messabdeckung ab; keine abrechnungsfähige Größe.",

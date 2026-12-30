@@ -942,11 +942,8 @@ pub fn mabis_summenzeitreihe_registry(
 
 /// The Fristenkalender of the Bilanzierungsmonat a `CCYYMM` value names.
 fn bilanzierungsmonat_aus(document_date: &str) -> Option<mako_mabis::Bilanzierungsmonat> {
-    if document_date.len() < 6 {
-        return None;
-    }
-    let year: i32 = document_date[..4].parse().ok()?;
-    let month: u8 = document_date[4..6].parse().ok()?;
+    let year: i32 = document_date.get(..4)?.parse().ok()?;
+    let month: u8 = document_date.get(4..6)?.parse().ok()?;
     let month = time::Month::try_from(month).ok()?;
     let letzter = time::util::days_in_month(month, year);
     time::Date::from_calendar_date(year, month, letzter)
@@ -1467,6 +1464,16 @@ mod tests {
     /// A version is placed in the Bilanzierungsmonat of its `SG6 DTM+492`,
     /// not of its Nachrichtendatum: a September version made on 02.10. is
     /// judged against September's windows.
+    /// The value is a counterparty's: a multi-byte character across a cut is an
+    /// unusable month, never a panic of the ingest task.
+    #[test]
+    fn a_month_with_a_multibyte_character_is_unusable() {
+        assert!(bilanzierungsmonat_aus("202610").is_some());
+        for raw in ["202\u{20ac}", "2026\u{20ac}", "20261\u{e4}", "2026", ""] {
+            assert!(bilanzierungsmonat_aus(raw).is_none(), "{raw}");
+        }
+    }
+
     #[test]
     fn a_september_version_sent_in_october_is_judged_against_september() {
         let (zeitreihe, _) = mako_mabis::zeitreihe_aus_cav("Z97").expect("Z97");

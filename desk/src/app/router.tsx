@@ -18,8 +18,19 @@ const ZahlungenView = lazy(() =>
   import("../views/Zahlungen").then((m) => ({ default: m.ZahlungenView })),
 );
 
+const FeldauftraegeView = lazy(() =>
+  import("../views/Feldauftraege").then((m) => ({ default: m.FeldauftraegeView })),
+);
+const SperrauftraegeView = lazy(() =>
+  import("../views/Sperrauftraege").then((m) => ({ default: m.SperrauftraegeView })),
+);
+
 const KlaerfallView = lazy(() =>
   import("../views/Klaerfall").then((m) => ({ default: m.KlaerfallView })),
+);
+
+const KlaerfaelleView = lazy(() =>
+  import("../views/Klaerfaelle").then((m) => ({ default: m.KlaerfaelleView })),
 );
 
 const LokationView = lazy(() =>
@@ -68,10 +79,29 @@ const AssistentView = lazy(() =>
 
 import { Page } from "../design/Page";
 import { useT } from "../i18n";
-import { QUELLE_IDS, type QuelleId } from "../inbox/model";
+import {
+  FELDSCHRITTE,
+  type Feldschritt,
+  QUELLE_IDS,
+  type QuelleId,
+  SCHRITTE,
+  type Schritt,
+} from "../inbox/model";
 import { HeuteView } from "../views/Heute";
 import { ROLLEN, useRolle } from "./rollen";
 import { Shell } from "./Shell";
+
+/** The search params `namen`, each kept where the address states a text for it. */
+const texte =
+  <N extends string>(...namen: N[]) =>
+  (search: Record<string, unknown>): { [K in N]?: string } => {
+    const s: { [K in N]?: string } = {};
+    for (const n of namen) {
+      const v = search[n];
+      if (typeof v === "string" && v.trim()) s[n] = v.trim();
+    }
+    return s;
+  };
 
 const root = createRootRoute({ component: Shell });
 
@@ -167,8 +197,7 @@ const assistent = createRoute({
 const freigaben = createRoute({
   getParentRoute: () => root,
   path: "/freigaben",
-  validateSearch: (search: Record<string, unknown>): { id?: string } =>
-    typeof search.id === "string" && search.id ? { id: search.id } : {},
+  validateSearch: texte("id", "nach", "malo"),
   component: FreigabenView,
 });
 
@@ -178,6 +207,28 @@ const fristen = createRoute({
   validateSearch: (search: Record<string, unknown>): { id?: string } =>
     typeof search.id === "string" && search.id ? { id: search.id } : {},
   component: FristenView,
+});
+
+const sperrauftraege = createRoute({
+  getParentRoute: () => root,
+  path: "/sperrauftraege",
+  validateSearch: (search: Record<string, unknown>): { id?: string; schritt?: Schritt } => ({
+    ...(typeof search.id === "string" && search.id ? { id: search.id } : {}),
+    ...(SCHRITTE.includes(search.schritt as Schritt) ? { schritt: search.schritt as Schritt } : {}),
+  }),
+  component: SperrauftraegeView,
+});
+
+const feldauftraege = createRoute({
+  getParentRoute: () => root,
+  path: "/feldauftraege",
+  validateSearch: (search: Record<string, unknown>): { id?: string; schritt?: Feldschritt } => ({
+    ...(typeof search.id === "string" && search.id ? { id: search.id } : {}),
+    ...(FELDSCHRITTE.includes(search.schritt as Feldschritt)
+      ? { schritt: search.schritt as Feldschritt }
+      : {}),
+  }),
+  component: FeldauftraegeView,
 });
 
 const hydrogen = createRoute({
@@ -236,6 +287,13 @@ const klaerfall = createRoute({
   getParentRoute: () => root,
   path: "/klaerfall/$id",
   component: KlaerfallView,
+});
+
+const klaerfaelle = createRoute({
+  getParentRoute: () => root,
+  path: "/klaerfaelle",
+  validateSearch: texte("partner", "ursache", "nach"),
+  component: KlaerfaelleView,
 });
 
 const lokation = createRoute({
@@ -300,12 +358,15 @@ const routeTree = root.addChildren(
         ueberblick,
         freigaben,
         fristen,
+        sperrauftraege,
+        feldauftraege,
         deadLetters,
         rechnung,
         gegenpartei,
         gegenparteien,
         lokation,
         klaerfall,
+        klaerfaelle,
         zahlungen,
         anlage,
         zustellungenRoute,
@@ -325,12 +386,15 @@ const routeTree = root.addChildren(
         ueberblick,
         freigaben,
         fristen,
+        sperrauftraege,
+        feldauftraege,
         deadLetters,
         rechnung,
         gegenpartei,
         gegenparteien,
         lokation,
         klaerfall,
+        klaerfaelle,
         zahlungen,
         anlage,
         zustellungenRoute,

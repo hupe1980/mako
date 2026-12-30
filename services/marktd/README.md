@@ -11,7 +11,7 @@ records `makod`'s process events and fans them out; `processd` decides.
 |---|---|
 | **Port** | 8180 (`deploy/ports.toml`) |
 | **Database** | PostgreSQL 15+ with `btree_gist`; validity is half-open `[valid_from, valid_to)` under `EXCLUDE` constraints |
-| **MCP** | 25 tools, 4 prompts at `/mcp` |
+| **MCP** | 26 tools, 4 prompts at `/mcp` |
 | **Emits** | `de.mako.markt.*` (e.g. `versorgung.changed`, `malo.updated`) and relayed `de.mako.engine.*`, HMAC-signed, from `urn:mako:marktd:tenant:{tenant}` |
 | **Consumes** | `de.mako.engine.*` from `makod` at `[webhook] inbound_path` (HMAC) |
 | **Depends on** | makod |
@@ -53,9 +53,11 @@ change the effective-time ordering.
 | `/api/v1/melos/{id}`, `/zaehler/{zaehler_id}`, `/geraete/{geraet_id}` | Messlokation and devices |
 | `/api/v1/partners`, `/nb-contracts`, `/msb-rahmenvertraege` | Counterparties and contracts |
 | `GET /api/v1/zuordnungsermaechtigungen/{lf_mp_id}` | Zuordnungsermächtigungen naming the LF (from UTILMD 55071/55072) |
-| `GET /api/v1/bilanzierungsgebiete/{eic}/mabis-zp` | MaBiS-Zählpunkt; a `404` means refuse the submission, never substitute the EIC |
+| `GET /api/v1/mabis-zp?stichtag=` | MaBiS-Zählpunkte per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp active on that day |
+| `GET /api/v1/bilanzierungen?von=&bis=` | Each Strom MaLo's Bilanzkreis, Zeitreihentyp and Aggregationsverantwortung over the period, in pages |
 | `/api/v1/preisblaetter/{nb_mp_id}`, `-messung`, `-ka`, `-dienstleistung`, `-hardware` | Price sheets |
 | `/api/v1/referenzreihen/{reihe}/werte` · `/wert` · `/import` | Published figures billing reads; `422 referenzwert_fehlt` when missing |
+| `/api/v1/netzanschluss/begehren` | Netzanschlussbegehren and every answer the Netzbetreiber owes on them, with due dates (§ 17d EnWG, §§ 8, 8b EEG) |
 | `/api/v1/esa/…` | ESA consent and framework |
 | `/api/v1/webhooks/**`, `GET /api/v1/events` | Webhook endpoints (in-cluster receivers as `[[subscriptions.endpoints]]`), deliveries, replay, the event feed |
 

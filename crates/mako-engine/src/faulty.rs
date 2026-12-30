@@ -72,15 +72,6 @@ impl<S: EventStore> EventStore for Faulty<S> {
         self.inner.list_streams(prefix).await
     }
 
-    async fn list_streams_page(
-        &self,
-        prefix: Option<&str>,
-        cursor: Option<&StreamId>,
-        limit: usize,
-    ) -> Result<Vec<StreamId>, EngineError> {
-        self.inner.list_streams_page(prefix, cursor, limit).await
-    }
-
     async fn fold_stream<T, F>(
         &self,
         stream_id: &StreamId,
@@ -112,12 +103,13 @@ impl<S: OutboxStore> OutboxStore for Faulty<S> {
         self.inner.enqueue(messages).await
     }
 
-    async fn pending(
+    async fn pending_where(
         &self,
         limit: usize,
         now: OffsetDateTime,
+        wanted: &(dyn Fn(&OutboxMessage) -> bool + Sync),
     ) -> Result<Vec<OutboxMessage>, EngineError> {
-        self.inner.pending(limit, now).await
+        self.inner.pending_where(limit, now, wanted).await
     }
 
     async fn acknowledge(&self, id: OutboxMessageId) -> Result<(), EngineError> {

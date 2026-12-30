@@ -344,6 +344,15 @@ fn to_reads(tenant: &str, batch: &WireBatch) -> anyhow::Result<Vec<MeterRead>> {
 
     let mut reads: Vec<MeterRead> = Vec::with_capacity(batch.intervals.len());
     for iv in &batch.intervals {
+        // `value_kwh` under a gas volume code would be read back as m³.
+        let code: Option<metering::ObisCode> = iv.obis_code.as_deref().and_then(|s| s.parse().ok());
+        anyhow::ensure!(
+            sparte != Sparte::Gas
+                || crate::domain::register::admits_unit(sparte, code, metering::Unit::KiloWattHour),
+            "malo {}: {}",
+            batch.malo_id,
+            crate::domain::register::unit_refusal(sparte, code, metering::Unit::KiloWattHour)
+        );
         let (Ok(from), Ok(to)) = (
             OffsetDateTime::parse(&iv.from, &Rfc3339),
             OffsetDateTime::parse(&iv.to, &Rfc3339),
@@ -513,6 +522,11 @@ mod tests {
         );
         assert!(to_reads("T1", &batch("KOHLE", "MEASURED")).is_err());
         assert!(to_reads("T1", &batch("STROM", "GUESSED")).is_err());
+        for (code, accepted) in [("7-1:3.21.0", false), ("7-20:99.33.17", true)] {
+            let mut record = batch("GAS", "MEASURED");
+            record.intervals[0].obis_code = Some(code.into());
+            assert_eq!(to_reads("T1", &record).is_ok(), accepted, "{code}");
+        }
         for source in IngestionSource::ALL {
             let mut record = batch("STROM", "MEASURED");
             record.source = Some(source.as_str().into());

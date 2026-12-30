@@ -27,12 +27,9 @@
 //! [`MISSING_COLUMN_FACTS`] rather than queue an ORDERS the renderer and the
 //! pre-send gate would refuse.
 
-use std::collections::HashMap;
-
 use mako_engine::{
-    envelope::{EventEnvelope, Richtung, Verlauf},
+    envelope::{Richtung, Verlauf},
     error::WorkflowError,
-    projection::Projection,
     types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
@@ -235,79 +232,6 @@ impl Workflow for GpkeKonfigurationWorkflow {
                 // queued.
                 Err(WorkflowError::rejected(MISSING_COLUMN_FACTS))
             }
-        }
-    }
-}
-
-// ── Read-model projection ─────────────────────────────────────────────────────
-
-/// Read-model record for a single Konfigurationseinrichtung process stream.
-#[derive(Debug)]
-pub struct KonfigurationRecord {
-    /// Current lifecycle status label.
-    pub status: &'static str,
-    /// MSB GLN once `BeauftragungGesendet` is applied.
-    pub msb_mp_id: Option<MarktpartnerCode>,
-    /// MaLo once `BeauftragungGesendet` is applied.
-    pub malo: Option<MaLo>,
-    /// Total events processed.
-    pub event_count: usize,
-}
-
-impl Default for KonfigurationRecord {
-    fn default() -> Self {
-        Self {
-            status: "New",
-            msb_mp_id: None,
-            malo: None,
-            event_count: 0,
-        }
-    }
-}
-
-/// In-process read model for all GPKE Konfigurationseinrichtung streams.
-#[derive(Debug, Default)]
-pub struct KonfigurationProjection {
-    /// All known Konfiguration process records keyed by stream ID.
-    pub records: HashMap<String, KonfigurationRecord>,
-    /// Sequence number of the last event applied.
-    pub last_seq: u64,
-}
-
-impl Projection for KonfigurationProjection {
-    fn name(&self) -> &'static str {
-        "KonfigurationProjection"
-    }
-
-    fn handle_event(&mut self, envelope: &EventEnvelope) {
-        self.last_seq = self.last_seq.max(envelope.sequence_number);
-
-        let record = self
-            .records
-            .entry(envelope.stream_id.as_str().to_owned())
-            .or_default();
-        record.event_count += 1;
-
-        let Ok(event) = envelope.decode::<KonfigurationEvent>() else {
-            return;
-        };
-
-        match event {
-            KonfigurationEvent::BeauftragungGesendet {
-                msb_mp_id, malo, ..
-            } => {
-                record.status = "Beauftragt";
-                record.msb_mp_id = Some(msb_mp_id);
-                record.malo = Some(malo);
-            }
-        }
-    }
-
-    fn last_sequence(&self) -> Option<u64> {
-        if self.last_seq == 0 {
-            None
-        } else {
-            Some(self.last_seq)
         }
     }
 }

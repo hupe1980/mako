@@ -38,7 +38,7 @@ const freigabe = (id: string, created_at: string) => ({
   pid: 55001,
   malo_id: "51238696012",
   marktrolle: "NB",
-  grund: `Anmeldung ${id}`,
+  grund: { code: "quote_requested", params: { location: id } },
   art: "eskaliert",
   antwort: null,
   codes_freigeben: null,
@@ -56,7 +56,8 @@ const freigabe = (id: string, created_at: string) => ({
   decided_at: null,
 });
 
-function stub() {
+/** The services' answers; `page` cuts the Freigaben at two of 312. */
+function stub(page = false) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -76,15 +77,14 @@ function stub() {
                 m.params.arguments?.marktrolle === "NB"
                   ? [freigabe("b", "2026-10-01T08:00:00Z"), freigabe("a", "2026-09-22T08:00:00Z")]
                   : [],
-              count: 2,
-              saturated: false,
+              ...(page ? { gesamt: 312, weiter: "2031-01-02T09:00:00Z|a" } : { gesamt: 2 }),
             },
           };
         else if (tool === "processd/list_klaerfaelle")
           result = {
             structuredContent: {
-              count: 1,
-              saturated: false,
+              gesamt: 1,
+              gruppen: [],
               klaerfaelle: [
                 {
                   id: "k-1",
@@ -152,6 +152,14 @@ describe("the Arbeitsvorrat on Heute", () => {
       expect(row(list, /^Gehaltene Rechnungen/)?.textContent).toMatch(/nicht erreichbar/),
     );
     expect(row(list, /^Gehaltene Rechnungen/).textContent).not.toMatch(/0$/);
+  });
+
+  it("counts every Freigabe, not the page, and names no oldest it cannot know", async () => {
+    stub(true);
+    await open("/heute");
+    const list = await screen.findByRole("list", { name: "Arbeitsvorrat" });
+    await waitFor(() => expect(row(list, /^Freigaben/)?.textContent).toMatch(/312$/));
+    expect(row(list, /^Freigaben/).textContent).not.toContain("älteste vom");
   });
 
   it("opens a source's own list from its row", async () => {
@@ -306,24 +314,24 @@ it("keeps the focused approval through a queue refresh and clears its actions on
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   stub();
   await open("/heute", client);
-  const selected = await screen.findByRole("button", { name: /Anmeldung b/ });
+  const selected = await screen.findByRole("button", { name: /Angebot für b\./ });
   act(() => selected.focus());
-  const key = ["netz", "processd", "list_pending_approvals", "inbox"];
+  const key = ["netz", "processd", "list_pending_approvals", null, null];
   const change = (ids: string[]) =>
     act(() => {
       client.setQueryData(key, {
         freigaben: ids.map((id) => freigabe(id, "2031-01-01T09:00:00Z")),
-        saturated: false,
+        gesamt: ids.length,
       });
     });
   change(["b"]);
-  await waitFor(() => expect(screen.queryByRole("button", { name: /Anmeldung a/ })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Angebot für a\./ })).toBeNull());
   expect(selected.tabIndex).toBe(0);
   expect(selected.closest("[data-aktiv]")?.getAttribute("data-aktiv")).toBe("true");
   change(["c"]);
-  await screen.findByRole("button", { name: /Anmeldung c/ });
+  await screen.findByRole("button", { name: /Angebot für c\./ });
   expect(screen.queryByRole("heading", { name: /Fragen zu/ })).toBeNull();
-  expect(screen.getByRole("button", { name: /Anmeldung c/ }).tabIndex).toBe(0);
+  expect(screen.getByRole("button", { name: /Angebot für c\./ }).tabIndex).toBe(0);
 });
 
 describe("a Rolle switch (SR-046)", () => {
@@ -331,13 +339,15 @@ describe("a Rolle switch (SR-046)", () => {
     stub();
     await open("/heute");
     // A Netz Freigabe is on screen.
-    expect((await screen.findAllByText("Anmeldung a")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Erstell ein Angebot für a.")).length).toBeGreaterThan(0);
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", ctrlKey: true }));
     });
     await waitFor(() => expect(document.documentElement.dataset.rolle).toBe("lieferant"));
     // None of the Netz Rolle's data stays in the DOM after the switch.
-    await waitFor(() => expect(screen.queryAllByText("Anmeldung a")).toHaveLength(0));
-    expect(document.body.textContent).not.toContain("Anmeldung b");
+    await waitFor(() =>
+      expect(screen.queryAllByText("Erstell ein Angebot für a.")).toHaveLength(0),
+    );
+    expect(document.body.textContent).not.toContain("Angebot für b");
   });
 });

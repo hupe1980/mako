@@ -276,6 +276,7 @@ contracts! {
     ErpEventType::MessageSent => MessageSent => mako_events::mako::MESSAGE_SENT,
     ErpEventType::MessageReceived => MessageReceived => mako_events::mako::MESSAGE_RECEIVED,
     ErpEventType::ProcessInitiated => super::lifecycle::ProcessInitiated => mako_events::mako::PROCESS_INITIATED,
+    ErpEventType::ProcessAnswered => super::lifecycle::ProcessAnswered => mako_events::mako::PROCESS_ANSWERED,
     ErpEventType::ProcessCompleted => super::lifecycle::ProcessCompleted => mako_events::mako::PROCESS_COMPLETED,
     ErpEventType::AperakAccepted => AperakAccepted => mako_events::mako::APERAK_ACCEPTED,
     ErpEventType::AperakRejected { .. } => AperakRejected => mako_events::mako::APERAK_REJECTED,

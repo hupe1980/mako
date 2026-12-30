@@ -34,6 +34,7 @@
 //! outputd_url     = "http://outputd:9880"
 //! ```
 
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
 /// Runtime configuration loaded from `portald.toml` or `PORTALD_*` env vars.
@@ -61,32 +62,32 @@ pub struct PortaldConfig {
     /// Never as `Authorization` — that header carries the **customer's** token
     /// and is what `vertragd` decides ownership from. Overwriting it with a
     /// service credential authorises every MaLo for every caller.
-    pub vertragd_api_key: Option<String>,
+    pub vertragd_api_key: Option<SecretString>,
 
     /// `edmd` base URL — `GET /api/v1/lastgang/{malo_id}`, `/billing-period/{malo_id}`
     pub edmd_url: Option<String>,
     /// Bearer token for `edmd` API.
-    pub edmd_api_key: Option<String>,
+    pub edmd_api_key: Option<SecretString>,
 
     /// `billingd` base URL — `GET /api/v1/billing?malo_id=…`
     pub billingd_url: Option<String>,
     /// Bearer token for `billingd` API.
-    pub billingd_api_key: Option<String>,
+    pub billingd_api_key: Option<SecretString>,
 
     /// `accountingd` base URL — `GET /api/v1/accounts/{malo_id}/…`
     pub accountingd_url: Option<String>,
     /// Bearer token for `accountingd` API.
-    pub accountingd_api_key: Option<String>,
+    pub accountingd_api_key: Option<SecretString>,
 
     /// `einsd` base URL — `GET /api/v1/anlagen?malo_id=…`
     pub einsd_url: Option<String>,
     /// Bearer token for `einsd` API.
-    pub einsd_api_key: Option<String>,
+    pub einsd_api_key: Option<SecretString>,
 
     /// `marktd` base URL — `GET /api/v1/versorgung/{malo_id}`
     pub marktd_url: Option<String>,
     /// Bearer token for `marktd` API.
-    pub marktd_api_key: Option<String>,
+    pub marktd_api_key: Option<SecretString>,
 
     /// `outputd` base URL — the customer's **document inbox**:
     /// `GET /api/v1/documents?malo_id=…` and the stored bytes of each one.
@@ -97,7 +98,7 @@ pub struct PortaldConfig {
     /// about.
     pub outputd_url: Option<String>,
     /// Bearer token for `outputd`.
-    pub outputd_api_key: Option<String>,
+    pub outputd_api_key: Option<SecretString>,
 
     /// The Lieferant's MP-ID a self-service SEPA mandate is registered under —
     /// the `lf_mp_id` configured in `accountingd`. Required: the tenant is an
@@ -143,23 +144,30 @@ impl PortaldConfig {
         use mako_service::config::resolve_env;
         for slot in [
             &mut self.vertragd_url,
-            &mut self.vertragd_api_key,
             &mut self.edmd_url,
-            &mut self.edmd_api_key,
             &mut self.billingd_url,
-            &mut self.billingd_api_key,
             &mut self.accountingd_url,
-            &mut self.accountingd_api_key,
             &mut self.einsd_url,
-            &mut self.einsd_api_key,
             &mut self.marktd_url,
-            &mut self.marktd_api_key,
             &mut self.outputd_url,
-            &mut self.outputd_api_key,
         ] {
             if let Some(v) = slot.as_deref() {
                 *slot = Some(resolve_env(v)?);
             }
+        }
+        for slot in [
+            &mut self.vertragd_api_key,
+            &mut self.edmd_api_key,
+            &mut self.billingd_api_key,
+            &mut self.accountingd_api_key,
+            &mut self.einsd_api_key,
+            &mut self.marktd_api_key,
+            &mut self.outputd_api_key,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *slot = resolve_env(slot.expose_secret())?.into();
         }
         self.tenant = resolve_env(&self.tenant)?;
         self.lf_mp_id = resolve_env(&self.lf_mp_id)?;
@@ -185,4 +193,26 @@ impl mako_service::ServiceConfig for PortaldConfig {
 
 fn default_http() -> mako_service::config::HttpConfig {
     mako_service::config::HttpConfig::on_port(9480)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A configuration reaches logs through `Debug`; its keys do not.
+    #[test]
+    fn debug_does_not_expose_the_upstream_keys() {
+        let mut cfg: PortaldConfig = toml::from_str(
+            "tenant = \"t\"\nlf_mp_id = \"9900357000028\"\nedmd_api_key = \"hunter2\"\n",
+        )
+        .expect("config parses");
+        cfg.resolve_env_refs().expect("no references");
+        assert_eq!(
+            cfg.edmd_api_key
+                .as_ref()
+                .map(secrecy::ExposeSecret::expose_secret),
+            Some("hunter2")
+        );
+        assert!(!format!("{cfg:?}").contains("hunter2"));
+    }
 }

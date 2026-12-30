@@ -33,7 +33,7 @@
 //!
 //! The remaining tests are the substance rather than the shape: the two § 41c
 //! routes are exempt from authentication *and* bounded by their query, a
-//! role-less token reads the catalogue and moves no price, and no token of
+//! reading role reads the catalogue and moves no price, and no token of
 //! another tenant reaches anything.
 
 use std::collections::BTreeSet;
@@ -377,13 +377,12 @@ fn enforcer() -> CedarEnforcer {
     CedarEnforcer::from_policy_str(POLICY).expect("productd.cedar parses")
 }
 
-/// A verified token for this tenant carrying no market role — an auditor's, or
-/// the narrow service credential `billingd` resolves products with.
-fn role_less() -> CedarPrincipal {
+/// A caller of this tenant whose role sells nothing here.
+fn reader() -> CedarPrincipal {
     CedarPrincipal {
-        sub: "svc-billingd".to_owned(),
+        sub: "grid-desk".to_owned(),
         tenant: TENANT.to_owned(),
-        roles: vec![],
+        roles: vec!["NB".to_owned()],
     }
 }
 
@@ -396,9 +395,9 @@ fn operator() -> CedarPrincipal {
     }
 }
 
-/// The actions a token of the tenant reaches without any market role — the
+/// The actions any role of the tenant reaches — the
 /// catalogue reads and the two read-only reports every daemon serves.
-const ROLE_LESS_ACTIONS: [&str; 4] = [
+const READ_ACTIONS: [&str; 4] = [
     "read-product",
     "read-marktpreise",
     "read-policy",
@@ -406,37 +405,35 @@ const ROLE_LESS_ACTIONS: [&str; 4] = [
 ];
 
 #[test]
-fn a_role_less_token_reads_the_catalogue_and_moves_no_price() {
+fn a_reading_role_reads_the_catalogue_and_moves_no_price() {
     let enforcer = enforcer();
-    let auditor = role_less();
-    for action in ROLE_LESS_ACTIONS {
+    let reader = reader();
+    for action in READ_ACTIONS {
         assert!(
-            enforcer.check(&auditor, action, TENANT).is_ok(),
-            "a role-less caller of the tenant must reach `{action}` — `billingd` resolves \
-             products with exactly such a credential, and an endpoint no caller can reach is \
-             worse than one too many can"
+            enforcer.check(&reader, action, TENANT).is_ok(),
+            "any role of the tenant must reach `{action}`"
         );
     }
     for action in actions_permitted_in_policy() {
-        if ROLE_LESS_ACTIONS.contains(&action.as_str()) {
+        if READ_ACTIONS.contains(&action.as_str()) {
             continue;
         }
         assert!(
-            enforcer.check(&auditor, &action, TENANT).is_err(),
-            "`{action}` is reachable without a market role"
+            enforcer.check(&reader, &action, TENANT).is_err(),
+            "`{action}` is reachable by a role that sells nothing here"
         );
     }
 }
 
 /// The escalation this policy exists to stop, named as the acts rather than as
-/// a set difference: with nothing but a valid tenant token, a caller could
+/// a set difference: with nothing but a reading role, a caller could
 /// rewrite a live tariff's Arbeitspreis, import an EPEX curve every § 41a
 /// customer is then billed against, or accept an Angebot in the supplier's name
 /// — which emits the CloudEvent `vertragd` turns into a supply contract.
 #[test]
-fn a_role_less_token_cannot_reprice_the_catalogue() {
+fn a_reading_role_cannot_reprice_the_catalogue() {
     let enforcer = enforcer();
-    let auditor = role_less();
+    let reader = reader();
     for action in [
         "write-product",
         "write-marktpreise",
@@ -452,8 +449,8 @@ fn a_role_less_token_cannot_reprice_the_catalogue() {
         MCP_GATE,
     ] {
         assert!(
-            enforcer.check(&auditor, action, TENANT).is_err(),
-            "{action} is reachable with a token that carries no market role"
+            enforcer.check(&reader, action, TENANT).is_err(),
+            "{action} is reachable by a role that sells nothing here"
         );
     }
 }
@@ -576,7 +573,7 @@ fn a_token_from_another_tenant_reaches_nothing() {
 
 /// The routes that must never lose their write action, named as routes rather
 /// than as actions — so a later refactor that moves one of them onto the
-/// role-less read action fails here.
+/// read action fails here.
 #[test]
 fn the_repricing_routes_authorize_a_write_action() {
     let text = src(&format!("{HANDLER_MODULE}.rs"));
@@ -600,8 +597,8 @@ fn the_repricing_routes_authorize_a_write_action() {
             "{handler} does not authorize {expected:?}"
         );
         assert!(
-            !ROLE_LESS_ACTIONS.contains(&expected),
-            "{handler} authorizes {expected:?}, which any token of the tenant reaches"
+            !READ_ACTIONS.contains(&expected),
+            "{handler} authorizes {expected:?}, which every role of the tenant reaches"
         );
     }
 }

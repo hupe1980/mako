@@ -46,7 +46,7 @@ fn map_row(row: &PgRow) -> Result<MeloMsbZuordnung, sqlx::Error> {
 }
 
 impl PgMeloMsbRepository {
-    /// [`Self::assign_msb`] on a caller-supplied connection.
+    /// [`Self::assign_msb_with`] on a caller-supplied connection.
     ///
     /// The WiM Zuordnung is derived inside `event_ingest`'s transaction,
     /// alongside the idempotency marker and the durable outbox rows: a
@@ -168,24 +168,6 @@ impl PgMeloMsbRepository {
     /// Record a new MSB assignment effective `valid_from`, closing the
     /// previously-open assignment (`valid_to = valid_from`) atomically. A
     /// re-assignment on an existing `valid_from` overwrites that row.
-    pub async fn assign_msb(
-        &self,
-        tenant: &str,
-        melo_id: &str,
-        msb_mp_id: &str,
-        valid_from: Date,
-    ) -> Result<(), MdmError> {
-        self.assign_msb_with(
-            tenant,
-            melo_id,
-            msb_mp_id,
-            valid_from,
-            MsbDetails::default(),
-        )
-        .await
-    }
-
-    /// [`Self::assign_msb`] stating the assignment's [`MsbDetails`].
     pub async fn assign_msb_with(
         &self,
         tenant: &str,

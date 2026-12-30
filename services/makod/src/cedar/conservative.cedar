@@ -1,16 +1,14 @@
 // Conservative MaKo authorization policy — least-privilege baseline.
 //
-// This file is NOT loaded automatically.  Enable it by passing BOTH
+// This file is NOT loaded automatically.  Enable it by passing
 //
 //   --cedar-policy-dir <dir>      (this file, or a symlink, lives in <dir>)
-//   (the default — the built-in permit-all baseline is opt-in)
 //
-// Both are required.  `default.cedar` is compiled into the binary and its
-// catch-all `permit(principal is MaKo::Principal, action, resource)` is part of
-// the policy set unless the second flag omits it.  A Cedar request is allowed
-// when *any* permit matches and no forbid does, so with the baseline present
-// every grant below is redundant and every principal not named here still has
-// full access — the restriction this file describes would not exist.
+// and by not passing `--cedar-permit-all`, which adds the catch-all
+// `permit(principal is MaKo::Principal, action, resource)` of `default.cedar`.
+// A Cedar request is allowed when *any* permit matches and no forbid does, so
+// beside that baseline every principal has full access and the grants below
+// restrict nobody.  makod refuses to boot on the pair.
 //
 // Design intent
 // ─────────────
@@ -50,9 +48,8 @@
 // permit statement.
 //
 // IMPORTANT: do NOT add `permit(principal is MaKo::Principal, action, resource)`
-// (the default.cedar catch-all) alongside this file, and do not drop
-// `--cedar-permit-all` — either one restores the catch-all and defeats
-// this baseline entirely.
+// (the default.cedar catch-all) alongside this file, and do not pass
+// `--cedar-permit-all` — either one lets every principal do everything.
 
 // ── erp-operator: submit workflow commands + full MaLo admin ─────────────────
 permit(
@@ -171,10 +168,6 @@ permit(
   action    == MaKo::Action::"ReadFormatImpact",
   resource  is MaKo::FormatImpactEndpoint
 );
-
-// ── Migrations: a deliberate operator action, granted to no standing principal.
-// Grant MaKo::Action::"AdminMigrations" to a dedicated break-glass principal
-// in your site policy for the FV-cutover window, then remove it.
 
 // ── Process reads per Marktrolle — the access policy of § 6a Abs. 1 EnWG ──────
 // The context carries the Marktrolle the process acts in (`rolle`: NB, LF,

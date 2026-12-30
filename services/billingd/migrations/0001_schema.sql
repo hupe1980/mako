@@ -66,6 +66,11 @@ COMMENT ON TABLE invoice_number_series IS
 CREATE TABLE billing_records (
     id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     malo_id             TEXT        NOT NULL,
+    -- vertragd's contract number the invoice was made for (its id where the
+    -- contract has none). A Marktlokation outlives its customers, so this and
+    -- not `malo_id` says whose invoice it is. NULL = billed without a contract
+    -- (a GGV participant, a VPP settlement, a consolidated document).
+    vertrags_nr         TEXT,
     lf_mp_id            TEXT        NOT NULL,
     product_code        TEXT        NOT NULL,
     -- Billing calculation template; determines which billingd calculator is invoked
@@ -308,6 +313,7 @@ CREATE TRIGGER billing_records_immutable_after_issue
 -- Period lookup per MaLo
 CREATE INDEX br_malo_period   ON billing_records (malo_id, lf_mp_id, period_from DESC);
 -- Outcome workflow
+CREATE INDEX br_vertrag       ON billing_records (tenant, vertrags_nr) WHERE vertrags_nr IS NOT NULL;
 CREATE INDEX br_outcome       ON billing_records (outcome, lf_mp_id);
 -- Analyst work list: what is still undecided
 CREATE INDEX br_review_queue  ON billing_records (tenant, risk_score DESC)

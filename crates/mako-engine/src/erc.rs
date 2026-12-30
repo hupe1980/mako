@@ -57,6 +57,61 @@ use serde::{Deserialize, Serialize};
 pub struct ErcCode(Box<str>);
 
 impl ErcCode {
+    /// The BDEW's own wording of the code; `None` for one the table does not
+    /// publish — never a paraphrase.
+    ///
+    /// Source: APERAK MIG 2.2, SG4 ERC DE 9321, S. 14 (the same wording as
+    /// MIG 2.1i).
+    #[must_use]
+    pub fn bedeutung(&self) -> Option<&'static str> {
+        Some(match self.as_str() {
+            codes::Z10 => "ID unbekannt",
+            codes::Z14 => "Objekt im IT-System nicht gefunden",
+            codes::Z15 => "Objekt im IT-System nicht eindeutig",
+            codes::Z16 => "Objekt nicht mehr im Netzgebiet",
+            codes::Z17 => {
+                "Absender ist zum angegebenen Zeitintervall / Zeitpunkt dem Objekt nicht zugeordnet"
+            }
+            codes::Z18 => {
+                "Empfänger ist zum angegebenen Zeitintervall / Zeitpunkt dem Objekt nicht zugeordnet"
+            }
+            codes::Z19 => {
+                "Gerätenummer zum angegebenen Zeitintervall / Zeitpunkt an der Messlokation nicht bekannt"
+            }
+            codes::Z20 => {
+                "OBIS-Kennzahl zum angegebenen Zeitintervall / Zeitpunkt am Objekt nicht bekannt"
+            }
+            codes::Z21 => "Geschäftsvorfallinterne Referenzierung fehlerhaft",
+            codes::Z24 => "Zuordnungs-Tupel unbekannt",
+            codes::Z25 => {
+                "Absender ist zum angegebenen Zeitintervall / Zeitpunkt dem durch das Zuordnungs-Tupel identifizierten Objekt nicht zugeordnet"
+            }
+            codes::Z26 => {
+                "Empfänger ist zum angegebenen Zeitintervall / Zeitpunkt dem durch das Zuordnungs-Tupel identifizierten Objekt nicht zugeordnet"
+            }
+            codes::Z27 => "Vorkomma-Stellenzahl des Zählwertes ist zu lang",
+            codes::Z29 => "Erforderliche Angabe für diesen Anwendungsfall fehlt",
+            codes::Z30 => "Zeitreihe unvollständig",
+            codes::Z31 => "Geschäftsvorfall wird vom Empfänger zurückgewiesen",
+            codes::Z33 => "Referenziertes Geschäftsvorfall-Tupel nicht vorhanden",
+            codes::Z34 => "Zeitintervall negativ oder Null",
+            codes::Z35 => "Format nicht eingehalten",
+            codes::Z37 => "Geschäftsvorfall darf vom Sender nicht gesendet werden",
+            codes::Z38 => "Anzahl der übermittelten Codes überschreitet Paketdefinition",
+            codes::Z39 => "Code nicht aus erlaubtem Wertebereich",
+            codes::Z40 => "Segment- bzw. Segmentgruppenwiederholbarkeit überschritten",
+            codes::Z41 => "Zeitangabe unplausibel",
+            codes::Z42 => {
+                "Konfigurations-ID zum angegebenen Zeitintervall / Zeitpunkt nicht bekannt"
+            }
+            codes::Z43 => "Geschäftsvorfall für Objekt mit der Eigenschaft nicht erlaubt",
+            codes::Z44 => {
+                "Eigenschaft des Objekts weicht von der im Geschäftsvorfall codierten Eigenschaft ab"
+            }
+            _ => return None,
+        })
+    }
+
     /// Wrap an arbitrary string as an ERC code.
     ///
     /// No validation is applied — malformed codes from counterparties are
@@ -433,6 +488,38 @@ mod tests {
                 "{c} falls through to the catch-all",
             );
         }
+    }
+
+    /// Every code reads in the MIG's wording: compared with the imported MIG
+    /// profile, so a paraphrase or a code without a wording fails.
+    #[test]
+    fn every_code_has_the_wording_of_the_mig() {
+        fn wording(node: &serde_json::Value, code: &str) -> Option<String> {
+            match node {
+                serde_json::Value::Object(o) => match (o.get("code"), o.get("name")) {
+                    (Some(c), Some(n)) if c == code => n.as_str().map(str::to_owned),
+                    _ => o.values().find_map(|v| wording(v, code)),
+                },
+                serde_json::Value::Array(a) => a.iter().find_map(|v| wording(v, code)),
+                _ => None,
+            }
+        }
+        for fv in ["fv20251001", "fv20261001"] {
+            let path = format!(
+                "{}/../edi-energy/profiles/aperak/{fv}/mig.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let mig: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect(&path)).expect(&path);
+            for c in codes::ALL {
+                assert_eq!(
+                    ErcCode::new(c).bedeutung().map(str::to_owned),
+                    wording(&mig, c),
+                    "{c} in {fv}"
+                );
+            }
+        }
+        assert_eq!(ErcCode::new("X99").bedeutung(), None);
     }
 
     /// The six codes the APERAK AHB conditions [5] and [9]–[13] name, and only

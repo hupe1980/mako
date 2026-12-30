@@ -2,8 +2,7 @@
 //!
 //! Covers the full write→store→read cycle using `InMemoryEventStore` — no
 //! SlateDB required. Tests exercise the happy-path lifecycle, validation
-//! failures, deadline wiring, idempotent deadline absorption, and the
-//! `DeviceChangeProjection` read-model.
+//! failures, deadline wiring and idempotent deadline absorption.
 //!
 //! # State machine under test
 //!
@@ -27,14 +26,11 @@ use mako_engine::{
     event_store::InMemoryEventStore,
     ids::{DeadlineId, TenantId},
     process::Process,
-    projection::ProjectionRunner,
     types::{DeviceId, MarktpartnerCode, MeLo, MessageRef, Pruefidentifikator},
     version::WorkflowId,
     workflow::Workflow,
 };
-use mako_wim::{
-    DeviceChangeCommand, DeviceChangeProjection, DeviceChangeState, WimDeviceChangeWorkflow,
-};
+use mako_wim::{DeviceChangeCommand, DeviceChangeState, WimDeviceChangeWorkflow};
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -146,10 +142,16 @@ async fn happy_path_full_lifecycle() {
     .expect("Complete must succeed from AntwortGesendet");
 
     let state = p.state().await.expect("state after Complete");
-    assert!(
-        matches!(state, DeviceChangeState::Completed(_)),
-        "process must be Completed after Complete command, got: {state:?}",
-    );
+    let DeviceChangeState::Completed(data) = state else {
+        panic!("process must be Completed after Complete command, got: {state:?}");
+    };
+    assert!(!data.melo_id.as_str().is_empty());
+    assert!(!data.incoming_msb.as_str().is_empty());
+    assert_eq!(data.device_id.as_str(), "MSB-DEVICE-001");
+    // Initiated + ValidationPassed + AperakDispatched + AntwortGesendet +
+    // Completed. The APERAK and the Antwort are two events because they are two
+    // messages with two Fristen.
+    assert_eq!(p.event_count().await.expect("event count"), 5);
 }
 
 // ── Validation failure ─────────────────────────────────────────────────────────
@@ -172,6 +174,8 @@ async fn validation_failure_rejects_process() {
         matches!(state, DeviceChangeState::Rejected { .. }),
         "process must be Rejected after validation failure, got: {state:?}",
     );
+    // Initiated + Rejected
+    assert_eq!(p.event_count().await.expect("event count"), 2);
 }
 
 // ── Negative APERAK ────────────────────────────────────────────────────────────
@@ -367,122 +371,6 @@ async fn aperak_from_new_is_rejected() {
     );
 }
 
-// ── Read-model projection ──────────────────────────────────────────────────────
-
-/// Verify that `DeviceChangeProjection` correctly tracks lifecycle transitions
-/// and event counts across a full happy-path run.
-#[tokio::test]
-async fn projection_tracks_full_lifecycle() {
-    let store = InMemoryEventStore::new();
-    let p: Process<WimDeviceChangeWorkflow, _> = Process::new(
-        store.clone(),
-        TenantId::new(),
-        WorkflowId::new("wim-device-change", "FV2025-10-01"),
-    );
-
-    p.run(receive_utilmd_cmd(true), RunOptions::system())
-        .await
-        .unwrap();
-    p.run(
-        DeviceChangeCommand::DispatchAperak {
-            positive: true,
-            reason: None,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .unwrap();
-    p.run(
-        DeviceChangeCommand::DispatchAntwort {
-            messlokation: None,
-            bestaetigt: true,
-            antwort_code: "E15".to_owned(),
-            bemerkung: None,
-            closure_includes_malo: None,
-            abweichender_termin: None,
-            vertragsbindung: None,
-            stammdaten: None,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .unwrap();
-    p.run(
-        DeviceChangeCommand::Complete {
-            device_id: DeviceId::new("MSB-DEVICE-001"),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .unwrap();
-
-    // Run the projection over all stored events.
-    let mut projection = DeviceChangeProjection::default();
-    let events = store.all_events().await;
-    ProjectionRunner::run(&mut projection, &events);
-
-    // Exactly one stream must be present in the read model.
-    assert_eq!(
-        projection.records.len(),
-        1,
-        "exactly one stream in projection"
-    );
-
-    let record = projection.records.values().next().unwrap();
-    assert_eq!(
-        record.status(),
-        "Completed",
-        "projection status must be Completed"
-    );
-    // Initiated + ValidationPassed + AperakDispatched + AntwortGesendet +
-    // Completed = 5 events. The APERAK and the Antwort are two events because
-    // they are two messages with two Fristen.
-    assert_eq!(record.event_count(), 5, "5 events in the stream");
-    let data = record
-        .active_data()
-        .expect("record must be Active after lifecycle completion");
-    assert!(
-        !data.melo_id.as_str().is_empty(),
-        "melo_id must be populated"
-    );
-    assert!(
-        !data.incoming_msb.as_str().is_empty(),
-        "incoming_msb must be populated"
-    );
-    assert!(
-        !data.device_id.as_str().is_empty(),
-        "device_id must be populated"
-    );
-}
-
-/// Verify that the projection correctly tracks a rejection (validation failure).
-#[tokio::test]
-async fn projection_tracks_rejected_process() {
-    let store = InMemoryEventStore::new();
-    let p: Process<WimDeviceChangeWorkflow, _> = Process::new(
-        store.clone(),
-        TenantId::new(),
-        WorkflowId::new("wim-device-change", "FV2025-10-01"),
-    );
-
-    p.run(receive_utilmd_cmd(false), RunOptions::system())
-        .await
-        .unwrap();
-
-    let mut projection = DeviceChangeProjection::default();
-    let events = store.all_events().await;
-    ProjectionRunner::run(&mut projection, &events);
-
-    let record = projection.records.values().next().unwrap();
-    assert_eq!(
-        record.status(),
-        "Rejected",
-        "projection status must be Rejected"
-    );
-    // Initiated + Rejected = 2 events
-    assert_eq!(record.event_count(), 2, "2 events in the stream");
-}
-
 // ── Outbound MSB-Wechsel order (InitiateDeviceChange) ─────────────────────────
 
 fn initiate_cmd(pid: u32) -> DeviceChangeCommand {
@@ -530,6 +418,7 @@ async fn initiate_device_change_spawns_outbound_order() {
         "AuftragGesendet",
         "state must record that we sent an order, not that we received one"
     );
+    assert_eq!(p.event_count().await.expect("event count"), 1);
 }
 
 /// All four WiM MSB-Wechsel PIDs are accepted.
@@ -574,29 +463,6 @@ async fn initiate_device_change_requires_new_state() {
         err.to_string().contains("New"),
         "error must mention the expected state, got: {err}"
     );
-}
-
-/// The projection surfaces the outbound order distinctly from an inbound one.
-#[tokio::test]
-async fn projection_tracks_outbound_order() {
-    let store = InMemoryEventStore::new();
-    let p: Process<WimDeviceChangeWorkflow, _> = Process::new(
-        store.clone(),
-        TenantId::new(),
-        WorkflowId::new("wim-device-change", "FV2025-10-01"),
-    );
-
-    p.run(initiate_cmd(55_039), RunOptions::system())
-        .await
-        .unwrap();
-
-    let mut projection = DeviceChangeProjection::default();
-    let events = store.all_events().await;
-    ProjectionRunner::run(&mut projection, &events);
-
-    let record = projection.records.values().next().unwrap();
-    assert_eq!(record.status(), "AuftragGesendet");
-    assert_eq!(record.event_count(), 1);
 }
 
 // ── Counterparty answer closes the outbound order (ReceiveAntwort) ────────────

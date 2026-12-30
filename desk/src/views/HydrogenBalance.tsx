@@ -8,11 +8,12 @@ import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
 import { formatInstantUtc } from "../format/date";
 import { formatExactQuantity } from "../format/money";
-import { useT } from "../i18n";
+import { useWorte } from "../i18n";
+import { WASSERSTOFF } from "../i18n/ansichten/wasserstoff";
 
 const detail = "/svc/netzbilanzd/api/v1/hydrogen/balances/{id}";
 
-function errorMessage(error: unknown, t: ReturnType<typeof useT>["hydrogen"]) {
+function errorMessage(error: unknown, t: (typeof WASSERSTOFF)["de"]) {
   if (!(error instanceof RestAbgelehnt)) return t.unavailable;
   switch (error.status) {
     case 401:
@@ -37,12 +38,12 @@ function errorMessage(error: unknown, t: ReturnType<typeof useT>["hydrogen"]) {
 }
 
 export function HydrogenBalanceView() {
-  const t = useT().hydrogen;
+  const t = useWorte(WASSERSTOFF);
   const { rolle } = useRolle();
   const { id } = useSearch({ from: "/wasserstoff" });
   const navigate = useNavigate();
   const query = useQuery({
-    queryKey: [rolle, "hydrogen-balance", id],
+    queryKey: [rolle, "netzbilanzd", "hydrogen-balance", id],
     enabled: !!id,
     queryFn: ({ signal }) => lesen("netzbilanzd", detail, { path: { id: id ?? "" } }, signal),
     retry: false,

@@ -198,6 +198,7 @@ impl OutputdClient {
         view: &PreisanpassungView,
         subject_ref: &str,
         malo_id: Option<&str>,
+        kunden_nr: Option<&str>,
         channels: &[String],
         wirksam: time::Date,
     ) -> Result<IssuedDocument> {
@@ -205,6 +206,7 @@ impl OutputdClient {
             "view":        view,
             "subject_ref": subject_ref,
             "malo_id":     malo_id,
+            "kunden_nr":   kunden_nr,
             "recipient": {
                 "name":  view.empfaenger.name,
                 "email": view.empfaenger.email,

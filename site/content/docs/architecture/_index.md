@@ -1,6 +1,6 @@
 +++
 title = "Architecture"
-description = "How the platform fits together: the event-sourced engine, domain model, deadlines, and ERP/API integration."
+description = "How mako fits together: the event-sourced process engine, the domain model, German market deadlines, and the integration with ERP systems."
 weight = 2
 sort_by = "weight"
 template = "section.html"
@@ -20,7 +20,7 @@ on the `mako-service` SDK.
 | **Protocol processor, not a business system** | `makod` handles EDIFACT, BDEW rules, AS4 delivery and regulatory deadlines. Contract data and business decisions live in the ERP and the consuming daemons |
 | **`Workflow::handle` and `Workflow::apply` are pure** | Parsing, I/O and clock access happen at the transport boundary, before a command exists — so processes are deterministic and replayable |
 | **One atomic write** | Events, outbox entries, deadlines and correlation keys go into one `WriteBatch` via `AtomicAppend::append(AppendBatch)`, the store's only write |
-| **Event sourcing** | State is rebuilt by replaying the append-only log; audit trails and format-version migrations follow from the model |
+| **Event sourcing** | State is rebuilt by replaying the append-only log; the audit trail follows from the model |
 | **Format-version coexistence** | Several Formatversionen run in one instance; a process finishes under the version it started with |
 | **Persist before dispatch** | An outbound CloudEvent is written in the same transaction as the business row; a worker delivers it afterwards |
 | **One deployment, one operator** | Isolation between market operators is per deployment, not row-level SaaS tenancy |
@@ -167,9 +167,7 @@ HTTP client or serialisation — `mako_service::CloudEvent` is the envelope,
 
 - Every type is lowercase reverse-DNS starting `de.`; a multi-word segment joins
   with `-`. `de.mako.vertrag.*` uses German participles (`de.mako.vertrag.gekuendigt`).
-- A constant's doc comment carries its delivery status: `⚠ phantom:` is
-  subscribed with no emitter (ten of the fourteen `de.mako.gabi.*` types), `orphan
-  emit:` the reverse.
+- A type nothing emits is not declared.
 - Subscriptions select exact types or a prefix ending in `*`. Webhook delivery and replay apply the same CloudEvents filters and partner binding.
 
 ### Billing crate hierarchy
@@ -434,10 +432,10 @@ The API serves `/health/live` and `/health/ready`. SDK traces identify services 
 | `mako_bo4e_fractional_json_number_total` | counter | Fractional JSON **numbers** the BO4E gate admitted (`mako_markt::bo4e::decode`) |
 
 `marktd` and `processd` register their gauges on the same registry; `invoicd`, `processd`'s
-read model and `accountingd` serve theirs from their own path (`/invoicd/metrics`,
-`/obs/metrics`, `/accountingd/metrics`). No daemon may route `/metrics` a second
-time — `Router::merge` panics on the overlap at startup — and `cargo xtask
-check-runner-routes` holds every runner daemon to that.
+read model, `edmd` and `accountingd` serve theirs from their own path on the same operations
+listener (`/invoicd/metrics`, `/obs/metrics`, `/edmd/metrics`, `/accountingd/metrics`), mounted
+through `Daemon::operations`. No metrics route is on the API port — none carries a token — and
+`cargo xtask check-runner-routes` holds every runner daemon to that.
 
 The third metric is worth an alert. A fractional JSON number has passed through
 `f64` before any deserializer sees it (`0.1` is
@@ -642,7 +640,6 @@ byte-sortable key spaces, so the time-ordered scans are range reads.
 | `ib/` | Inbox dedup sentinel | `ib/<inbox_key>` | `""` |
 | `it/` | Inbox time index (TTL purge) | `it/<ts_nanos:016x>/<nonce>` | `"<inbox_key>"` |
 | `dr/` | Durable dead-letter queue | `dr/<ts_nanos:016x>/<uuid>` | `JSON(DeadLetterRecord)` |
-| `cp/` | Projection cursor per stream | `cp/<projection_name>/<stream_id>` | `u64` LE |
 
 Payload and time index are two prefixes (`dl/` + `dt/`, `om/` + `ot/`, `ib/` +
 `it/`): the payload is addressed by id, the scheduler's "what is due now" is a

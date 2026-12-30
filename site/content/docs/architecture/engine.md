@@ -223,14 +223,14 @@ Event payloads and their nested fields tolerate unknown keys. Give an added fiel
 
 Each stable event type starts at version 1. With two conversions, writers stamp version 3. Replay runs both conversions for a version 1 record, only the second for version 2 and neither for version 3. A zero or future version stops replay. A failed conversion stops the fold before applying that event.
 
-Use `Workflow::decode_event` for projections and receipt readers. It checks that the decoded event type matches the envelope. A format migration saves a snapshot only when replaying the stream with the target workflow produces the same state.
+Use `Workflow::decode_event` for receipt readers. It checks that the decoded event type matches the envelope.
 
 ---
 
 ## Stores
 
 One SlateDB database backs every store. `SlateDbStore` implements
-`EventStore`, `AtomicAppend`, `OutboxStore` and `ProjectionCheckpointStore`;
+`EventStore`, `AtomicAppend` and `OutboxStore`;
 `DeadlineStore`, `ProcessRegistry`, `InboxStore`, `SnapshotStore` and
 `PartnerStore` are sub-stores reached through accessors. The `testing` feature
 provides in-memory and no-op implementations. Key layout:
@@ -271,13 +271,22 @@ without an event is refused.
 
 ### `OutboxStore`
 
-FIFO delivery queue with exponential back-off and per-message jitter:
+FIFO delivery queue:
 
 ```rust
 let batch = store.pending(limit, now).await?;   // or pending_now(limit)
+let mine = store.pending_where(limit, now, &|m| wanted(m)).await?;
 store.acknowledge(message_id).await?;
 store.reschedule(message_id, next_attempt_at).await?;
 ```
+
+`pending_where` applies the predicate before the limit, so a consumer's own
+messages are never hidden behind another's backlog. `OutboxWorker` delivers up
+to 16 recipients at once and one message at a time per recipient: a silent
+partner delays only its own messages, and each partner receives them in order.
+A failed delivery waits half of a doubling window plus a random share of the
+other half (5 s, capped at 300 s) until the retry window, counted from the first
+attempt, has passed.
 
 ### `DeadlineStore`
 
@@ -292,8 +301,10 @@ let open = store.for_stream(&stream_id).await?;
 Business deadlines are never cancelled when a process moves on: every one
 fires, on the healthy path too, and `on_deadline` acts only where the window is
 still open. `cancel` retires a **delivery window** once the outbox worker has
-delivered its APERAK or CONTRL. A deadline whose run hits a `VersionConflict`
-stays due for the next poll.
+delivered its APERAK or CONTRL. A deadline is removed only after its dispatch
+succeeded. After a `VersionConflict` or a transient store error it is asked again
+at the next poll, after any other failure 15 minutes later (`postpone`); its
+`due_at` never changes.
 
 ### `ProcessRegistry`
 
@@ -395,8 +406,9 @@ since a counterparty may reply under any of them.
 
 **The `WorkflowId` records the rules the process runs under** — the workflow
 name and the format version it was created with, on every event in the stream.
-`StateMigration` moves it when an in-flight process must be advanced before the
-old version leaves the registry.
+The process keeps it until it completes; nothing moves it to a later version. A
+state layout that changes bumps `Workflow::state_schema_version`: a snapshot
+under another version is ignored and the stream is replayed.
 
 **The renderer sends a process step in its process's release.** makod's
 `edifact_renderer::release_for` renders every outbound message in the release
@@ -404,35 +416,6 @@ in force on the Anwendungszeitpunkt of the format version its process runs
 under. An APERAK or CONTRL is the exception: it acknowledges an interchange, not
 a process step, so it goes out in the release in force on the day it is sent —
 the APERAK in November above is October's.
-
----
-
-## Format-version migration (`migration` module)
-
-When a release changes a workflow's state schema, in-flight processes are
-migrated with a `MigrationRunner`:
-
-```rust
-use mako_engine::migration::{MigrationRunner, StateMigration, MigrationReport};
-
-impl StateMigration for UpgradeSupplierChange {
-    type FromWorkflow = SupplierChangeWorkflowFV2025;
-    type ToWorkflow   = SupplierChangeWorkflowFV2026;
-
-    fn source_workflow_id(&self) -> &WorkflowId { &self.source }
-    fn target_workflow_id(&self) -> &WorkflowId { &self.target }
-    fn migrate(&self, state: OldState) -> Result<NewState, String> { /* map fields */ }
-}
-
-let report: MigrationReport =
-    MigrationRunner::new(UpgradeSupplierChange { .. }, event_store, snapshot_store)
-        .run()
-        .await;
-```
-
-A failing stream is collected in `MigrationReport::errors` and the runner
-continues. A `WorkflowDriver` also carries a typed entry point that repoints a
-workflow's snapshots across a cutover, which `makod`'s migration endpoint uses.
 
 ---
 
@@ -517,81 +500,21 @@ impl EngineModule for GpkeModule {
 }
 ```
 
-The driver carries the labels the workflow owns and the typed entry points
-that run a fired deadline through `Process::run_timeout` and repoint snapshots
-across a cutover, so `makod`'s scheduler and migration endpoint look a workflow
-up by name in `EngineContext::drivers` and never map names to types themselves.
+The driver carries the labels the workflow owns and the typed entry point that
+runs a fired deadline through `Process::run_timeout`, so `makod`'s scheduler
+looks a workflow up by name in `EngineContext::drivers` and never maps names to
+types itself.
 **Every name `register_pids` routes to must have a driver** — `EngineBuilder::build`
 panics otherwise. A command-initiated workflow has a driver and routes no PID; a
 name that resumes another workflow's process (`gabi-gas-mmma` →
 `gpke-allokationsliste`) registers `WorkflowDriver::routing_only`.
 `makod::startup::production_modules` is the one list of modules.
 
-### MABIS architecture note
+### Reading across processes
 
-A view across many process streams is a projection, not a `Process`: the
-MaBiS-ZP register (`mako_mabis::zp_register::ZpRegister`) is folded by
-`makod`'s `ProjectionWorker` through `ProjectionRunner::catch_up_persistent`,
-while each Bilanzkreisabrechnung stays a `mabis-billing` process.
-
----
-
-## Projections and Read Models
-
-Projections build disposable, eventually consistent read models from the
-event stream; a projection failure never affects event persistence.
-
-`ProjectionRunner::catch_up_persistent` is the production entry point: it loads
-the named checkpoint, feeds only events newer than each stream's cursor, and
-writes back only the cursors that advanced. A restart resumes; nothing replays
-from zero.
-
-```rust,ignore
-use mako_engine::{
-    projection::{Projection, ProjectionRunner},
-    store_slatedb::SlateDbStore,
-};
-
-// Implement the read-model builder:
-struct BillingProjection { /* ... */ }
-impl Projection for BillingProjection {
-    fn name(&self) -> &'static str { "mabis-billing" }
-    fn handle_event(&mut self, env: &EventEnvelope) { /* update read model */ }
-    fn last_sequence(&self) -> Option<u64> { /* return cursor or None */ }
-}
-
-// Run the worker loop:
-let store: Arc<SlateDbStore> = /* ... */;
-let mut proj = BillingProjection::default();
-loop {
-    let _checkpoint = ProjectionRunner::catch_up_persistent(
-        &mut proj,
-        &store,
-        Some("process/"),      // stream prefix — all process streams
-        "mabis-billing",       // checkpoint name (unique per projection)
-    ).await?;
-    tokio::time::sleep(Duration::from_secs(30)).await;
-}
-```
-
-### API surface
-
-| Function | When to use |
-|---|---|
-| `catch_up_persistent(proj, store, prefix, name)` | **Production workers** — incremental, checkpoint-backed, restart-safe |
-| `catch_up_all_streams(proj, store, streams, cp)` | In-process catch-up when you manage the checkpoint yourself |
-| `run_all_streams(proj, store, streams)` | One-shot full replay (tests, diagnostic tools) |
-| `run_from_store(proj, store, stream)` | Single-stream full replay (unit tests) |
-| `catch_up_from_store(proj, store, stream)` | Single-stream incremental catch-up using `Projection::last_sequence` |
-
-`run_all_streams`, `run_matching_streams` and `run_from_store` replay from
-sequence 0 — never use them in a long-running worker.
-
-### Checkpoint store
-
-`SlateDbStore` implements `ProjectionCheckpointStore` over
-`cp/{checkpoint_name}/{stream_id} → u64 LE`. `GlobalProjectionCheckpoint` is the
-per-stream cursor map; `0` means replay from the beginning.
+The engine keeps no read model over many streams: `Process::state` answers for
+one process, and a view across them is a consumer's, built from the CloudEvents
+marktd fans out — `processd`'s `process_projections` is that view.
 
 ---
 

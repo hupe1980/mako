@@ -7,7 +7,7 @@ weight = 25
 counterparties, carries the Redispatch 2.0 cost sheets, and files the MaBiS Summenzeitreihen
 (MSCONS 13003) with the BIKO.
 
-**Port:** `:8680` · **Role:** NB / GNB (and MSB for PID 31009; NB / ÜNB for MaBiS) ·
+**Port:** `:8680` · **Role:** NB / GNB (and MSB for PID 31009) ·
 **Storage:** PostgreSQL — `invoice_drafts`, `invoice_number_seq`, `abschlag_verrechnungen`,
 `kostenblatt_records`, `fremdkosten_records`, `submission_runs`, `submission_series`,
 `submission_malo_log`, `pruefmitteilung`
@@ -188,7 +188,7 @@ settlement and to no Gas settlement:
 | Levy | 2026 (A′) | 2027 (A′) | Basis |
 |---|---|---|---|
 | Aufschlag für besondere Netznutzung (§19 StromNEV-Umlage) | 1.559 ct/kWh | 2.027 ct/kWh | §19 Abs. 2 StromNEV |
-| Offshore-Netzumlage | 0.941 ct/kWh | 1.143 ct/kWh | §17f EnWG |
+| Offshore-Netzumlage | 0.941 ct/kWh | 1.143 ct/kWh | §17f EnWG until 31.12.2026, §17i EnWG after |
 | KWKG-Umlage | 0.446 ct/kWh | 0.451 ct/kWh | §26 KWKG |
 
 Corrections use the delivery year's published rates back to 2023. The final 2027 Aufschlag für besondere Netznutzung is 2.027 ct/kWh for group A′. [ÜNB rate for 2027](https://www.netztransparenz.de/de-de/Erneuerbare-Energien-und-Umlagen/Sonstige-Umlagen/Aufschlag-f%C3%BCr-besondere-Netznutzung-19-StromNEV-Umlage/%C3%9Cbersicht-Aufschlag-f%C3%BCr-besondere-Netznutzung/Aufschlag-f%C3%BCr-besondere-Netznutzung-2027)
@@ -855,11 +855,13 @@ Up to 20 % of the year's own Ausfallarbeit may be announced late at no cost. Abo
 
 ## MaBiS Summenzeitreihen
 
-**MaBiS** settles electricity Bilanzkreise after the fact. A **Summenzeitreihe**
-is the monthly ¼-h series a grid operator files for one **Bilanzierungsgebiet**,
-summed from each
+**MaBiS** settles electricity Bilanzkreise after the fact. The Netzbetreiber owes the BIKO
+(Bilanzkoordinator) one **BK-SZR (Kategorie A)** per Bilanzierungsgebiet, Bilanzkreis and
+Zeitreihentyp and month: a ¼-h series summed from each
 [MaLo](@/docs/architecture/domain-model.md#malo-vs-melo-the-critical-distinction)'s
-Lastgang. The `mabis` module of `netzbilanzd` files it with the BIKO (Bilanzkoordinator)
+Lastgang (BK6-24-174 Anlage 3 Tabelle 1, S. 8). The BIKO forwards it to the BKV
+(Kap. 10.9.2 Nr. 3), so nothing goes to the BKV from here. The BG-SZR exists only as
+Kategorie B and C and is the ÜNB's. The `mabis` module of `netzbilanzd` files the BK-SZR
 when the configuration carries a `[mabis]` section; without one the
 `/api/v1/mabis/*` routes are not mounted and no submission is scheduled. Metering comes from
 [`edmd`](@/docs/services/edmd.md), master data from
@@ -868,14 +870,13 @@ when the configuration carries a `[mabis]` section; without one the
 
 A Summenzeitreihe is an **MSCONS** message, Prüfidentifikator **13003**
 ("Übertragung Summenzeitreihe", MSCONS AHB 3.2 Kap. 8.3.1). Submission goes out through `makod` as
-`mabis.summenzeitreihe.uebermitteln` (Marktrolle `NB`/`ÜNB`), which enqueues the
-MSCONS directly rather than spawning a workflow; the BIKO's Datenstatus (IFTSTA
-21003/21004) and Prüfmitteilung (21000/21001) are recorded here, where the
+`mabis.summenzeitreihe.uebermitteln` (Marktrolle `NB`); the BIKO's Datenstatus and the
+BKV's Prüfmitteilung it forwards (both IFTSTA 21003) are recorded here, where the
 version history lives. The wire message carries the identifying 3-tuple as `LOC`
 (MaBiS-Zählpunkt), `DTM+492` (Bilanzierungsmonat, `CCYYMM`) and `DTM+293`
-(Versionsangabe, `CCYYMMDDHHMMSSZZZ`), the OBIS-Kennzahl `1-1:1.29.0` in
-`SG9 PIA+5` (the series is summed from the Bezug projection; Codeliste der
-OBIS-Kennzahlen 2.5c Kap. 3.2 marks it for 13003), and one `QTY+220` per settlement slot
+(Versionsangabe, `CCYYMMDDHHMMSSZZZ`), the OBIS-Kennzahl in `SG9 PIA+5` —
+`1-1:1.29.0` for Entnahme, `1-1:2.29.0` for Einspeisung (Codeliste der
+OBIS-Kennzahlen 2.5c Kap. 3.2) — and one `QTY+220` per settlement slot
 bounded by `DTM+163`/`DTM+164`; how `makod` renders the other MSCONS
 Anwendungsfälle is in its [operator guide](@/docs/services/makod.md).
 
@@ -883,6 +884,7 @@ Anwendungsfälle is in its [operator guide](@/docs/services/makod.md).
 flowchart LR
     edmd["edmd :8380<br/>per-MaLo Lastgang<br/>(¼-h register projection)"]
     nd["netzbilanzd :8680<br/>mabis module"]
+    marktd["marktd :8180<br/>Bilanzierungen<br/>MaBiS-Zählpunkte"]
     makod["makod :8080<br/>MSCONS command API"]
     biko["BIKO<br/>(Bilanzkoordinator)"]
 
@@ -890,61 +892,72 @@ flowchart LR
         runs["submission_runs · submission_series<br/>submission_malo_log · pruefmitteilung"]
     end
 
-    edmd -->|"GET /api/v1/energy/{malo_id}?direction=BEZUG"| nd
+    edmd -->|"GET /api/v1/energy/{malo_id}"| nd
+    marktd -->|"GET /api/v1/bilanzierungen<br/>GET /api/v1/mabis-zp"| nd
     nd -->|"POST /api/v1/commands<br/>mabis.summenzeitreihe.uebermitteln"| makod
     makod -->|"MSCONS 13003 via AS4"| biko
     nd --> pg
 
-    sched["Scheduler<br/>(10. Werktag at 05:00 UTC)"] -->|triggers| nd
+    sched["Scheduler<br/>(12. Werktag at 05:00 UTC)"] -->|triggers| nd
     operator["Operator / agentd"] -->|"POST /api/v1/mabis/sync"| nd
 ```
 
-### Aggregation is per Bilanzierungsgebiet
+### One series per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp
 
-MaBiS settles per territory, so a run builds **one Summenzeitreihe per
-Bilanzierungsgebiet** and files one MSCONS per territory. Each MaLo's territory
-comes from `marktd` (`GET /api/v1/malos/{id}` → `bilanzierungsgebiet`). A MaLo
-whose master data names none is excluded and **fails the run** — never folded
-into another zone. `[mabis] bilanzierungsgebiet_id` keys the run itself (the
-`submission_runs` row, the live-run check, the failure event).
+A run reads every Bilanzierung of the month from `marktd` and assigns each day of each
+MaLo to its series. A MaLo that changes its Bilanzkreis on the 11th contributes ten days
+to the old one and the rest to the new one.
 
-The 13003 column of the MSCONS AHB marks `SG6 LOC` with qualifier `172` only: the
-series is filed under its **MaBiS-Zählpunkt**, and the Bilanzierungsgebiet EIC
-selects which Zählpunkt to send. The assignment is `marktd` master data, resolved
-before each submission:
+| Aggregationsverantwortung in `marktd` | What the run does |
+|---|---|
+| Netzbetreiber | sums the MaLo into its series |
+| ÜNB (Kap. 3.9.1.1) | leaves it out and counts it in `uenb_malo_count` |
+| ruhend, in Modell 2 (BDEW AWH Modell 2 V1.3 Kap. 1.6.2) | leaves it out and counts it in `ruhend_malo_count` |
+| not stated | fails the run and names the MaLo |
+
+A run files nothing and names what is in the way when:
+
+- a MaLo has no Bilanzkreis, Bilanzierungsgebiet or Zeitreihentyp, or its Bilanzierung changes inside a day
+- `edmd` has readings for a MaLo or a day `marktd` has no Bilanzierung for
+- a MaLo the Netzbetreiber aggregates lacks a quarter-hour
+- a combination has no active MaBiS-Zählpunkt
+- a MaLo is balanced on a profile (`SLS`, `TLS`, `SES`, `TES`). Its energy is the profile times the Jahresverbrauchsprognose (Kap. 6.1.1), not its readings, and mako has no source for it
+
+The MSCONS names the series by its **MaBiS-Zählpunkt** alone (`SG6 LOC+172`), so a wrong
+one bills another Bilanzkreis. Every combination has its own (Kap. 3.6). Record in `marktd`
+each activation the BIKO confirmed; it begins and ends on the first of a month (Kap. 3.7):
 
 ```
-GET /api/v1/bilanzierungsgebiete/{eic}/mabis-zp   → { "mabis_zp_id": "DE0004030099000000000000000012345", ... }
 PUT /api/v1/bilanzierungsgebiete/{eic}/mabis-zp   (NB role, Cedar `write-mabis-zp`)
-GET /api/v1/mabis-zp                             → every assignment for the tenant
+    { "bilanzkreis": "11XSUEDWESTSTRO8", "zeitreihentyp": "LGS",
+      "mabis_zp_id": "DE0004030099000000000000000012345", "aktiviert_ab": "2026-01-01" }
+GET /api/v1/mabis-zp?stichtag=2026-05-01          → the Zählpunkte active on that day
 ```
 
-Every failure path **refuses**: an unassigned territory (`404`), an unreachable
-`marktd`, a malformed response, or a response echoing the EIC as the Meldepunkt
-aborts the submission. A submission that discovers **no** MaLos fails the run: an
-empty series would settle the territory at zero.
+An active Zählpunkt no MaLo sums into gets a series of zeros (Kap. 3.8.1).
+
+#### Not filed: DBA and VZR
+
+The BK-SZR (Kategorie A) also contains the Differenzzeitreihe (DBA) and the
+Verlustzeitreihe (VZR) (Tabelle 1, S. 8–9). **mako files neither.** Every run says so in
+`nicht_enthalten: ["DBA", "VZR"]`: file both with the BIKO from the system that forms
+them. The LF-SZR (Kategorie A), which the Netzbetreiber owes each Lieferant, is not filed
+either.
 
 ### Aggregation is quarter-hourly
 
 MaBiS settles on a **¼-h grid**, so each Lastgang is read from
-`GET /api/v1/energy/{malo_id}?direction=BEZUG` — `edmd`'s register projection,
-one entry per slot. The BO4E `/api/v1/lastgang` export is not used: on a
+`GET /api/v1/energy/{malo_id}` — `edmd`'s register projection in the direction of the
+Zeitreihentyp, one entry per slot. The BO4E `/api/v1/lastgang` export is not used: on a
 dual-tariff MaLo `1-0:1.8.0` and its `1.8.1`/`1.8.2` decomposition would all be
-summed. Three checks fail the run rather than file a wrong series:
+summed. An interval that is not 15 minutes long, a second value for one slot, a negative
+value (Kap. 3.8.1) and a slot without a value each fail the run.
 
-- `SummenzeitreiheBuilder` is constructed with the slot length it expects
-  (`MABIS_SLOT` = 15 min) and returns `SlotResolutionError` for any interval that
-  does not match.
-- `Summenzeitreihe::missing_slot_count()` > 0 — slots no MaLo covered.
-- The Meldepunkt is a validating newtype (`MabisZaehlpunktId`), and
-  `Summenzeitreihe::validate_identifiers()` refuses a Meldepunkt equal to its
-  Bilanzierungsgebiet — `SG6 LOC+172` is free text at the MIG level, and
-  `marktd`'s `mabis_zp_not_the_gebiet` CHECK guards only its own table.
-
-Discovery reads `edmd`'s billing periods — every MaLo with readings in the
-period. It asks for up to 5 000 (`edmd`'s cap) and fails the run on a `truncated`
-(or unstated) answer. Only `sparte` Strom is kept, and only the Bezugsregister
-(OBIS `1.x.y`) contributes. Quality flags map conservatively: anything not
+Discovery reads `edmd`'s billing periods for `sparte=STROM` — every MaLo with
+readings in the period, 5 000 a page until `weiter` is `null`, so a grid area of
+any size is filed whole. An answer that does not say whether it is complete fails
+the run. The month's series are read 16 at a time; a MaLo whose read fails is
+named in the run's error and nothing is filed. Quality flags map conservatively: anything not
 plainly `ABGELESEN` counts as non-measured.
 
 ### Versionierung and Datenstatus
@@ -973,13 +986,13 @@ Settlement uses the **highest version carrying `Abrechnungsdaten`** (or
 ### Fristen (Kap. 3.10, Tabelle 2)
 
 Werktage after the end of the Bilanzierungsmonat, measured at **arrival at the
-BIKO**; executable as `mako_mabis::Bilanzierungsmonat`. `netzbilanzd` files a
-**BG-SZR (Kategorie B)**:
+BIKO**; executable as `mako_mabis::Bilanzierungsmonat`. `netzbilanzd` files the
+**BK-SZR (Kategorie A)**:
 
 | Zeitreihe | BKA Erstaufschlag | BKA Clearing | KBKA |
 |---|---|---|---|
-| **BG-SZR (Kategorie B)** · NZR | **1.–10. WT** | **11.–30. WT** | 31. WT – end of month 7 |
-| BK-SZR (Kategorie A und B) | 1.–**12.** WT | **13.**–30. WT | 31. WT – end of month 7 |
+| **BK-SZR (Kategorie A und B)** | **1.–12. WT** | **13.–30. WT** | 31. WT – end of month 7 |
+| BG-SZR (Kategorie B) · NZR | 1.–10. WT | 11.–30. WT | 31. WT – end of month 7 |
 | DZÜ | — | 31.–34. WT | 1.–8. WT of month 8 |
 
 | Abrechnungsstichtag | BKA | KBKA |
@@ -992,55 +1005,60 @@ The Redispatch-Ausfallarbeit series have their own windows (Kap. 17.3.1.3);
 
 Within the Erstaufschlag a new version is assigned `Abrechnungsdaten`
 automatically; after it a new version starts as `Prüfdaten` and needs a positive
-Prüfmitteilung (Kap. 3.8.3). A BG-SZR filed on the 11. WT is already in the
-Clearingphase, so the scheduler submits on the **10. Werktag** by default, at
-`run_hour_utc`.
+Prüfmitteilung (Kap. 3.8.3). The scheduler submits on the **12. Werktag** by default, at
+`run_hour_utc`. A month whose KBKA window has closed, or that is not over, is refused.
 
-**There is no Prüfmitteilung deadline.** Kap. 9.8.2 Nr. 1 leaves the Frist cell
+**There is no Prüfmitteilung deadline.** Kap. 10.10.2 leaves the Frist cell
 empty — the receiving party „kann" answer — and Kap. 13.8.2 defines no answer at
 all; its two rows are the BIKO's own dispatch dates above. What bounds a
 Prüfmitteilung is the clearing window. The two genuine 1-Werktag Fristen are the
-BIKO's: forwarding a Prüfmitteilung (Kap. 9.8.2 Nr. 3) and dispatching the
-Datenstatus (Kap. 9.9.2 Nr. 1).
+BIKO's: forwarding a Prüfmitteilung (Kap. 10.10.2) and dispatching the
+Datenstatus (Kap. 10.11).
 
-### Submission target
-
-`[mabis] submission_target` selects where Summenzeitreihen are filed. One value is
-accepted, `"biko-bilateral"` (the default). `"mabis-hub"` (BK6-24-210) parses
-and then **refuses at startup**: no Beschluss publishes a wire format, endpoint
-or payload shape. Mitteilung Nr. 58 (01.10.2026) states that its Anwendungsfälle
-are to be EDIFACT, not API-Webdienste ([BNetzA](@/docs/regulatory/bnetza.md)).
+The MaBiS-Hub (BK6-24-210-1, in production from 01.10.2031) does not change this filing:
+the Netzbetreiber's series stay addressed to the BIKO
+([BNetzA](@/docs/regulatory/bnetza.md#mabis-hub)).
 
 ### Routes and run lifecycle
 
 | Route | Cedar action | Purpose |
 |---|---|---|
-| `POST /api/v1/mabis/sync` | `trigger-mabis-run` | trigger an aggregation run; refuses a period with a live run |
-| `GET /api/v1/mabis/runs` · `/runs/{id}` | `read-mabis-run` | recent runs; one run with its per-territory `series` |
-| `PUT /api/v1/mabis/runs/{id}/retry` | `trigger-mabis-run` | retry a failed run (≤ 3 attempts) |
-| `POST /api/v1/mabis/datenstatus` | `record-biko-response` | record the BIKO Datenstatus (IFTSTA 21003/21004) |
-| `POST /api/v1/mabis/pruefmitteilung` | `record-biko-response` | record a Prüfmitteilung (IFTSTA 21000/21001) |
-| `GET /api/v1/mabis/korrekturbedarf` | `read-mabis-run` | negative Prüfmitteilungen not yet corrected (Kap. 9.8.1) |
+| `POST /api/v1/mabis/sync` | `trigger-mabis-run` | file a Bilanzierungsmonat, or correct series of a run; refuses a second first filing |
+| `GET /api/v1/mabis/runs` · `/runs/{id}` | `read-mabis-run` | recent runs; one run with its `series`, each with its Bilanzkreis, Zeitreihentyp and Datenstatus |
+| `PUT /api/v1/mabis/runs/{id}/retry` | `trigger-mabis-run` | retry a failed run |
+| `POST /api/v1/mabis/datenstatus` | `record-biko-response` | record the BIKO's Datenstatus for one series (IFTSTA 21003) |
+| `POST /api/v1/mabis/pruefmitteilung` | `record-biko-response` | record a Prüfmitteilung to one series, forwarded by the BIKO (IFTSTA 21003) |
+| `GET /api/v1/mabis/korrekturbedarf` | `read-mabis-run` | negative Prüfmitteilungen not yet corrected (Kap. 10.10) |
 
 ```
-pending ──► acked      (terminal — every territory filed)
+pending ──► acked      (terminal — every series filed)
    │
-   └──────► failed     (retry allowed, attempt_count < 3)
+   └──────► failed     (retry allowed)
 ```
+
+One run at a time works on a month; a second request answers `409 run_under_way`. A run whose
+process died reads `pending` until the next run or retry of its month, which marks it failed and
+takes over.
 
 A run stays `pending` until its filing's outcome is known; `submitted_at` is
 stamped with the `acked` transition.
 
-A retry carries the original's `corrects_run_id`. One MSCONS goes out per
-Bilanzierungsgebiet, so a run may be **partly filed**: `submission_series`
-records each territory's `message_ref` or failure, a retry skips the acked ones,
-and the run still fails as a whole. A re-filing of a period with a live run is a
-correction under `corrects_run_id`.
+A run may be **partly filed**: `submission_series` records each series' `message_ref` or
+failure, a retry files only the ones that did not go out, and the run still fails as a
+whole.
+
+The BIKO names a series by its MaBiS-Zählpunkt, month and version, so both inbound bodies
+carry those three; a version that was never filed is a `404`. A Prüfmitteilung requires
+`sender_mp_id` and the `pid` `21003`.
+
+A **correction** files a new version of single series of a run and leaves the others as
+they are. `corrects_run_id` alone corrects the series with an open negative
+Prüfmitteilung and is a `409` when there is none. To send a new version on your own
+initiative (Kap. 10.9.2), name the series in `series_ids`.
 
 An unknown key or an unparseable value in the three write bodies is a `422`
 naming the field, never a default: a dropped `corrects_run_id` would turn a
-correction into a first filing. A Prüfmitteilung requires `sender_mp_id` and a `pid` of `21000` (LF → NB)
-or `21001` (benachbarter NB → NB); anything else is a `422`.
+correction into a first filing.
 
 ```bash
 # Trigger a submission for May 2026. The version is assigned by the service —
@@ -1049,28 +1067,27 @@ curl -X POST http://netzbilanzd:8680/api/v1/mabis/sync \
   -H "Content-Type: application/json" \
   -d '{ "period_from": "2026-05-01", "period_to": "2026-05-31" }'
 
-# Record the Datenstatus the BIKO assigned (IFTSTA 21003/21004)
+# Record the Datenstatus the BIKO assigned (IFTSTA 21003)
 curl -X POST http://netzbilanzd:8680/api/v1/mabis/datenstatus \
   -H "Content-Type: application/json" \
-  -d '{ "bilanzierungsgebiet_id": "11YAPG4CTRDNZ--P",
+  -d '{ "mabis_zp_id": "DE0004030099000000000000000012345",
         "period_from": "2026-05-01", "period_to": "2026-05-31",
         "version": "2026-06-15T05:00:00Z", "datenstatus": "Abrechnungsdaten" }'
 
-# Record a Prüfmitteilung (IFTSTA 21000/21001). A negative one requires a
-# corrected Summenzeitreihe under a higher version.
+# Record a Prüfmitteilung the BIKO forwarded (IFTSTA 21003). A negative one is
+# answered by a corrected version of that series.
 curl -X POST http://netzbilanzd:8680/api/v1/mabis/pruefmitteilung \
   -H "Content-Type: application/json" \
-  -d '{ "bilanzierungsgebiet_id": "11YAPG4CTRDNZ--P",
+  -d '{ "mabis_zp_id": "DE0004030099000000000000000012345",
         "period_from": "2026-05-01", "period_to": "2026-05-31",
         "version": "2026-06-15T05:00:00Z", "positiv": false,
-        "sender_mp_id": "9900077000006", "pid": 21000,
+        "sender_mp_id": "9900077000006", "pid": 21003,
         "begruendung": "Abweichung MaLo 51238696012" }'
 
-# Send the correction, naming the run it corrects
+# Send the correction, naming the run it corrects; the period is that run's
 curl -X POST http://netzbilanzd:8680/api/v1/mabis/sync \
   -H "Content-Type: application/json" \
-  -d '{ "period_from": "2026-05-01", "period_to": "2026-05-31",
-        "corrects_run_id": "550e8400-e29b-41d4-a716-446655440000" }'
+  -d '{ "corrects_run_id": "550e8400-e29b-41d4-a716-446655440000" }'
 ```
 
 ### Monitoring
@@ -1078,10 +1095,10 @@ curl -X POST http://netzbilanzd:8680/api/v1/mabis/sync \
 | Metric / Alert | Target |
 |---|---|
 | `submission_runs.status = failed` older than 24 h | Immediate escalation — regulatory deadline at risk |
-| `submission_series.status <> 'acked'` on an otherwise finished run | A territory was not filed; the month is settled short |
-| No acked submission by the 10. Werktag | Erstaufschlag window closed — a later version starts as `Prüfdaten` (Kap. 3.10) |
+| `submission_series.status <> 'acked'` on an otherwise finished run | A Bilanzkreis was not filed; the month is settled short |
+| No acked submission by the 12. Werktag | Erstaufschlag window closed — a later version starts as `Prüfdaten` (Kap. 3.10) |
 | Open Korrekturbedarf after the 30. Werktag | Clearingphase for the ordinary BKA closing (Kap. 3.10) |
-| MaLo coverage < 95 % in `submission_malo_log` | Missing data — check `edmd` quality warnings |
+| `uenb_malo_count` changes without a known switch of the Aggregationsverantwortung | Check the Bilanzierungen in `marktd` |
 
 ---
 
@@ -1188,9 +1205,11 @@ Both alerts stop promptly on shutdown:
 | Undispatched-draft alert | 1 h (`dispatch_alert_interval_secs`) | `de.mako.netzbilanz.invoic.dispatch-overdue` — two clocks: a draft older than `dispatch_stale_hours`, **or** one whose own `due_date` falls inside that window |
 | Kostenblatt deadline alert | 1 d (`kostenblatt_alert_interval_secs`) | `de.mako.netzbilanz.kostenblatt.deadline-approaching` on days 10–14 with pending records |
 
-With `[mabis]`, the MaBiS scheduler runs as well: it wakes every five minutes and files the
-previous Bilanzierungsmonat at `run_hour_utc` on the `erstaufschlag_werktag`, skipping a period
-that already has a live run.
+With `[mabis]`, the MaBiS scheduler runs as well. It files the previous Bilanzierungsmonat from
+`run_hour_utc` on the `erstaufschlag_werktag` until the Erstaufschlag closes, so an instance that
+was down at the hour catches up. A failed month is tried up to three times, an hour apart; after
+that, and for every correction, an operator retries. An `erstaufschlag_werktag` below 12 leaves
+whole days to catch up in.
 
 The overdue alert skips drafts the checker disputed (blocked, not overdue).
 
@@ -1208,8 +1227,8 @@ of the change they describe.
 | `de.mako.netzbilanz.invoic.dispatch-overdue` | hourly worker | `stale_hours`, `undispatched_count`, `drafts[]` (each with `due_date` and `zu_zahlen_eur`) |
 | `de.mako.netzbilanz.kostenblatt.computed` | an activation is quantified | `record_id`, `einsatzkosten_eur`, `dispatch_source` |
 | `de.mako.netzbilanz.kostenblatt.deadline-approaching` | daily worker | `period_year`, `period_month`, `pending_count`, `days_until_deadline` |
-| `de.mako.mabis.submission.failed` | a MaBiS aggregation or BIKO submission failed | `run_id`, `bilanzierungsgebiet_id`, period, `phase`, `attempt_count` (at 3 the scheduler stops retrying) |
-| `de.mako.mabis.korrekturbedarf.opened` | a negative Prüfmitteilung was recorded | `pruefmitteilung_id`, `bilanzierungsgebiet_id`, period, `version` — a corrected Summenzeitreihe is owed within the Clearing window |
+| `de.mako.mabis.submission.failed` | a MaBiS aggregation or BIKO submission failed | `run_id`, period, `abrechnungslauf`, `phase`, `attempt_count`, `error` |
+| `de.mako.mabis.korrekturbedarf.opened` | a negative Prüfmitteilung was recorded | `pruefmitteilung_id`, `run_id`, `series_id`, `mabis_zp_id`, `bilanzierungsgebiet_id`, `bilanzkreis_id`, `zeitreihentyp`, period, `version` — the one series that is open for a corrected version |
 
 ## How do I apply a REMADV?
 
@@ -1273,8 +1292,8 @@ tools:
 | `list_kostenblatt_gaps` | activations registered but never quantified |
 | `get_submission_status` | MaBiS: recent runs + failed / retry-exhausted / open-Korrekturbedarf counts |
 | `list_failed_submissions` | MaBiS: failed runs, newest first, with `attempt_count` and `error_msg` |
-| `get_submission_run` | MaBiS: one run by UUID (version as RFC 3339) |
-| `list_korrekturbedarf` | MaBiS: open negative Prüfmitteilungen (Kap. 9.8.1 obligations), typed (`Korrekturbedarf`) |
+| `get_submission_run` | MaBiS: one run by UUID with its series per Bilanzkreis and Zeitreihentyp |
+| `list_korrekturbedarf` | MaBiS: open negative Prüfmitteilungen (Kap. 10.10), typed (`Korrekturbedarf`) |
 | `list_webhook_endpoints` | the webhook endpoints — the twin of `GET /api/v1/webhooks/endpoints` |
 | `list_webhook_deliveries` | one endpoint's deliveries — the twin of `GET /api/v1/webhooks/endpoints/{id}/deliveries` |
 
@@ -1306,9 +1325,9 @@ Seven prompts walk the common workflows: `nb-invoic-overview`, `run-nne-billing`
 | Invoicing | `run-settlement`, `amend-settlement`, `dispatch-settlement`, `correct-settlement`, `record-payment` | `NB` or `MSB` — the NB bills Netznutzung, the MMM-Saldo and the GeLi-Gas Handlungen; the MSB bills the Messstellenbetrieb (PID 31009) |
 | Redispatch 2.0 | `compute-kostenblatt`, `submit-kostenblatt`, `compute-verguetung` | `NB` or `UENB` — the money moves between the NB that steered the resource and the ÜNB that asked for it |
 | Vorab-Information figures | `record-vorab-information` | `NB` — the VNB's own publication |
-| MaBiS — reading run state | `read-mabis-run` | a matching tenant — run history discloses which Bilanzierungsgebiete a tenant settles |
+| MaBiS — reading run state | `read-mabis-run` | a matching tenant — run history discloses each Bilanzkreis's energy |
 | MaBiS — recording what the BIKO said | `record-biko-response` | a matching tenant — it states what arrived and files nothing, so the relaying ingest identity holds no filing power |
-| MaBiS — filing a Summenzeitreihe | `trigger-mabis-run` | `NB` or `UENB` — the roles that aggregate a Bilanzierungsgebiet; an acked filing cannot be withdrawn |
+| MaBiS — filing a Summenzeitreihe | `trigger-mabis-run` | `NB` — the BK-SZR of Kategorie A is its own; an acked filing cannot be withdrawn |
 | Webhook subscriptions | `manage-subscription`, `read-events` | `ADMIN` — an endpoint exports every matching invoice event, and its test delivery probes the target |
 | Hydrogen balances | `review-hydrogen-balance` | `BKV` |
 | MCP | `use-mcp` | a matching tenant; the tools are read-only by construction |
@@ -1361,19 +1380,17 @@ api_key = "env:NETZBILANZD_MCP_API_KEY"
 # MaBiS Summenzeitreihen. Absent, no filing is scheduled and /api/v1/mabis/* is
 # not mounted. Requires edmd_url above.
 [mabis]
-sender_mp_id           = "9900357000004"     # NB / ÜNB, MSCONS NAD+MS
-receiver_mp_id         = "9900077000006"     # BIKO, MSCONS NAD+MR
-bilanzierungsgebiet_id = "11YMAKO-TEST-01U"  # Y-type (Area) EIC; keys the run
-submission_target      = "biko-bilateral"    # default; the only implemented target
+sender_mp_id   = "9900357000004"     # Netzbetreiber, MSCONS NAD+MS
+receiver_mp_id = "9900077000006"     # BIKO, MSCONS NAD+MR
 
 [mabis.schedule]
-erstaufschlag_werktag = 10   # Werktag after the Bilanzierungsmonat to submit on
+erstaufschlag_werktag = 12   # Werktag after the Bilanzierungsmonat to submit on
 run_hour_utc          = 5    # 05:00 UTC = 06:00 CET / 07:00 CEST
 ```
 
-Every key is refused when unknown, `[mabis]` included. Startup refuses a `[mabis]` whose
-`bilanzierungsgebiet_id` is not a 16-character EIC of object type **`Y` (Area)** (a Bilanzkreis
-is type `X`), an unimplemented `submission_target`, and a `[mabis]` without `edmd_url`.
+Every key is refused when unknown, `[mabis]` included. Startup refuses an
+`erstaufschlag_werktag` outside 1–12 (the Erstaufschlag of a BK-SZR, Kap. 3.10), a
+`run_hour_utc` above 23, and a `[mabis]` without `edmd_url`.
 
 All keys support a `_FILE` suffix for Kubernetes secrets
 (`NETZBILANZD_MAKOD_API_KEY_FILE=/run/secrets/makod-key`); nested keys use a double
@@ -1405,10 +1422,10 @@ The MaBiS tables:
 
 | Table | Purpose |
 |---|---|
-| `submission_runs` | One row per aggregation + submission attempt: status, period, version, Datenstatus. Unique per tenant × Bilanzierungsgebiet × period × version. |
-| `submission_series` | One row per **Bilanzierungsgebiet** per run — the MSCONS that actually went out, with its `message_ref` or its failure reason; an `acked` row names its reference. |
-| `submission_malo_log` | One row per MaLo per run: coverage and gap analysis. |
-| `pruefmitteilung` | Inbound BIKO objections (IFTSTA 21000/21001) and the run that corrected each. |
+| `submission_runs` | One row per aggregation + submission attempt: status, period, version, the MaLos left out, and for a correction the run and series it corrects. Unique per tenant × period × version. |
+| `submission_series` | One row per **Bilanzierungsgebiet × Bilanzkreis × Zeitreihentyp** per run — the MSCONS that actually went out, with its `message_ref` or its failure reason, and the BIKO's Datenstatus; an `acked` row names its reference. |
+| `submission_malo_log` | What each MaLo contributed to which series, one row per span. |
+| `pruefmitteilung` | Prüfmitteilungen per filed series (IFTSTA 21003) and the series that corrected each. |
 
 `just test-netzbilanzd-db` runs the invoice-draft store and the MaBiS schema suites against
 PostgreSQL.
@@ -1421,7 +1438,7 @@ PostgreSQL.
 |---|---|
 | StromNEV §§17, 21 · GasNEV §15 | NNE Arbeits-, Leistungs-, Grund- and Kapazitätspreis; the §17 Abs. 6 Arbeitspreis-only check |
 | KAV §2 | Konzessionsabgabe as its own position, with the Höchstbetrag checked per customer group |
-| EnFG §§ 21 ff. · §19 Abs. 2 StromNEV · §17f EnWG · §26 KWKG | the three network levies, per Letztverbrauchergruppe, Strom only |
+| EnFG §§ 21 ff. · §19 Abs. 2 StromNEV · §17f EnWG (§17i from 01.01.2027) · §26 KWKG | the three network levies, per Letztverbrauchergruppe, Strom only |
 | §14a EnWG (BK8-22/010-A) | Modul 1 pauschal, Modul 2 prozentual, Modul 3 zeitvariabel |
 | GPKE (BK6-24-174) Teil 1 Kap. 8.4 | Mehr-/Mindermengensaldo Strom and its sign convention |
 | GaBi Gas 2.1 (BK7-24-01-008) | Mehr-/Mindermengensaldo Gas, on the 06:00 Gastag |
@@ -1430,8 +1447,8 @@ PostgreSQL.
 | §42b EnWG | GGV: each tenant Marktlokation billed for its own metered Netzentgelt |
 | §§13, 13a EnWG · BK6-20-061 §4.2 · BK6-23-241 | Redispatch Kostenblatt, angemessene Vergütung, BilAReM Ausfallarbeit |
 | §14 Abs. 1b EnWG · BK8-26-001-A | Aufwendungsersatz without bilanzieller Ausgleich, Vorab-Information figures, cost recognition |
-| BK6-24-174 Anlage 3 (MaBiS) Kap. 3.8.2, 3.8.3, 3.10, 9.8.1 | Summenzeitreihe versioning, BIKO-assigned Datenstatus, the Tabelle 2 windows, the correction after a negative Prüfmitteilung |
-| MSCONS AHB 3.2 Kap. 8.3.1 · IFTSTA AHB 2.1 | PID 13003 Summenzeitreihe; 21000/21001 Prüfmitteilung, 21003/21004 Datenstatus |
+| BK6-24-174 Anlage 3 (MaBiS) Tabelle 1, Kap. 3.6–3.10, 10.9–10.11 | The BK-SZR (Kategorie A) per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp, versioning, BIKO-assigned Datenstatus, the Tabelle 2 windows, the correction after a negative Prüfmitteilung |
+| MSCONS AHB 3.2 Kap. 8.3.1 · IFTSTA AHB 2.1 | PID 13003 Summenzeitreihe; 21003 Datenstatus and forwarded Prüfmitteilung |
 | §14 Abs. 4 Nr. 4 UStG | consecutive, single-use invoice numbering |
 | § 147 Abs. 3 AO · § 14b UStG | invoices are Buchungsbelege — 8 years |
 

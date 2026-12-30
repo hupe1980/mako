@@ -35,7 +35,8 @@ pub enum MeteringMode {
     /// Enables §41a EnWG dynamic tariffs. The Einbaupflicht is **§ 29 Abs. 1
     /// Nr. 1 MsbG** — „bei Letztverbrauchern mit einem Jahresstromverbrauch von
     /// **mehr als 6 000 Kilowattstunden**", so the boundary is exclusive.
-    /// Nr. 2b adds the separate **> 7 kW** installed-capacity band. § 31 MsbG is
+    /// Nr. 2b adds the installed-capacity threshold, 7 kW until 31.12.2026 and
+    /// 2 kW after (BGBl. 2026 I Nr. 426, Art. 4 Nr. 2, p. 57). § 31 MsbG is
     /// *Agiler Rollout, Anwendungsupdate* and carries a 100 000 kWh ceiling, not
     /// this threshold.
     Imsys,

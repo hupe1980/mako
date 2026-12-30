@@ -79,6 +79,7 @@ use time::Date;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::freigabe::{ApprovalReason, ApprovalReasonCode};
 use crate::pg::approval::{ApprovalQueueEntry, PgApprovalQueue};
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -1235,17 +1236,14 @@ pub async fn process_lf_antwort(
     // `held` is a decided answer an operator has to release: approving sends
     // it as decided, rejecting sends the other cluster's command with the
     // operator's Antwortcode. Without one, both need the operator's code.
-    let enqueue = async |reason: String,
+    let enqueue = async |reason: ApprovalReason,
                          held: Option<(&'static str, serde_json::Value)>|
            -> Result<(), sqlx::Error> {
         let entry = ApprovalQueueEntry::pending(
             anfrage.process_id,
             i32::try_from(payload.process.trigger_pid).unwrap_or(0),
             Some(anfrage.malo_id.clone()),
-            format!(
-                "{reason} (Antwortfrist {}: {})",
-                payload.window.deadline, payload.window.source
-            ),
+            reason,
             payload.window.expires_at,
             config.tenant.clone(),
             "lf-module",
@@ -1323,31 +1321,15 @@ pub async fn process_lf_antwort(
                 // answers": without a queue row the process goes unanswered and
                 // unseen.
                 enqueue(
-                    format!(
-                        "{} — {} für MaLo {} ist entschieden: {} {} ({})",
-                        match (config.auto_respond, missing) {
-                            (_, Some(fehlt)) => format!(
-                                "{} nicht versandfähig, es fehlt {fehlt} — \
-                                     bei der Freigabe angeben",
-                                if antwort.zustimmung {
-                                    "Zustimmung"
-                                } else {
-                                    "Ablehnung"
-                                },
-                            ),
-                            (true, None) => "eog_auto_respond disabled".to_owned(),
-                            (false, None) => "auto_respond disabled".to_owned(),
-                        },
-                        payload.process.name,
-                        anfrage.malo_id,
-                        if antwort.zustimmung {
-                            "Zustimmung"
-                        } else {
-                            "Ablehnung"
-                        },
-                        antwort.code,
-                        antwort.bedeutung,
-                    ),
+                    match missing {
+                        Some(fact) => ApprovalReason::from(ApprovalReasonCode::AnswerFactMissing)
+                            .finding(fact),
+                        None if config.auto_respond => {
+                            ApprovalReasonCode::FallbackSupplyHeld.into()
+                        }
+                        None if antwort.zustimmung => ApprovalReasonCode::AcceptHeld.into(),
+                        None => ApprovalReasonCode::RefusalHeld.into(),
+                    },
                     held,
                 )
                 .await?;
@@ -1366,10 +1348,8 @@ pub async fn process_lf_antwort(
                 "processd LF: escalated — creating approval_queue entry"
             );
             enqueue(
-                format!(
-                    "{} Prüfschritt {pruefschritt}: {grund}",
-                    payload.process.ebd
-                ),
+                ApprovalReason::of_check(grund, Some(payload.process.ebd))
+                    .with("step", pruefschritt.to_string()),
                 None,
             )
             .await?;

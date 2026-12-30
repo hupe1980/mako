@@ -64,6 +64,7 @@ pub use routes::{
     RotateSecret, SecretRotated, TestDelivery,
 };
 pub use store::{Delivery, DeliveryStatus, Endpoint, Owner, SCHEMA};
+pub use worker::DeliveryError;
 
 use crate::outbox::OutboxConfig;
 
@@ -104,6 +105,11 @@ pub struct SubscriptionsConfig {
     /// Never in production: an endpoint could then reach the host itself.
     #[serde(default)]
     pub allow_loopback: bool,
+    /// The forward proxy deliveries to API-registered endpoints must leave
+    /// through. The proxy resolves the name, so it, not the service, has to
+    /// refuse internal addresses. The environment's proxy is never used.
+    #[serde(default)]
+    pub proxy: Option<String>,
     /// `[[subscriptions.endpoints]]`: receivers the operator names in the
     /// config — an in-cluster service, which the API refuses because its
     /// address is private. Config-owned like `default`.
@@ -143,6 +149,7 @@ impl Default for SubscriptionsConfig {
         Self {
             retention_days: default_retention_days(),
             allow_loopback: false,
+            proxy: None,
             endpoints: Vec::new(),
         }
     }
@@ -150,7 +157,8 @@ impl Default for SubscriptionsConfig {
 
 impl SubscriptionsConfig {
     /// The findings of `[subscriptions]` for `Daemon::validate`: a warning
-    /// while `allow_loopback` is on, a blocking one for a config endpoint
+    /// while `allow_loopback` is on or a `proxy` is set, a blocking one for a
+    /// `proxy` that is no URL and for a config endpoint
     /// named `default` or twice, or with no URL.
     #[must_use]
     pub fn befunde(&self) -> Vec<crate::Befund> {
@@ -163,6 +171,20 @@ impl SubscriptionsConfig {
                     "a webhook endpoint may name a loopback or private address over http — the \
                      posture of `just dev`; a deployment leaves it off",
                 )
+                .bereich(Bereich::Zugriff),
+            );
+        }
+        if let Some(proxy) = &self.proxy {
+            out.push(
+                match reqwest::Proxy::all(proxy) {
+                    Ok(_) => Befund::warnung(
+                        "subscriptions.proxy",
+                        "webhook deliveries leave through this proxy, which resolves the \
+                         endpoint's name: the proxy must refuse loopback, private and \
+                         link-local addresses, the service cannot",
+                    ),
+                    Err(_) => Befund::blockiert("subscriptions.proxy", "not a proxy URL"),
+                }
                 .bereich(Bereich::Zugriff),
             );
         }
@@ -329,6 +351,11 @@ pub struct Subscriptions {
 
 impl Subscriptions {
     /// The module for `service` (its `Daemon::NAME`) and `tenant`.
+    ///
+    /// # Panics
+    ///
+    /// When `cfg.proxy` is no proxy URL, which [`SubscriptionsConfig::befunde`]
+    /// refuses the boot on.
     #[must_use]
     pub fn new(
         pool: PgPool,
@@ -336,7 +363,11 @@ impl Subscriptions {
         tenant: impl Into<String>,
         cfg: SubscriptionsConfig,
     ) -> Self {
-        let api_client = ssrf::guarded_client(cfg.allow_loopback);
+        let proxy = cfg
+            .proxy
+            .as_deref()
+            .map(|url| reqwest::Proxy::all(url).expect("[subscriptions] proxy is checked at boot"));
+        let api_client = ssrf::guarded_client(cfg.allow_loopback, proxy);
         Self {
             inner: Arc::new(Inner {
                 pool,
@@ -715,6 +746,22 @@ mod tests {
         assert!(!ok.allow_loopback);
         assert!(ok.endpoints.is_empty());
         assert!(toml::from_str::<SubscriptionsConfig>("retention = 7").is_err());
+    }
+
+    /// A proxy takes the address check out of the service's hands, so setting
+    /// one is reported, and an unusable one refuses the boot.
+    #[test]
+    fn a_proxy_is_reported() {
+        for (proxy, blocking) in [("http://proxy.internal:3128", false), ("http://", true)] {
+            let cfg = SubscriptionsConfig {
+                proxy: Some(proxy.to_owned()),
+                ..SubscriptionsConfig::default()
+            };
+            let befunde = cfg.befunde();
+            assert_eq!(befunde.len(), 1, "{proxy}");
+            assert_eq!(befunde[0].pfad, "subscriptions.proxy");
+            assert_eq!(befunde[0].ist_blockiert(), blocking, "{proxy}");
+        }
     }
 
     /// The MCP tools `list_webhook_endpoints` and `list_webhook_deliveries`

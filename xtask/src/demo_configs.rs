@@ -386,3 +386,39 @@ fn a_service_without_a_demo_config_is_named() {
         ]
     );
 }
+
+/// A service refuses the demo sign-in unless `MAKO_DEMO=1`, so a compose entry
+/// without it is a container that does not start.
+#[test]
+fn every_demo_sign_in_is_admitted_by_the_compose_file() {
+    let compose = std::fs::read_to_string(root().join("compose.yaml")).expect("compose.yaml");
+    let mut signed_in = 0;
+    for entry in std::fs::read_dir(root().join("deploy/demo")).expect("deploy/demo") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("demo configuration");
+        let table: toml::Table = toml::from_str(&text).expect("TOML");
+        let mode = table.get("oidc").and_then(|o| o.get("mode")?.as_str());
+        if mode != Some("demo") {
+            continue;
+        }
+        signed_in += 1;
+        let service = path.file_stem().and_then(|s| s.to_str()).expect("name");
+        let block = compose
+            .split_once(&format!("\n  {service}:\n"))
+            .unwrap_or_else(|| panic!("compose.yaml has no {service}"))
+            .1;
+        let end = block
+            .lines()
+            .take_while(|l| l.is_empty() || l.starts_with("   ") || l.starts_with("  #"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            end.contains("MAKO_DEMO: \"1\""),
+            "{service} accepts the demo sign-in and compose.yaml sets no MAKO_DEMO"
+        );
+    }
+    assert!(signed_in > 0, "no demo configuration signs in by persona");
+}

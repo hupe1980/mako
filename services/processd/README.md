@@ -7,7 +7,10 @@ Entscheidungsbaum of the Marktrolle that owes the answer and sends the answer to
 approval queue bounded by the business Frist where it does not. Beside the
 decisions it keeps the process read model (per-PID KPIs, the overdue list, the
 § 7a Abs. 5 EnWG Gleichbehandlung evidence) and, in an NB build, the
-Sperrauftrag queue that records field visits and reports their outcomes to `makod`.
+Sperrauftrag queue (Strom and Gas) that answers the Lieferant, records field visits
+and reports their outcomes through `makod`. An NB or MSB build also hands other
+work on site to any workforce tool as a [Feldauftrag](https://hupe1980.github.io/mako/docs/services/processd/#feldauftraege)
+and takes the result back.
 
 Use `GET /obs/processes?document=IFT-21029&transaction=01` to locate an original transaction.
 The `list_processes_by_family` MCP read accepts the same filters. Narrow either
@@ -26,9 +29,9 @@ For IFTSTA 21029, the open-process list and process detail carry the addressed m
 | | |
 |---|---|
 | **Port** | 8580 (`deploy/ports.toml`) |
-| **Database** | PostgreSQL — approval queue, decisions, read model, Sperrauftrag queue |
-| **MCP** | 33 tools, 8 prompts at `/mcp` |
-| **Emits** | `de.mako.obs.deadline.approaching`, `de.mako.obs.stp.parity.alert`, `de.mako.sperr.*` |
+| **Database** | PostgreSQL — approval queue, decisions, read model, Sperrauftrag queue, Feldaufträge |
+| **MCP** | 34 tools, 8 prompts at `/mcp` |
+| **Emits** | `de.mako.obs.deadline.approaching`, `de.mako.obs.stp.parity.alert`, `de.mako.sperr.*`, `de.mako.feld.*` |
 | **Consumes** | `de.mako.engine.*` and `de.mako.markt.versorgung.*` at `POST /webhook` (HMAC) |
 | **Depends on** | makod, marktd; einsd and vertragd optional |
 
@@ -59,7 +62,7 @@ cargo run -p processd --no-default-features --features nb-only   # one role only
 |---|---|
 | `POST /webhook` | Signed CloudEvent from this tenant’s `marktd`; PID claims must agree |
 | `GET /api/v1/decisions`, `/api/v1/queue` | Anmeldung STP decisions; approval queue |
-| `GET /api/v1/klaerfaelle` · `/{id}` | Open Klärfälle: cause, action, correction and due date from code tables; one with its history |
+| `GET /api/v1/klaerfaelle` · `/{id}` | Open Klärfälle, paged and filtered by partner and cause, with the most frequent causes; one with its history |
 | `POST /api/v1/klaerfaelle/{id}/assign` · `/resolve` · `/dispatch` | Take, close or „korrigieren & senden" a Klärfall, journaled against the principal |
 | `POST /api/v1/queue/{id}/approve` · `/reject` | Decide a queued answer (`application/json`; `body_sha256` → `412` when stale); makod's pre-send check runs first — `422 pruefung_abgelehnt` / `nicht_geprueft`, nothing marked |
 | `POST /api/v1/start-supply` · `-gas`, `/end-supply` · `-gas` | LF Lieferbeginn / Lieferende bootstrap |
@@ -68,6 +71,7 @@ cargo run -p processd --no-default-features --features nb-only   # one role only
 | `GET /api/v1/audit/gleichbehandlung` | § 7a Abs. 5 EnWG evidence (`?year=&format=csv`) |
 | `GET /api/v1/counterparties`, `/{mp_id}/{rolle}` | Gegenpartei-Akte: how a counterparty answered what it owed (`?von=&bis=&format=csv`) |
 | `/api/v1/sperr-orders` | Sperrauftrag queue (NB build) |
+| `/api/v1/feldauftraege` | Feldaufträge: open, plan, report and withdraw work on site; `/arten` lists every kind with its result schema (NB or MSB build) |
 | `/api/v1/webhooks/endpoints` · `/api/v1/events` | Webhook endpoints, deliveries and replay for the emitted CloudEvents; the outbox as a feed |
 | `GET /api/v1/openapi.json` | The OpenAPI 3.1 document of every `/api/v1` route, committed as `openapi.json` |
 
@@ -101,7 +105,7 @@ Policy: [`[policy] msb_vorlauf_lesart`](https://hupe1980.github.io/mako/docs/ser
 
 The [operator guide](https://hupe1980.github.io/mako/docs/services/processd/)
 covers every decision pipeline and its Entscheidungsbaum, the Fristen, the read
-model, the Sperrauftrag queue and the full configuration reference.
+model, the Sperrauftrag queue, the Feldaufträge and the full configuration reference.
 
 For a Strom Lieferbeginn, grid operators can read the original Anmeldung’s
 [case briefing](https://hupe1980.github.io/mako/docs/services/processd/#switch-briefing)

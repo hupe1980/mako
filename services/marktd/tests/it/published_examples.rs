@@ -227,6 +227,11 @@ const ROUTES: &[(&str, &str, Check)] = &[
     ("PUT", "/api/v1/partners/{}", parses::<PartnerUpsertRequest>),
     (
         "POST",
+        "/api/v1/netzanschluss/begehren",
+        parses::<marktd::netzanschluss::NeuesBegehren>,
+    ),
+    (
+        "POST",
         "/api/v1/webhooks/endpoints",
         parses::<mako_service::subscriptions::EndpointCreate>,
     ),

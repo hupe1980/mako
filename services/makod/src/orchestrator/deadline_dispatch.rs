@@ -152,13 +152,13 @@ async fn decide(
 /// After a successful decision, takes a snapshot if the stream has accumulated
 /// a multiple of `snapshot_interval` events.
 ///
-/// Returns what the firing came to on success or non-conflict failure (the
-/// scheduler cancels the deadline after this call).
+/// Returns what the firing came to.
 ///
 /// # Errors
 ///
 /// `EngineError::VersionConflict` if the process was concurrently modified on
-/// every attempt — the scheduler retries — and storage errors.
+/// every attempt, a storage error, or the workflow's refusal. The scheduler
+/// keeps the deadline and asks again.
 pub async fn dispatch_deadline(
     drivers: &HashMap<&'static str, WorkflowDriver>,
     deadline: Deadline,
@@ -240,7 +240,14 @@ where
             Box::pin(async move {
                 dispatch_deadline(&drivers, deadline, es, ss, snapshot_interval)
                     .await
-                    .map(|_| ())
+                    .and_then(|fired| match fired {
+                        // Nothing decided it. An error keeps the Frist
+                        // registered until a build or a role that owns it runs.
+                        Fired::Unowned => Err(EngineError::deadline(
+                            "no registered workflow owns this deadline",
+                        )),
+                        _ => Ok(()),
+                    })
             })
         },
         100,

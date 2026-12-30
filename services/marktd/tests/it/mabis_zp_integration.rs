@@ -1,36 +1,37 @@
-//! Real-PostgreSQL guards for the Bilanzierungsgebiet → MaBiS-Zählpunkt store.
+//! Real-PostgreSQL guards for the MaBiS-Zählpunkt activations.
 //!
-//! The assignment decides which identifier goes on the wire as MSCONS SG6
-//! `LOC+172` (the Meldepunkt) as opposed to `LOC+107` (the Bilanzierungsgebiet).
-//! Both are free text at the MIG level, so a Summenzeitreihe filed under the
-//! wrong Meldepunkt parses, validates, and is indistinguishable to the BIKO from
-//! a correct one. These tests pin the invariants that make that
-//! unrepresentable rather than merely discouraged.
+//! MSCONS 13003 names its series by `SG6 LOC+172` alone, so the Zählpunkt read
+//! here decides which Bilanzkreis a filing settles. The BIKO cannot tell a wrong
+//! one from a right one; these tests pin the rules that keep one Zählpunkt on
+//! one combination.
 //!
-//! ```bash
-//! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required):
-//!
-//! just test-marktd-db
-//! ```
+//! PostgreSQL is self-managed via testcontainers; `just test-marktd-db`.
 
+use mako_markt::error::MdmError;
 use mako_markt::repository::MabisZpRecord;
 use mako_service::cedar::{CedarEnforcer, CedarPrincipal};
 use marktd::pg::PgMabisZpRepository;
-use time::OffsetDateTime;
+use time::Date;
+use time::macros::date;
 
 const TENANT: &str = "9900357000004";
 const OTHER_TENANT: &str = "9900987654321";
 const EIC: &str = "11YAPG4CTRDNZ--P";
+const BK: &str = "11XSUEDWESTSTRO8";
+const OTHER_BK: &str = "11XSWISSGRIDBGX8";
 const ZP: &str = "DE0004030099000000000000000012345";
+const OTHER_ZP: &str = "DE0004030099000000000000000099999";
 
-fn record(eic: &str, zp: &str, tenant: &str) -> MabisZpRecord {
+fn record(bilanzkreis: &str, zrt: &str, zp: &str, from: Date, to: Option<Date>) -> MabisZpRecord {
     MabisZpRecord {
-        bilanzierungsgebiet: eic.to_owned(),
+        bilanzierungsgebiet: EIC.to_owned(),
+        bilanzkreis: bilanzkreis.to_owned(),
+        zeitreihentyp: zrt.to_owned(),
         mabis_zp_id: zp.to_owned(),
+        aktiviert_ab: from,
+        deaktiviert_ab: to,
         source: "manual".to_owned(),
-        tenant: tenant.to_owned(),
-        updated_at: OffsetDateTime::now_utc(),
+        tenant: TENANT.to_owned(),
     }
 }
 
@@ -56,152 +57,175 @@ fn cedar_policy_registers_the_mabis_zp_scopes() {
     }
 }
 
+/// Two Bilanzkreise and two Zeitreihentypen in one Bilanzierungsgebiet each
+/// hold their own Zählpunkt: a store keyed on the Bilanzierungsgebiet leaves
+/// all but one of the series without the Zählpunkt it is filed under.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn an_unassigned_territory_returns_none_rather_than_a_fallback() {
+async fn each_combination_has_its_own_zaehlpunkt() {
     let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
+    let june = date!(2026 - 06 - 01);
+    for (bk, zrt, zp) in [
+        (BK, "LGS", ZP),
+        (OTHER_BK, "LGS", OTHER_ZP),
+        (BK, "EGS", "DE0004030099000000000000000055555"),
+    ] {
+        repo.upsert(&record(bk, zrt, zp, june, None))
+            .await
+            .expect("insert");
+    }
+    let all = repo.list(TENANT, Some(june)).await.expect("list");
+    assert_eq!(all.len(), 3);
+    assert!(repo.list(OTHER_TENANT, None).await.unwrap().is_empty());
 
-    // The whole point of the store: absence is a distinct, actionable answer.
-    // `netzbilanzd` turns this into a refused submission — never into "use the
-    // Bilanzierungsgebiet EIC".
-    assert!(
-        repo.find(EIC, TENANT).await.expect("query").is_none(),
-        "an unassigned territory must resolve to None"
-    );
-}
-
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn upsert_is_idempotent_and_replaces_the_assignment() {
-    let (pool, _c) = crate::test_pool().await;
-    let repo = PgMabisZpRepository::new(pool);
-
-    repo.upsert(record(EIC, ZP, TENANT)).await.expect("insert");
-    let first = repo.find(EIC, TENANT).await.unwrap().expect("present");
-    assert_eq!(first.mabis_zp_id, ZP);
-
-    // Re-assignment (a corrected Meldepunkt) must replace, not duplicate.
-    let corrected = "DE0004030099000000000000000099999";
-    repo.upsert(record(EIC, corrected, TENANT))
+    // The same activation again replaces its entry.
+    let corrected = "DE0004030099000000000000000011111";
+    repo.upsert(&record(BK, "LGS", corrected, june, None))
         .await
-        .expect("upsert");
-    let second = repo.find(EIC, TENANT).await.unwrap().expect("present");
-    assert_eq!(second.mabis_zp_id, corrected);
-    assert_eq!(
-        repo.list(TENANT).await.unwrap().len(),
-        1,
-        "upsert must replace the row, not add one"
-    );
+        .expect("correct");
+    let all = repo.list(TENANT, None).await.expect("list");
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().any(|r| r.mabis_zp_id == corrected));
+    assert!(all.iter().all(|r| r.mabis_zp_id != ZP));
 }
 
+/// A Zählpunkt is read for the month it is active in, so a correction of an
+/// earlier month still finds the one that month was filed under.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn the_meldepunkt_can_never_equal_the_bilanzierungsgebiet() {
+async fn a_stichtag_answers_with_the_activation_in_force() {
     let (pool, _c) = crate::test_pool().await;
     let repo = PgMabisZpRepository::new(pool);
-
-    // This substitution is the exact defect the table exists to prevent, and it
-    // is invisible once on the wire — so it is rejected by the database, not
-    // only by the handler that happens to be in front of it today.
-    let err = repo.upsert(record(EIC, EIC, TENANT)).await;
-    assert!(
-        err.is_err(),
-        "storing the Bilanzierungsgebiet EIC as the Meldepunkt must be rejected"
-    );
-}
-
-/// The inequality check alone is not enough: it only rules out *this* territory's
-/// own EIC. Territory A's EIC assigned as territory B's Meldepunkt is still a
-/// Bilanzierungsgebiet code masquerading as a Zählpunkt, and it would read as
-/// valid master data until a submission run refused it — long after the
-/// assignment was made and by someone else.
-///
-/// A Zählpunktbezeichnung is 33 characters and an EIC is 16, so the length is
-/// what separates them.
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn another_territorys_eic_is_rejected_as_a_meldepunkt() {
-    let (pool, _c) = crate::test_pool().await;
-    let repo = PgMabisZpRepository::new(pool);
-
-    // A different, well-formed 16-character EIC — passes `mabis_zp_not_the_gebiet`.
-    let other_territory_eic = "11XOTHERGRIDBGXY";
-    assert_ne!(other_territory_eic, EIC);
-    let err = repo.upsert(record(EIC, other_territory_eic, TENANT)).await;
-    assert!(
-        err.is_err(),
-        "a 16-character EIC is not a Zählpunktbezeichnung and must be rejected \
-         even when it differs from this territory's own code"
-    );
-
-    // The 33-character form is what the column is for.
-    repo.upsert(record(EIC, ZP, TENANT))
+    let (june, august) = (date!(2026 - 06 - 01), date!(2026 - 08 - 01));
+    repo.upsert(&record(BK, "LGS", ZP, june, Some(august)))
         .await
-        .expect("a well-formed Zählpunktbezeichnung is accepted");
-}
+        .expect("insert");
 
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn an_empty_meldepunkt_is_rejected() {
-    let (pool, _c) = crate::test_pool().await;
-    let repo = PgMabisZpRepository::new(pool);
+    let on = async |day| repo.list(TENANT, Some(day)).await.expect("list").len();
+    assert_eq!(on(date!(2026 - 05 - 31)).await, 0);
+    assert_eq!(on(june).await, 1);
+    assert_eq!(on(date!(2026 - 07 - 31)).await, 1);
+    assert_eq!(on(august).await, 0, "deaktiviert_ab is exclusive");
 
-    // An empty LOC+172 would be filed as a blank Meldepunkt.
-    assert!(repo.upsert(record(EIC, "   ", TENANT)).await.is_err());
-}
-
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn assignments_are_tenant_scoped() {
-    let (pool, _c) = crate::test_pool().await;
-    let repo = PgMabisZpRepository::new(pool);
-
-    repo.upsert(record(EIC, ZP, TENANT)).await.expect("insert");
-
-    // The same territory EIC can legitimately appear in two deployments; one
-    // tenant's assignment must never resolve for the other.
-    assert!(repo.find(EIC, OTHER_TENANT).await.unwrap().is_none());
-    assert!(repo.list(OTHER_TENANT).await.unwrap().is_empty());
-
-    let other_zp = "DE0004030099000000000000000055555";
-    repo.upsert(record(EIC, other_zp, OTHER_TENANT))
+    // Activated again, under the same Zählpunkt.
+    repo.upsert(&record(BK, "LGS", ZP, date!(2026 - 10 - 01), None))
         .await
-        .expect("insert other tenant");
-    assert_eq!(
-        repo.find(EIC, TENANT).await.unwrap().unwrap().mabis_zp_id,
-        ZP,
-        "the other tenant's write must not overwrite this one"
-    );
-    assert_eq!(
-        repo.find(EIC, OTHER_TENANT)
+        .expect("a second activation");
+    assert_eq!(on(june).await, 1);
+    assert_eq!(on(date!(2026 - 10 - 01)).await, 1);
+}
+
+/// One Zählpunkt for two combinations settles one Bilanzkreis with the other's
+/// energy; two for one combination leave the filing without an answer.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_zaehlpunkt_and_a_combination_answer_for_each_other() {
+    let (pool, _c) = crate::test_pool().await;
+    let repo = PgMabisZpRepository::new(pool);
+    let june = date!(2026 - 06 - 01);
+    repo.upsert(&record(BK, "LGS", ZP, june, None))
+        .await
+        .expect("insert");
+
+    for (case, rec) in [
+        ("other Bilanzkreis", record(OTHER_BK, "LGS", ZP, june, None)),
+        ("other Zeitreihentyp", record(BK, "EGS", ZP, june, None)),
+        (
+            "overlapping window",
+            record(BK, "LGS", OTHER_ZP, date!(2026 - 07 - 01), None),
+        ),
+    ] {
+        let err = repo.upsert(&rec).await.expect_err(case);
+        assert!(
+            matches!(err, MdmError::Unprocessable { .. }),
+            "{case}: {err}"
+        );
+    }
+}
+
+/// An EIC in place of the Zählpunkt, an unknown Zeitreihentyp and a date that
+/// is not the first of a month are refused by the table itself.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_malformed_entry_is_refused_by_the_schema() {
+    let (pool, _c) = crate::test_pool().await;
+    let repo = PgMabisZpRepository::new(pool);
+    let june = date!(2026 - 06 - 01);
+    for (case, rec) in [
+        ("the EIC", record(BK, "LGS", EIC, june, None)),
+        ("blank", record(BK, "LGS", "   ", june, None)),
+        ("combined type", record(BK, "SLS_TLS", ZP, june, None)),
+        (
+            "mid-month",
+            record(BK, "LGS", ZP, date!(2026 - 06 - 15), None),
+        ),
+        ("empty window", record(BK, "LGS", ZP, june, Some(june))),
+    ] {
+        assert!(repo.upsert(&rec).await.is_err(), "{case}");
+    }
+}
+
+/// The list `netzbilanzd` forms its BK-SZR from: Strom only, every Bilanzierung
+/// that touches the month, and no MaLo split across pages.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn the_bilanzierungen_of_a_month_are_listed_with_their_changes() {
+    let (pool, _c) = crate::test_pool().await;
+    let (strom, gas) = ("51238696012", "51238696020");
+    for (malo, sparte) in [(strom, "STROM"), (gas, "GAS")] {
+        sqlx::query(
+            "INSERT INTO malo (malo_id, sparte, bilanzierungsgebiet, data)
+             VALUES ($1, $2, $3, '{}'::jsonb)",
+        )
+        .bind(malo)
+        .bind(sparte)
+        .bind(EIC)
+        .execute(&pool)
+        .await
+        .expect("malo");
+    }
+    let change = time::macros::datetime!(2026-06-14 22:00 UTC);
+    let von = time::macros::datetime!(2026-05-31 22:00 UTC);
+    let bis = time::macros::datetime!(2026-06-30 22:00 UTC);
+    for (malo, beginn, ende, bk) in [
+        (strom, von, Some(change), BK),
+        (strom, change, None, OTHER_BK),
+        (strom, bis, None, BK),
+        (gas, von, None, BK),
+    ] {
+        sqlx::query(
+            "INSERT INTO bilanzierungen
+                 (tenant, malo_id, bilanzierungsbeginn, bilanzierungsende, bilanzkreis,
+                  aggregationszustaendigkeit, data)
+             VALUES ($1, $2, $3, $4, $5, 'VERTEILNETZBETREIBER',
+                     jsonb_build_object('zeitreihentyp', 'LGS'))",
+        )
+        .bind(TENANT)
+        .bind(malo)
+        .bind(beginn)
+        .bind(ende)
+        .bind(bk)
+        .execute(&pool)
+        .await
+        .expect("bilanzierung");
+    }
+    let repo = marktd::pg::PgBilanzierungRepository::new(pool);
+    let rows = repo
+        .zuordnungen(TENANT, von, bis, None, 1)
+        .await
+        .expect("list");
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|r| (r.malo_id.as_str(), r.bilanzkreis.as_deref()))
+        .collect();
+    assert_eq!(seen, [(strom, Some(BK)), (strom, Some(OTHER_BK))]);
+    assert_eq!(rows[0].zeitreihentyp.as_deref(), Some("LGS"));
+    assert_eq!(rows[0].bilanzierungsgebiet.as_deref(), Some(EIC));
+    assert!(
+        repo.zuordnungen(TENANT, von, bis, Some(strom), 1)
             .await
             .unwrap()
-            .unwrap()
-            .mabis_zp_id,
-        other_zp
-    );
-}
-
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn list_is_ordered_and_scoped() {
-    let (pool, _c) = crate::test_pool().await;
-    let repo = PgMabisZpRepository::new(pool);
-
-    for (eic, zp) in [
-        ("11YZZZZZZZZZZ--1", "DE0004030099000000000000000000003"),
-        ("11YAAAAAAAAAA--H", "DE0004030099000000000000000000001"),
-        ("11YMMMMMMMMMM--X", "DE0004030099000000000000000000002"),
-    ] {
-        repo.upsert(record(eic, zp, TENANT)).await.expect("insert");
-    }
-
-    let all = repo.list(TENANT).await.expect("list");
-    let eics: Vec<&str> = all.iter().map(|r| r.bilanzierungsgebiet.as_str()).collect();
-    assert_eq!(
-        eics,
-        vec!["11YAAAAAAAAAA--H", "11YMMMMMMMMMM--X", "11YZZZZZZZZZZ--1"],
-        "list must be ascending by Bilanzierungsgebiet"
+            .is_empty()
     );
 }

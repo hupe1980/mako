@@ -534,6 +534,13 @@ the plant record decides; a § 10b record against a plant on the
 Einspeisevergütung charges nothing (§ 10b Abs. 1 binds a direct-marketing plant
 over 25 kW).
 
+**A Nulleinspeiseanlage** owes neither § 9 nor the § 21c notification from
+01.01.2027 (§ 9 Abs. 2c, § 21c Abs. 4 EEG), and a breach from before that day
+stops being charged (§ 100 Abs. 10 EEG). Record the operator's declaration as
+`nulleinspeisung_erklaert_am`, and `nulleinspeisung_beendet_am` as the first day
+it no longer holds. Nr. 1 and 9 then raise nothing for every month the
+declaration covers whole.
+
 **§ 52 Abs. 4**, applied by `SanktionsTyp::abs4_monate`: Nr. 7 + 3 months, Nr. 9
 + 1 month, Nr. 10 the whole calendar year (a replacement), Nr. 12 + 6 months.
 Nr. 5 is not named and gets nothing.
@@ -611,16 +618,17 @@ Record the registered designation in `pilot_wind_basis`. For `WIND_ONSHORE`, use
 
 For a six-hour-cohort pilot with qualifying negative feed-in above the size exemption, settlement needs the delivery year. For delivery in 2016 it holds the calculation for separate demonstration-project evidence.
 
-**§ 100 opt-in.** An older plant may declare in Textform that §§ 51 and 51a apply;
-it runs at the earliest from the end of the calendar year in which the plant got
-an iMSys, and from then the plant is paid 0,6 ct/kWh more on its AW outside
-negative prices. Record `sect51_optin_erklaert_am` and `imesys_rollout_datum`;
-einsd picks the regime per period. § 100 Abs. 47 EEG 2023 is reserved by § 101
-Abs. 1 Satz 1 until „der beihilferechtlichen Genehmigung durch die Europäische
-Kommission" (Arbeitsausgabe 23.12.2025, p. 218), and no approval date is
-recorded (`eeg_billing::SECT100_ABS47_GENEHMIGT_AB` is `None`): until it is, an
-effective declaration earns no uplift and the plant keeps its own Fassung's
-negative-price rule.
+**§ 102 opt-in.** An older plant, whose own rule cuts nothing or only after
+consecutive hours, may declare in Textform that §§ 51 and 51a apply (§ 102 EEG
+2027, BGBl. 2026 I Nr. 426 p. 46). Its anzulegender Wert then rises by 0,6 ct/kWh,
+and it is paid nothing while the price is negative. Record
+`sect51_optin_erklaert_am` and `imesys_rollout_datum`. The declaration runs from
+the year after the iMSys was fitted, and one given later from the next month.
+
+It also needs the Commission's approval (§ 104 Abs. 1). einsd applies it to the
+months an entry of `[[beihilfevorbehalt.genehmigungen]]` covers; until then the
+plant keeps its own rule. If the approval covers months already settled, settle
+them again as corrections.
 
 **Inputs.** The settle request may carry `kwh_during_negative_epex` (§ 51) and
 `negative_price_quarter_hours` (§ 51a):
@@ -661,7 +669,8 @@ The derivation is skipped (and logged) when edmd reports coverage below 95 % or
 any non-billable interval — § 40a Abs. 2 EnWG Satz 3 permits no undisclosed
 estimate; supply the figure or backfill edmd. A month with no qualifying
 quarter-hour derives as zero, recorded as such. Explicit request values win.
-`edmd_api_key` must be registered in edmd's `[[oidc.service_keys]]`.
+`edmd_api_key` must be registered in edmd's `[[oidc.service_keys]]`, with its
+`roles`.
 
 Applies to `VERGUETUNG`, `AUSFALLVERGUETUNG`, `MIETERSTROM`, `GGV`,
 `DIREKTVERMARKTUNG`, `AUSSCHREIBUNG`, `FLEXIBILITAET`; not to `POST_EEG_SPOT`,
@@ -788,7 +797,7 @@ amount but § 53c's is statutory.
 
 | § | Trigger | Amount | Table |
 |---|---|---|---|
-| 53b | A Regionalnachweis (§ 79a) issued, **and** the AW is gesetzlich bestimmt | −0,1 ct/kWh | `eeg_regionalnachweise` |
+| 53b | A Regionalnachweis (§ 79a) issued, **and** the AW is gesetzlich bestimmt; generation up to 31.12.2026 | −0,1 ct/kWh | `eeg_regionalnachweise` |
 | 53c | Grid-transited electricity exempt from Stromsteuer | −the granted exemption, capped at the Stromsteuer of the supply year: 2,05 ct/kWh, 0,1 ct/kWh in 2027 | `eeg_stromsteuerbefreiungen` |
 | 54 | Solar erstes Segment tender: Zahlungsberechtigung after 18 months (Abs. 1), Flurstück mismatch (Abs. 2), missing Agri-PV Nutzungsnachweis (Abs. 3), § 37c Abs. 2 Landesverordnung breach (Abs. 4) | −0,3 / −0,3 / −2,5 ct/kWh; Abs. 4 AW → 0 | `eeg_sect54_solar_defekte` |
 
@@ -817,6 +826,9 @@ whole month and refuses (`422`) a month in which it starts, ends or changes.
 
 § 53b turns on how the AW was determined, not on the marketing: a
 statutory-AW plant in Direktvermarktung is in scope, a tender plant is not.
+No Regionalnachweis is issued for electricity generated from 2027 (§ 101 Abs. 1
+Satz 1 EEG 2027): an open-ended record ends on 31.12.2026, and one naming a
+later day is refused (`422`).
 § 53c is narrow in practice — § 9 Abs. 1 Nr. 1 and Nr. 3 StromStG involve no grid
 transit. § 54 Abs. 3 Satz 2/3 lapse the deduction once the Nachweis arrives:
 close the row's period, never delete it. A § 54 request setting no defect is
@@ -856,6 +868,11 @@ after 25.02.2025 and before 01.01.2026 → 30 %); a § 100 Abs. 37 plant takes
 the award-year ladder of 24.02.2025 (40 / 35 / 30 %). A tendered biogas plant
 needs both `gebotstermin` and `zuschlag_datum`; without them, or named by two
 Nummern at different shares, the period is refused (`422`).
+
+From the calendar year **2027** the cap is **60 %** for every tendered plant,
+those already awarded included (§ 39i Abs. 1 Satz 1 with § 100 Abs. 11 EEG
+2027). It reads neither date: a plant within 60 % settles without them, and one
+above it needs them registered before einsd states the refusal of the claim.
 
 ### § 36h Abs. 2 — wind Standortgüte re-evaluation
 
@@ -1060,6 +1077,11 @@ using the plant operator’s declared VAT status. The native receipt carries its
 number, VAT and gross payable. A pure Marktprämie is a grant outside VAT and
 carries category `O` without a tax invoice. [BMF UStAE, section 2.5(4), (5), (18), pp. 51–55](https://www.bundesfinanzministerium.de/Content/DE/Downloads/BMF_Schreiben/Steuerarten/Umsatzsteuer/Umsatzsteuer-Anwendungserlass/Umsatzsteuer-Anwendungserlass-aktuell.pdf?__blob=publicationFile)
 
+The Gutschrift states the plant's MaStR-Nummer as the `mako:mastr_nummer`
+attribute. A document dated from 1 January 2027 owes it, for existing plants too
+(§ 26 Abs. 3 with § 100 Abs. 7 EEG 2027). A plant without a recorded
+`mastr_nummer` is still paid; einsd logs a warning naming its `tr_id`.
+
 An undeclared purchase VAT status holds payment. `REVERSE_CHARGE` requires
 verified reseller evidence for the operator and purchaser. For combined charges
 or a purchaser requiring verification, einsd preserves the
@@ -1154,9 +1176,9 @@ Mitteilung is mako's JSON shape.
 | `GET` | `/api/v1/anlagen/by-malo/{malo_id}/veraeusserungsform` | Form in force, for processd |
 | `POST` | `/api/v1/anlagen/{tr_id}/switch-veraeusserungsform` | § 21b switch |
 | `POST` | `/api/v1/anlagen/{tr_id}/wind-reevaluation` | § 36h Abs. 2 |
-| `GET` | `/api/v1/anlagen/foerderung-auslaufend` | Förderende within `?days=` (`AuslaufendeAnlagen`) |
-| `GET` | `/api/v1/anlagen/ohne-mastr` | Active plants not in the MaStR, with the § 52 Pflichtzahlung (`AnlagenOhneMastr`) |
-| `GET` | `/api/v1/anlagen/unabgerechnet/{year}/{month}` | Active plants with no receipt for the month (`UnabgerechneteAnlagen`) |
+| `GET` | `/api/v1/anlagen/foerderung-auslaufend` | Förderende within `?days=` (`AuslaufendeAnlagen`), paged |
+| `GET` | `/api/v1/anlagen/ohne-mastr` | Active plants not in the MaStR, with the § 52 Pflichtzahlung (`AnlagenOhneMastr`), paged |
+| `GET` | `/api/v1/anlagen/unabgerechnet/{year}/{month}` | Active plants with no receipt for the month (`UnabgerechneteAnlagen`), paged |
 | `POST` | `/api/v1/anlagen/{tr_id}/settle/{year}/{month}` | Monthly settlement |
 | `POST` | `/api/v1/anlagen/{tr_id}/settlements/{year}/{month}/correction` | Correction receipt |
 | `GET` | `/api/v1/anlagen/{tr_id}/settlements` | History as `Abrechnungen` (`?year=&month=&limit=`; unknown parameters are `400`) |
@@ -1260,7 +1282,7 @@ the `malo_id` it feeds
 | Identity and status | `einspeiser_id` (FK, not null), `status`, `settlement_state`, `inbetriebnahme_typ`, `foerderendedatum` (nullable), `foerderung_alert_sent_at` |
 | Rate | `settlement_model`, `verguetungsform`, `verguetungssatz_ct` (`CHECK >= 0`), `direktverm_aw_ct`, `zuschlagswert_ct`, `mieter_zuschlag_ct`, `leistung_kwp` (`CHECK > 0`), `capacity_blocks` |
 | Tender | `ausschreibungs_zuschlag_id`, `zuschlag_datum`, `gebotstermin` (awarded round for §§ 51, 51b and, for onshore wind, § 36i), `zuschlag_erloeschen_datum` (§§ 36e / 37e / 39e; expiry derived per period, distinct from § 35a Entwertung), `is_biogas_sect51b` |
-| § 9 / § 52 | `sect9_fernsteuerbarkeit`, `sect9_begrenzung_60`, `wechselrichterleistung_va`, `fernsteuerbarkeit_datum`, `mastr_*`, `mastr_violation_start`, `last_veraeusserungsform_switch` |
+| § 9 / § 52 | `sect9_fernsteuerbarkeit`, `sect9_begrenzung_60`, `wechselrichterleistung_va`, `fernsteuerbarkeit_datum`, `mastr_*`, `mastr_violation_start`, `last_veraeusserungsform_switch`, `nulleinspeisung_erklaert_am`, `nulleinspeisung_beendet_am` |
 | § 51 | `negative_price_qh_gesamt`, `pilot_wind_basis`, `sect51_optin_erklaert_am` |
 | § 23b, § 100 Abs. 7 | `verguetungsanspruch_ende_2020`, `imesys_rollout_datum` |
 | Wind | `wind_guetegrad`, `wind_korrekturfaktor`, `wind_guetefaktor_reevaluations` |

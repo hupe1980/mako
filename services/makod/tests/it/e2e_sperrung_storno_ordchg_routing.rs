@@ -98,8 +98,8 @@ async fn a_cancellation_names_the_order_and_both_parties_in_each_sparte() {
 }
 
 #[tokio::test]
-async fn the_field_report_names_the_received_supplier_order() {
-    use mako_engine::envelope::Akteur;
+async fn two_lfs_orders_with_one_document_number_are_answered_apart() {
+    use mako_engine::{envelope::Akteur, outbox::OutboxStore as _};
     use makod::commands_api::{DispatchOutcome, dispatch_command};
     use serde_json::json;
     let store = SlateDbStore::open_in_memory().await.unwrap();
@@ -128,49 +128,40 @@ async fn the_field_report_names_the_received_supplier_order() {
         };
         ids.push(process_id);
     }
-    let report = json!({"process_id":ids[0],"lf_mp_id":SENDER,"malo_id":"41373559241","auftragsstatus_qualifier":"Z37","auftragsstatus_code":"Z14","pruefschritt_code":"A07","fertigstellung":"2026-10-01T10:00:00Z"});
-    for mismatch in [
-        json!({"process_id":ids[1]}),
-        json!({"auftragsstatus_qualifier":"Z38"}),
-        json!({"pruefschritt_code":"A01"}),
-        json!({"fertigstellung":null}),
-        json!({"fertigstellung":"2001-01-01T10:00:00Z"}),
-    ] {
-        let mut payload = report.clone();
-        payload
-            .as_object_mut()
-            .unwrap()
-            .extend(mismatch.as_object().unwrap().clone());
-        assert!(
-            dispatch_command(
-                &state,
-                Akteur::System,
-                "gpke.sperrung.bestaetigen",
-                &payload
-            )
-            .await
-            .is_err()
-        );
+    for (id, sender) in [(ids[0], SENDER), (ids[1], OTHER)] {
+        let answer = json!({"process_id":id,"malo_id":"41373559241","antwortcode":"A08"});
+        let outcome =
+            dispatch_command(&state, Akteur::System, "gpke.sperrung.beantworten", &answer)
+                .await
+                .unwrap();
+        assert!(matches!(outcome, DispatchOutcome::Dispatched { process_id } if process_id == id));
+        let queued = store.pending_now(100).await.unwrap();
+        let ordrsp = queued
+            .iter()
+            .find(|m| m.process_id == id && &*m.message_type == "ORDRSP")
+            .expect("an answer");
+        assert_eq!(&*ordrsp.recipient, sender);
     }
-    let outcome = dispatch_command(&state, Akteur::System, "gpke.sperrung.bestaetigen", &report)
-        .await
-        .unwrap();
-    assert!(matches!(outcome,DispatchOutcome::Dispatched{process_id} if process_id == ids[0]));
-    let mut failed = report;
-    failed["process_id"] = json!(ids[1]);
-    failed["lf_mp_id"] = json!(OTHER);
-    failed["auftragsstatus_code"] = json!("Z13");
-    failed["fertigstellung"] = json!(null);
-    failed["reason"] = json!("Meter inaccessible");
-    failed["pruefschritt_code"] = json!("A04");
+    let failed = json!({"process_id":ids[1],"malo_id":"41373559241",
+        "ergebnis":{"status":"failed","code":"A04","reason":"Zähler unzugänglich"}});
     dispatch_command(
         &state,
         Akteur::System,
-        "gpke.sperrung.fehlgeschlagen",
+        "gpke.sperrung.ausfuehrung.melden",
         &failed,
     )
     .await
     .unwrap();
+    let queued = store.pending_now(100).await.unwrap();
+    let reports: Vec<_> = queued
+        .iter()
+        .filter(|m| &*m.message_type == "IFTSTA")
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        (&*reports[0].recipient, reports[0].process_id),
+        (OTHER, ids[1])
+    );
     let wire = super::support::profile_wire(MessageType::Orders, 17115, OTHER, RECEIVER);
     let repeat = edi_energy::parse(wire.as_bytes()).unwrap();
     let outcome = dispatcher

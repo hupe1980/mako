@@ -430,11 +430,13 @@ pub enum Steuerentlastung {
     /// § 9b StromStG — Unternehmen des Produzierenden Gewerbes und der Land-
     /// und Forstwirtschaft. Permanent at the EU minimum rate since 01.01.2026:
     /// 20,00 EUR/MWh of the 20,50 EUR/MWh is refundable, from 12 500 kWh a year.
+    /// For 2027 it is 0,50 EUR/MWh of the 1,00 EUR/MWh (§ 16 Abs. 4 StromStG).
     Stromsteuer9b,
     /// § 9a StromStG — Strom für bestimmte Prozesse und Verfahren
     /// (Elektrolyse, Metallerzeugung, Glas, Keramik, Zement …).
     Stromsteuer9a,
-    /// § 9c StromStG — öffentlicher Personennahverkehr.
+    /// § 9c StromStG — öffentlicher Personennahverkehr. Not granted for 2027
+    /// (§ 16 Abs. 5 StromStG).
     Stromsteuer9c,
     /// § 53a EnergieStG — gekoppelte Erzeugung von Kraft und Wärme. Only the
     /// partial relief (Abs. 1 / Abs. 4) remains available for use from
@@ -468,10 +470,23 @@ impl Steuerentlastung {
         }
     }
 
-    /// The invoice note telling the customer what they may reclaim, and where.
+    /// The invoice note telling the customer what they may reclaim, and where,
+    /// for electricity or gas supplied in `jahr`. `None` when the year grants
+    /// no such relief.
+    ///
+    /// 2027 alone deviates (§ 16 StromStG, BGBl. 2026 I Nr. 393, Art. 15): Abs. 4
+    /// sets the § 9b relief to 0,50 EUR/MWh, so the 250 EUR a year of § 9b Abs. 2
+    /// Satz 2 correspond to 500 000 kWh instead of 12 500, and Abs. 5 grants no
+    /// § 9c relief.
     #[must_use]
-    pub const fn hinweis(self) -> &'static str {
-        match self {
+    pub const fn hinweis(self, jahr: i32) -> Option<&'static str> {
+        Some(match self {
+            Self::Stromsteuer9b if jahr == 2027 => {
+                "Hinweis: Für die ausgewiesene Stromsteuer kommt eine Steuerentlastung nach \
+                 § 9b i.V.m. § 16 Abs. 4 StromStG in Betracht (für 2027: 0,50 EUR/MWh, Antrag \
+                 beim Hauptzollamt, ab 500 000 kWh/Jahr). \
+                 Die Lieferung wird in voller Höhe versteuert."
+            }
             Self::Stromsteuer9b => {
                 "Hinweis: Für die ausgewiesene Stromsteuer kommt eine Steuerentlastung nach \
                  § 9b StromStG in Betracht (Antrag beim Hauptzollamt, ab 12 500 kWh/Jahr). \
@@ -482,6 +497,7 @@ impl Steuerentlastung {
                  § 9a StromStG (begünstigte Prozesse und Verfahren) in Betracht — Antrag \
                  beim Hauptzollamt. Die Lieferung wird in voller Höhe versteuert."
             }
+            Self::Stromsteuer9c if jahr == 2027 => return None,
             Self::Stromsteuer9c => {
                 "Hinweis: Für die ausgewiesene Stromsteuer kommt eine Steuerentlastung nach \
                  § 9c StromStG (öffentlicher Personennahverkehr) in Betracht — Antrag beim \
@@ -497,7 +513,7 @@ impl Steuerentlastung {
                  § 54 EnergieStG in Betracht — Antrag beim Hauptzollamt. Die Lieferung wird \
                  in voller Höhe versteuert."
             }
-        }
+        })
     }
 }
 
@@ -560,9 +576,25 @@ mod tests {
         );
         assert!(
             Steuerentlastung::Energiesteuer53a
-                .hinweis()
-                .contains("§ 53a")
+                .hinweis(2026)
+                .is_some_and(|h| h.contains("§ 53a"))
         );
+    }
+
+    /// In 2027 the refund is a fortieth of the ordinary one and § 9c grants
+    /// none; the note for another year states neither.
+    #[test]
+    fn the_relief_note_follows_the_year_of_supply() {
+        use Steuerentlastung::{Stromsteuer9b, Stromsteuer9c};
+        let note = |jahr| Stromsteuer9b.hinweis(jahr).expect("§ 9b is granted");
+        assert!(note(2027).contains("0,50 EUR/MWh"));
+        assert!(note(2027).contains("ab 500 000 kWh"));
+        for jahr in [2026, 2028] {
+            assert!(note(jahr).contains("ab 12 500 kWh"), "{jahr}");
+            assert!(!note(jahr).contains("0,50"), "{jahr}");
+            assert!(Stromsteuer9c.hinweis(jahr).is_some(), "{jahr}");
+        }
+        assert_eq!(Stromsteuer9c.hinweis(2027), None);
     }
 
     /// The default is "taxed" in both directions — a product that says nothing

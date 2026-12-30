@@ -68,15 +68,8 @@ impl Daemon for Portald {
         }
 
         let cfg = Arc::new(cfg);
-        let up = |name: &'static str, url: Option<&String>, key: Option<&String>| {
-            url.map(|u| {
-                Arc::new(UpstreamClient::new(
-                    name,
-                    u,
-                    key.cloned().map(secrecy::SecretString::from),
-                    ctx.http.clone(),
-                ))
-            })
+        let up = |name: &'static str, url: Option<&String>, key: Option<&secrecy::SecretString>| {
+            url.map(|u| Arc::new(UpstreamClient::new(name, u, key.cloned(), ctx.http.clone())))
         };
         let clients = Arc::new(PortalClients {
             edmd: up("edmd", cfg.edmd_url.as_ref(), cfg.edmd_api_key.as_ref()),

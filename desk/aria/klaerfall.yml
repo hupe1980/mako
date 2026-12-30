@@ -3,7 +3,7 @@
   - button "Suchen oder Befehl ⌘K"
   - navigation "Pfad":
     - link "Klärfälle":
-      - /url: /heute?quelle=klaerfaelle
+      - /url: /klaerfaelle
     - text: UTILMD-LF-DEMO-94ad6c92286647b48aae62190f551472
   - button "Falllink kopieren"
   - heading "Ursache Z29 offen" [level=1]

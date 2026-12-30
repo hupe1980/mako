@@ -32,24 +32,29 @@ fn admits(enforcer: &CedarEnforcer, who: &CedarPrincipal, action: &str) -> bool 
     enforcer.check(who, action, TENANT).is_ok()
 }
 
-/// The read model's actions: any principal of the tenant, no role required.
+/// The read model's actions: any role of the tenant.
 const READ_MODEL: [&str; 3] = ["read-process", "read-kpi", "read-overdue"];
 
 /// The Sperrauftrag queue's actions: the Netzbetreiber alone.
-const SPERRAUFTRAG: [&str; 4] = [
+const SPERRAUFTRAG: [&str; 5] = [
     "read-sperr-order",
     "create-sperr-order",
+    "answer-sperr-order",
     "execute-sperr-order",
     "cancel-sperr-order",
 ];
 
 #[test]
-fn the_read_model_actions_are_tenant_scoped_and_role_free() {
+fn the_read_model_actions_need_the_tenant_and_any_role() {
     let enforcer = CedarEnforcer::from_policy_str(POLICY).expect("processd.cedar parses");
     for action in READ_MODEL {
         assert!(
-            admits(&enforcer, &principal(TENANT, &[]), action),
-            "{action}: a role-less principal of the tenant reads the process read model"
+            admits(&enforcer, &principal(TENANT, &["MSB"]), action),
+            "{action}: any role of the tenant reads the process read model"
+        );
+        assert!(
+            !admits(&enforcer, &principal(TENANT, &[]), action),
+            "{action}: a customer's token carries no role and reads no process"
         );
         assert!(
             !admits(&enforcer, &principal("9900000000002", &["NB"]), action),
@@ -76,6 +81,31 @@ fn the_sperrauftrag_actions_need_the_nb_role() {
             !admits(&enforcer, &principal("9900000000002", &["NB"]), action),
             "{action}: another tenant's NB must not reach this tenant's queue"
         );
+    }
+}
+
+/// Field work belongs to the Netzbetreiber and the Messstellenbetreiber.
+#[test]
+fn the_feldauftrag_actions_need_the_nb_or_msb_role() {
+    let enforcer = CedarEnforcer::from_policy_str(POLICY).expect("processd.cedar parses");
+    for action in [
+        "read-feldauftrag",
+        "create-feldauftrag",
+        "report-feldauftrag",
+    ] {
+        for roles in [&["NB"], &["MSB"]] {
+            assert!(admits(&enforcer, &principal(TENANT, roles), action));
+            assert!(
+                !admits(&enforcer, &principal("9900000000002", roles), action),
+                "{action}: another tenant's {roles:?} must not reach these orders"
+            );
+        }
+        for roles in [&[][..], &["LF"]] {
+            assert!(
+                !admits(&enforcer, &principal(TENANT, roles), action),
+                "{action}: {roles:?} sends nobody to a meter"
+            );
+        }
     }
 }
 

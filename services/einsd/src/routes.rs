@@ -161,7 +161,10 @@ pub fn build_router(deps: RouterDeps) -> Router {
         .merge(mako_service::setup::router(einrichtung))
         // ── Every `/api/v1` route, and `GET /api/v1/openapi.json` describing them
         .merge(api)
-        .merge(mako_service::openapi::serve(doc))
+        .merge(mako_service::openapi::serve_with_mcp(
+            doc,
+            include_str!("../mcp.snapshot.json"),
+        ))
         .layer(Extension(mako_service::oidc::ExpectedTenant(
             cfg.tenant.clone(),
         )))

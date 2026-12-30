@@ -60,7 +60,8 @@ export interface ProductdTools {
          */
         id: string;
         /**
-         * The last attempt's failure.
+         * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+         * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
          */
         last_error?: string | null;
         /**
@@ -209,4 +210,4 @@ export interface TotalEstimate1 {
 export const productdUntyped = ["check_41a_epex_status","explain_invoice_position","get_angebot","get_angebot_summary","get_comparison_feed","get_epex_price","get_policy","get_product","get_product_energiemix","get_product_history","list_angebote","list_products","resolve_product","validate_tariff_config"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const productdOberflaeche: Record<string, string> = {"list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c"};
+export const productdOberflaeche: Record<string, string> = {"list_webhook_deliveries":"8eb9690d","list_webhook_endpoints":"834d761c"};

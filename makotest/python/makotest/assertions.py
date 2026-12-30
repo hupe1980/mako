@@ -165,9 +165,9 @@ def assert_antwort_code(actual: str, *, ebd: str, accepted: bool | None = None) 
     Bestätigungs-PID. Leave it `None` to check membership only.
 
     Raises `ValueError` when `accepted` is asked of a tree off the agreement
-    axis: `E_0595` states whether a Stammdatenänderung follows, and neither of
-    its clusters is a Zustimmung, so reading one as a refusal would invert the
-    answer.
+    axis: `E_0595` states whether a Stammdatenänderung follows and `E_0472`
+    whether a Sperrung was carried out. Neither grants or refuses a request, so
+    reading a code of theirs as a refusal would invert it.
     """
     __tracebackhide__ = True
     resolved = antwort_code(ebd, actual)
@@ -182,9 +182,9 @@ def assert_antwort_code(actual: str, *, ebd: str, accepted: bool | None = None) 
         return
     if resolved.ist_zustimmung is None:
         raise ValueError(
-            f"{ebd} is off the agreement axis — its clusters state whether data "
-            f"follows, not whether the request was granted, so {actual!r} is "
-            f"neither an acceptance nor a refusal. Drop accepted=."
+            f"{ebd} is off the agreement axis — {actual!r} is "
+            f"{resolved.cluster}, neither an acceptance nor a refusal. "
+            f"Drop accepted=."
         )
     if resolved.ist_zustimmung != accepted:
         wanted = "Zustimmung" if accepted else "Ablehnung"

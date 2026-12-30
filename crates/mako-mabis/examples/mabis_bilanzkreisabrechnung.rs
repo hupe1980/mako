@@ -39,19 +39,17 @@ use checked_assessment::assessment;
 use mako_engine::process::RunOptions;
 use mako_engine::{
     builder::EngineBuilder,
-    event_store::{EventStore, InMemoryEventStore},
+    event_store::InMemoryEventStore,
     ids::TenantId,
     outbox::InMemoryOutboxStore,
-    projection::ProjectionRunner,
     registry::{InMemoryProcessRegistry, ProcessRegistry, RegistryKey},
     snapshot::InMemorySnapshotStore,
     types::{BikoId, BillingPeriod, MarktpartnerCode, MessageRef, Pruefidentifikator},
     version::WorkflowId,
 };
 use mako_mabis::{
-    Abrechnungslauf, Bilanzierungsmonat, BillingCommand, BillingProjection, BillingState,
-    Datenstatus, Familie, Kategorie, MabisBillingWorkflow, MabisZaehlpunktId, SUMMENZEITREIHE_PID,
-    SzrVersion, Zeitreihe,
+    Abrechnungslauf, Bilanzierungsmonat, BillingCommand, BillingState, Datenstatus, Familie,
+    Kategorie, MabisBillingWorkflow, MabisZaehlpunktId, SUMMENZEITREIHE_PID, SzrVersion, Zeitreihe,
 };
 use time::{Date, Month};
 
@@ -316,18 +314,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  Status : {}", state.status_str());
     assert!(matches!(state, BillingState::Geschlossen(_)));
 
-    // ── Step 5: projections and guards ───────────────────────────────────────
+    // ── Step 5: guards ───────────────────────────────────────────────────────
     println!();
-    println!("[5/5] Projections and guards...");
-    let all_events = ctx.event_store().load(process.stream_id()).await?;
-    let mut proj = BillingProjection::default();
-    ProjectionRunner::run(&mut proj, &all_events);
-    if let Some(rec) = proj.records.get(process.stream_id().as_str()) {
-        println!(
-            "  Status {} · höchste Version {:?} · Datenstatus {:?} · {} Events",
-            rec.status, rec.hoechste_version, rec.datenstatus, rec.event_count
-        );
-    }
+    println!("[5/5] Guards...");
 
     println!();
     println!("  [+] Guard: a version after the window closed is refused...");

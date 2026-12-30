@@ -1,6 +1,6 @@
 +++
 title = "Anleitung"
-description = "mako installieren, die erste EDIFACT-Übertragungsdatei lesen und einen Workflow ausführen."
+description = "Installiere mako, prüfe eine erste EDIFACT-Nachricht, richte deine Marktrolle ein und bearbeite Freigaben und Klärfälle im Desk."
 weight = 1
 sort_by = "weight"
 template = "section.html"
@@ -8,5 +8,6 @@ page_template = "page.html"
 
 [extra]
 translated_from = "content/docs/guide/_index.md"
-source_sha256 = "0ce1f111f39a5f19e6a334f7082f4dffa8536c6489c185407e5b3eb3e83b69bb"
+source_sha256 = "0e5e46d04dc2c947057c796339ab5b8b5f2b23baa23b2140e7a888160665dfa9"
+
 +++

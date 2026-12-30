@@ -91,7 +91,8 @@ export interface InvoicdTools {
          */
         id: string;
         /**
-         * The last attempt's failure.
+         * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+         * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
          */
         last_error?: string | null;
         /**
@@ -334,4 +335,4 @@ export interface TotalEstimate1 {
 export const invoicdUntyped = ["get_check_result","get_policy","get_receipt","get_zahlungsstatus","list_exceptions","list_overdue_remadv","summarize_billing_month"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const invoicdOberflaeche: Record<string, string> = {"list_disputes":"105b60ac","list_held_receipts":"f0f76dbd","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c"};
+export const invoicdOberflaeche: Record<string, string> = {"list_disputes":"105b60ac","list_held_receipts":"f0f76dbd","list_webhook_deliveries":"8eb9690d","list_webhook_endpoints":"834d761c"};

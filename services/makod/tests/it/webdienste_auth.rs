@@ -89,6 +89,7 @@ async fn an_anonymous_request_is_rejected() {
         Some(auth_state(authorizer(None, DefaultPolicy::PermitAll))),
         1024 * 1024,
         true,
+        crate::support::webdienste_signers(),
     );
     let res = app.oneshot(post(None)).await.expect("service call");
     assert_eq!(
@@ -106,6 +107,7 @@ async fn an_unknown_token_is_rejected() {
         Some(auth_state(authorizer(None, DefaultPolicy::PermitAll))),
         1024 * 1024,
         true,
+        crate::support::webdienste_signers(),
     );
     let res = app
         .oneshot(post(Some("not-the-configured-token")))
@@ -133,6 +135,7 @@ permit(
         Some(auth_state(authorizer(Some(extra), DefaultPolicy::Deny))),
         1024 * 1024,
         true,
+        crate::support::webdienste_signers(),
     );
     let res = app
         .oneshot(post(Some("s3cret")))
@@ -163,6 +166,7 @@ permit(
         Some(auth_state(authorizer(Some(extra), DefaultPolicy::Deny))),
         1024 * 1024,
         true,
+        crate::support::webdienste_signers(),
     );
     let res = app
         .oneshot(crate::support::webdienste_signed(post(Some("s3cret"))).await)
@@ -183,7 +187,13 @@ permit(
 /// anything, because they would pass whether or not auth were wired.
 #[tokio::test]
 async fn the_opt_out_removes_the_layer() {
-    let app = webdienste::build_app(handler().await, None, 1024 * 1024, true);
+    let app = webdienste::build_app(
+        handler().await,
+        None,
+        1024 * 1024,
+        true,
+        crate::support::webdienste_signers(),
+    );
     let res = app
         .oneshot(crate::support::webdienste_signed(post(None)).await)
         .await
@@ -219,6 +229,7 @@ async fn a_control_order_without_a_caller_mp_id_is_refused() {
         }),
         1024 * 1024,
         true,
+        crate::support::webdienste_signers(),
     );
     let res = app
         .oneshot(
@@ -266,6 +277,7 @@ async fn a_control_order_with_a_caller_mp_id_passes_the_identity_gate() {
         }),
         1024 * 1024,
         true,
+        crate::support::webdienste_signers(),
     );
     let res = app
         .oneshot(
@@ -396,6 +408,7 @@ async fn market_api() -> axum::Router {
         }),
         1024 * 1024,
         true,
+        crate::support::webdienste_signers(),
     )
 }
 
@@ -479,6 +492,7 @@ async fn an_undeclared_deployment_ignores_the_caller_identity_header() {
         Some(auth_state(authorizer(None, DefaultPolicy::PermitAll))),
         1024 * 1024,
         false,
+        crate::support::webdienste_signers(),
     );
     let res = app
         .oneshot(
@@ -519,6 +533,7 @@ async fn a_repeated_caller_identity_header_is_refused() {
         Some(auth_state(authorizer(None, DefaultPolicy::PermitAll))),
         1024 * 1024,
         true,
+        crate::support::webdienste_signers(),
     );
     let res = app
         .oneshot(

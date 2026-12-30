@@ -38,38 +38,26 @@ pub struct AntwortCode {
     pub wire_codeliste: Option<String>,
     /// `"ZUSTIMMUNG"`, `"ABLEHNUNG"`, `"ABWEISUNG"`, `"REKLAMATION"`,
     /// `"AENDERUNG_DER_DATEN"`, `"KEINE_AENDERUNG_DER_DATEN"`,
-    /// `"ABLEHNUNG_DER_GESAMTEN_LISTE"` or `"KORREKTURLISTE_WEGEN_ABLEHNUNG"`.
+    /// `"ABLEHNUNG_DER_GESAMTEN_LISTE"`, `"KORREKTURLISTE_WEGEN_ABLEHNUNG"`,
+    /// `"ERFOLGREICH"` or `"GESCHEITERT"`.
     pub cluster: String,
     /// The BDEW's own wording for the code.
     pub bedeutung: String,
     /// `True` when the BDEW requires a written Erläuterung (`FTX+ACB`) beside
     /// the code. Sending one of these bare is an incomplete answer.
     pub braucht_bemerkung: bool,
-}
-
-#[pymethods]
-impl AntwortCode {
     /// `True` when the code agrees, `False` when it refuses, `None` off the
     /// agreement axis.
     ///
     /// `None` is not "unknown": `E_0595` states whether a Stammdatenänderung
-    /// follows, and a MaBiS Profil-Reklamation does not invalidate the profile
-    /// it complains about. A caller deriving the answer PID from agreement has
+    /// follows, a MaBiS Profil-Reklamation does not invalidate the profile it
+    /// complains about, and `E_0472` states whether a Sperrung was carried out. A caller deriving the answer PID from agreement has
     /// to handle it rather than read `None` as a refusal.
-    #[getter]
-    fn ist_zustimmung(&self) -> Option<bool> {
-        cluster_from_str(&self.cluster).and_then(|c| match c {
-            Cluster::Zustimmung => Some(true),
-            Cluster::Ablehnung
-            | Cluster::Abweisung
-            | Cluster::AblehnungDerGesamtenListe
-            | Cluster::KorrekturlisteWegenAblehnung => Some(false),
-            Cluster::AenderungDerDaten | Cluster::KeineAenderungDerDaten | Cluster::Reklamation => {
-                None
-            }
-        })
-    }
+    pub ist_zustimmung: Option<bool>,
+}
 
+#[pymethods]
+impl AntwortCode {
     fn __repr__(&self) -> String {
         format!(
             "AntwortCode({} {} [{}] — {})",
@@ -88,21 +76,9 @@ fn cluster_key(cluster: Cluster) -> &'static str {
         Cluster::AblehnungDerGesamtenListe => "ABLEHNUNG_DER_GESAMTEN_LISTE",
         Cluster::KorrekturlisteWegenAblehnung => "KORREKTURLISTE_WEGEN_ABLEHNUNG",
         Cluster::Reklamation => "REKLAMATION",
+        Cluster::Erfolgreich => "ERFOLGREICH",
+        Cluster::Gescheitert => "GESCHEITERT",
     }
-}
-
-fn cluster_from_str(key: &str) -> Option<Cluster> {
-    Some(match key {
-        "ZUSTIMMUNG" => Cluster::Zustimmung,
-        "ABLEHNUNG" => Cluster::Ablehnung,
-        "AENDERUNG_DER_DATEN" => Cluster::AenderungDerDaten,
-        "KEINE_AENDERUNG_DER_DATEN" => Cluster::KeineAenderungDerDaten,
-        "ABWEISUNG" => Cluster::Abweisung,
-        "ABLEHNUNG_DER_GESAMTEN_LISTE" => Cluster::AblehnungDerGesamtenListe,
-        "KORREKTURLISTE_WEGEN_ABLEHNUNG" => Cluster::KorrekturlisteWegenAblehnung,
-        "REKLAMATION" => Cluster::Reklamation,
-        _ => return None,
-    })
 }
 
 fn convert(tree: &str, c: &codes::AntwortCode) -> AntwortCode {
@@ -113,6 +89,7 @@ fn convert(tree: &str, c: &codes::AntwortCode) -> AntwortCode {
         cluster: cluster_key(c.cluster).to_owned(),
         bedeutung: c.bedeutung.to_owned(),
         braucht_bemerkung: c.braucht_bemerkung,
+        ist_zustimmung: c.ist_zustimmung(),
     }
 }
 
@@ -219,11 +196,11 @@ mod tests {
     fn the_cluster_decides_which_pid_carries_the_answer() {
         let zustimmung = antwort_code("E_0623", "A51").expect("E_0623 confirms with A51");
         assert_eq!(zustimmung.cluster, "ZUSTIMMUNG");
-        assert_eq!(zustimmung.ist_zustimmung(), Some(true));
+        assert_eq!(zustimmung.ist_zustimmung, Some(true));
 
         let ablehnung = antwort_code("E_0622", "A02").expect("A02 refuses");
         assert_eq!(ablehnung.cluster, "ABLEHNUNG");
-        assert_eq!(ablehnung.ist_zustimmung(), Some(false));
+        assert_eq!(ablehnung.ist_zustimmung, Some(false));
     }
 
     /// A GPKE Anmeldung is decided by **two** trees in sequence, and only the
@@ -239,22 +216,12 @@ mod tests {
         let vorpruefung = antwort_codes("E_0622").unwrap();
         assert!(!vorpruefung.is_empty());
         assert!(
-            vorpruefung
-                .iter()
-                .all(|c| c.ist_zustimmung() == Some(false)),
+            vorpruefung.iter().all(|c| c.ist_zustimmung == Some(false)),
             "E_0622 is the Vorprüfung: every leaf refuses"
         );
         let lieferbeginn = antwort_codes("E_0623").unwrap();
-        assert!(
-            lieferbeginn
-                .iter()
-                .any(|c| c.ist_zustimmung() == Some(true))
-        );
-        assert!(
-            lieferbeginn
-                .iter()
-                .any(|c| c.ist_zustimmung() == Some(false))
-        );
+        assert!(lieferbeginn.iter().any(|c| c.ist_zustimmung == Some(true)));
+        assert!(lieferbeginn.iter().any(|c| c.ist_zustimmung == Some(false)));
     }
 
     /// `E_0595` is off the agreement axis: neither of its clusters is a
@@ -266,7 +233,7 @@ mod tests {
             .into_iter()
             .find(|c| c.cluster.contains("AENDERUNG_DER_DATEN"))
             .expect("E_0595 states whether data follows");
-        assert_eq!(off.ist_zustimmung(), None);
+        assert_eq!(off.ist_zustimmung, None);
     }
 
     /// DE 1131 carries the *Codeliste*, and for the WiM trees that is not the
@@ -308,8 +275,8 @@ mod tests {
 
         // A tree that decides on both axes reaches both from the PID.
         let abmeldung = antwort_codes_for_pid(55_004);
-        assert!(abmeldung.iter().any(|c| c.ist_zustimmung() == Some(true)));
-        assert!(abmeldung.iter().any(|c| c.ist_zustimmung() == Some(false)));
+        assert!(abmeldung.iter().any(|c| c.ist_zustimmung == Some(true)));
+        assert!(abmeldung.iter().any(|c| c.ist_zustimmung == Some(false)));
     }
 
     /// Every NB tree is available for inspecting a counterparty answer.
@@ -329,23 +296,5 @@ mod tests {
         assert!(antwort_codes("E_9999").is_err());
         assert!(!entscheidungsbaeume().is_empty());
         assert!(entscheidungsbaeume().windows(2).all(|w| w[0] < w[1]));
-    }
-
-    /// Every catalogue entry has to survive the round trip through the wire
-    /// key, or `ist_zustimmung` silently answers `None` for a real cluster.
-    #[test]
-    fn every_cluster_key_round_trips() {
-        for (tree, list) in codes::CODELISTEN {
-            for c in *list {
-                let bound = convert(tree, c);
-                assert_eq!(
-                    cluster_from_str(&bound.cluster),
-                    Some(c.cluster),
-                    "{tree}/{}: cluster key does not round trip",
-                    c.code
-                );
-                assert_eq!(bound.ist_zustimmung(), c.ist_zustimmung());
-            }
-        }
     }
 }

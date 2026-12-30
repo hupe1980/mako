@@ -2,8 +2,8 @@
 //!
 //! The fixture below is a whole domain module: one workflow, one PID, one
 //! `WorkflowDriver::of` line. Nothing in makod names it. The engine built from
-//! it spawns and resumes the process, the deadline dispatcher decides its fired
-//! Frist through the driver, and the migration runs through the driver too — so
+//! it spawns and resumes the process, and the deadline dispatcher decides its
+//! fired Frist through the driver — so
 //! adding a workflow touches its crate and that one registration line.
 
 use std::sync::Arc;
@@ -174,12 +174,6 @@ async fn a_workflow_registered_once_is_spawned_resumed_and_timed_out() {
         spawned.state().await.expect("replay"),
         FixtureState::Abgelaufen
     );
-
-    // The migration runs through the same driver.
-    let report = ctx.drivers()[0]
-        .migrate_identity(&store, "FV2026-10-01", "FV2027-04-01")
-        .await;
-    assert!(report.errors.is_empty(), "{:?}", report.errors);
 }
 
 /// A PID routed to a workflow that registers no driver is refused at build:

@@ -105,7 +105,11 @@ function Lieferungen({ dienst, e }: { dienst: ZustellDienst; e: Endpunkt }) {
               setErgebnis(
                 r.delivered
                   ? k.testOk(`${r.status ?? "—"}`, formatCount(r.latency_ms ?? 0))
-                  : k.testFehler(r.error ?? `${r.status ?? ""}`),
+                  : k.testFehler(
+                      [eintrag(k.testGruende, r.error ?? "internal"), r.status]
+                        .filter(Boolean)
+                        .join(" · "),
+                    ),
               );
             })
           }

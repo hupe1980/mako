@@ -49,6 +49,7 @@
 
 use tracing::{info, warn};
 
+use crate::freigabe::{ApprovalReason, ApprovalReasonCode};
 use crate::pg::approval::{ApprovalQueueEntry, PgApprovalQueue};
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -240,6 +241,11 @@ fn parse_date(raw: &str) -> Option<time::Date> {
 
 // ── Decision types ────────────────────────────────────────────────────────────
 
+fn no_check_rule(pid: u32) -> ApprovalReason {
+    ApprovalReason::from(ApprovalReasonCode::NoCheckRule)
+        .finding(format!("PID {pid} has no automatic decision rule"))
+}
+
 /// What this module decided, flattened out of [`mako_pruefung::msb::MsbEntscheidung`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EsaDecisionOutcome {
@@ -255,7 +261,7 @@ pub enum EsaDecisionOutcome {
         reason: String,
     },
     /// The decision needs a human.
-    Escalate { reason: String },
+    Escalate { reason: ApprovalReason },
 }
 
 impl EsaDecisionOutcome {
@@ -265,7 +271,7 @@ impl EsaDecisionOutcome {
         use mako_pruefung::msb::MsbEntscheidung as E;
         let Some(ebd) = entscheidungsbaum(pid) else {
             return Self::Escalate {
-                reason: format!("PID {pid} ist kein ESA-Prozess mit Entscheidungsbaum"),
+                reason: no_check_rule(pid),
             };
         };
         match d {
@@ -278,7 +284,9 @@ impl EsaDecisionOutcome {
                 ebd,
                 reason: r.detail,
             },
-            E::Escalate { reason } => Self::Escalate { reason },
+            E::Escalate { reason } => Self::Escalate {
+                reason: ApprovalReason::of_check(&reason, Some(ebd)),
+            },
         }
     }
 }
@@ -450,16 +458,6 @@ const fn entscheidungsbaum(pid: u32) -> Option<&'static str> {
     }
 }
 
-fn process_name(pid: u32) -> &'static str {
-    match pid {
-        35_003 => "Anfrage von Werten (ESA)",
-        17_007 => "Bestellung von Werten (ESA)",
-        17_008 => "Abbestellung von Werten (ESA)",
-        39_002 => "Stornierung der Bestellung (ESA)",
-        _ => "unknown ESA process",
-    }
-}
-
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 /// Decide and dispatch the MSB's answer to an inbound ESA order.
@@ -502,12 +500,7 @@ async fn evaluate(
     // one-shot as though it were an Abo.
     let Some(abonnement) = payload.abonnement else {
         return Ok(EsaDecisionOutcome::Escalate {
-            reason: format!(
-                "Die {} zu {} trägt kein IMD+7081 (Abonnement) — ohne Betriebsart ist weder \
-                 `E_0254` noch `E_0257` durchlaufbar",
-                process_name(payload.pid),
-                payload.lokations_id
-            ),
+            reason: ApprovalReasonCode::OrderModeMissing.into(),
         });
     };
     let art = abonnement.bestellart();
@@ -517,11 +510,7 @@ async fn evaluate(
         17_007 => {
             let Some(bindungsfrist) = payload.bindungsfrist else {
                 return Ok(EsaDecisionOutcome::Escalate {
-                    reason: format!(
-                        "Die Bestellung zu {} nennt keine Bindungsfrist des eigenen Angebots — \
-                         `E_0256` Prüfschritt 1 ist damit nicht prüfbar",
-                        payload.lokations_id
-                    ),
+                    reason: ApprovalReasonCode::BindingPeriodMissing.into(),
                 });
             };
             // Prüfschritte 4/5: does this MSB offer the product in that mode?
@@ -535,11 +524,8 @@ async fn evaluate(
                 // order at all. `E_0256` publishes no code for „unknown
                 // product", so it goes to an operator.
                 return Ok(EsaDecisionOutcome::Escalate {
-                    reason: format!(
-                        "Die Bestellung zu {} nennt das Messprodukt {:?}, das nicht in der \
-                         Codeliste der Konfigurationen Kapitel 4.6 steht",
-                        payload.lokations_id, payload.messprodukt
-                    ),
+                    reason: ApprovalReason::from(ApprovalReasonCode::ProductUnknown)
+                        .with("product", &payload.messprodukt),
                 });
             };
             // „Pflicht" is dated: the Codeliste lists `077 1`/`078 9` as
@@ -555,12 +541,8 @@ async fn evaluate(
             // escalates; only a provable impossibility refuses.
             let Some(geraete) = geraetetechnik(marktd, &payload.melo_id, produkt).await? else {
                 return Ok(EsaDecisionOutcome::Escalate {
-                    reason: format!(
-                        "`E_0256` Prüfschritt 9: ob die Gerätetechnik an {} die Werte des \
-                         Messprodukts {} liefern kann, ist aus den Zähler-Stammdaten nicht \
-                         feststellbar",
-                        payload.lokations_id, produkt.code
-                    ),
+                    reason: ApprovalReason::from(ApprovalReasonCode::DeviceCapabilityUnknown)
+                        .with("product", produkt.code),
                 });
             };
 
@@ -599,22 +581,8 @@ async fn evaluate(
                 katalog_lieferbar(marktd, &cfg.msb_mp_id, produkt, pflicht_am, abonnement).await?
             else {
                 return Ok(EsaDecisionOutcome::Escalate {
-                    reason: format!(
-                        "`E_0256` Prüfschritt {}: ob dieser MSB das optionale Messprodukt {} \
-                         {} anbietet, steht nicht im ESA-Messprodukt-Katalog — eine \
-                         kaufmännische Entscheidung",
-                        if art == wertebestellung::Bestellart::Abo {
-                            4
-                        } else {
-                            5
-                        },
-                        produkt.code,
-                        if art == wertebestellung::Bestellart::Abo {
-                            "als Abo"
-                        } else {
-                            "als einmalige Übermittlung"
-                        },
-                    ),
+                    reason: ApprovalReason::from(ApprovalReasonCode::ProductOfferUnrecorded)
+                        .with("product", produkt.code),
                 });
             };
             let buendel_einheitlich = match (gebuendelt, payload.ausfuehrungsdatum) {
@@ -627,11 +595,7 @@ async fn evaluate(
             };
             let Some(zugeordnet) = zugeordnet else {
                 return Ok(EsaDecisionOutcome::Escalate {
-                    reason: format!(
-                        "Die Zuordnung des Messstellenbetriebs zu {} im Leistungszeitraum ist \
-                         nicht feststellbar — `E_0256` Prüfschritt 7 verlangt sie",
-                        payload.lokations_id
-                    ),
+                    reason: ApprovalReasonCode::OperatorAssignmentUnknown.into(),
                 });
             };
 
@@ -668,12 +632,8 @@ async fn evaluate(
             // operator knows whether this MSB serves it.
             if !pflicht && matches!(decision, mako_pruefung::msb::MsbEntscheidung::Accept(_)) {
                 return Ok(EsaDecisionOutcome::Escalate {
-                    reason: format!(
-                        "Messprodukt {} ({}) ist optional — ob dieser MSB es anbietet, ist eine \
-                         kaufmännische Entscheidung; alle übrigen Prüfschritte von `E_0256` sind \
-                         erfüllt",
-                        produkt.code, produkt.bezeichnung
-                    ),
+                    reason: ApprovalReason::from(ApprovalReasonCode::ProductOptional)
+                        .with("product", produkt.code),
                 });
             }
             Ok(EsaDecisionOutcome::from_entscheidung(decision, payload.pid))
@@ -699,12 +659,7 @@ async fn evaluate(
         17_008 => {
             let Some(beendigung_zum) = payload.ausfuehrungsdatum else {
                 return Ok(EsaDecisionOutcome::Escalate {
-                    reason: format!(
-                        "Die Abbestellung zu {} trägt kein DTM+203 Ausführungsdatum — ohne \
-                         Beendigungszeitpunkt sind die Prüfschritte 2–4 von `E_0254` nicht \
-                         durchlaufbar",
-                        payload.lokations_id
-                    ),
+                    reason: ApprovalReasonCode::EndDateMissing.into(),
                 });
             };
             // Prüfschritt 2 compares the requested end against the Abo start.
@@ -720,12 +675,7 @@ async fn evaluate(
                 (wertebestellung::Bestellart::Abo, Some(beginn)) => beginn,
                 (wertebestellung::Bestellart::Abo, None) => {
                     return Ok(EsaDecisionOutcome::Escalate {
-                        reason: format!(
-                            "Der Beginn der turnusmäßigen Übermittlung zu {} ist unbekannt — \
-                             `E_0254` Prüfschritt 2 vergleicht das Beendigungsdatum mit ihm, und \
-                             ohne ihn wäre jede Abbestellung mit A02 abzulehnen",
-                            payload.lokations_id
-                        ),
+                        reason: ApprovalReasonCode::SubscriptionStartUnknown.into(),
                     });
                 }
             };
@@ -747,7 +697,7 @@ async fn evaluate(
         }
 
         pid => Ok(EsaDecisionOutcome::Escalate {
-            reason: format!("PID {pid} ist kein ESA-Bestellprozess dieses Moduls"),
+            reason: no_check_rule(pid),
         }),
     }
 }
@@ -776,11 +726,8 @@ async fn evaluate_anfrage(
         // for at all, and `E_0252` publishes no code for „unbekanntes
         // Messprodukt" — so it goes to an operator rather than borrowing one.
         return Ok(EsaDecisionOutcome::Escalate {
-            reason: format!(
-                "Die Werteanfrage zu {} nennt das Messprodukt {:?}, das nicht in der Codeliste \
-                 der Konfigurationen Kapitel 4.6 steht",
-                payload.lokations_id, payload.messprodukt
-            ),
+            reason: ApprovalReason::from(ApprovalReasonCode::ProductUnknown)
+                .with("product", &payload.messprodukt),
         });
     };
 
@@ -816,11 +763,8 @@ async fn evaluate_anfrage(
     // mako does not have.
     let Some(geraete) = geraetetechnik(marktd, &payload.melo_id, produkt).await? else {
         return Ok(EsaDecisionOutcome::Escalate {
-            reason: format!(
-                "`E_0252` Prüfschritt 6: ob die Gerätetechnik an {} die Werte des Messprodukts \
-                 {} liefern kann, ist aus den Zähler-Stammdaten nicht feststellbar",
-                payload.lokations_id, produkt.code
-            ),
+            reason: ApprovalReason::from(ApprovalReasonCode::DeviceCapabilityUnknown)
+                .with("product", produkt.code),
         });
     };
 
@@ -857,30 +801,11 @@ async fn evaluate_anfrage(
         // frühester Liefertermin and the per-Artikel-ID prices are commercial
         // terms the Festlegung does not specify.
         return Ok(EsaDecisionOutcome::Escalate {
-            reason: format!(
-                "Werteanfrage des ESA {} zu {}{}: alle Prüfschritte von `E_0252` sind erfüllt — \
-                 das Angebot nennt Bindungsfrist, frühesten Liefertermin und Preise je \
-                 Artikel-ID, die der MSB kaufmännisch entscheidet",
-                payload.esa_mp_id,
-                payload.lokations_id,
-                messprodukt_hinweis(&payload.messprodukt),
-            ),
+            reason: ApprovalReason::from(ApprovalReasonCode::ValueOfferDue)
+                .with("product", &payload.messprodukt),
         });
     }
     Ok(EsaDecisionOutcome::from_entscheidung(decision, payload.pid))
-}
-
-fn messprodukt_hinweis(code: &str) -> String {
-    mako_wim::esa::messprodukt(code).map_or_else(
-        || {
-            if code.is_empty() {
-                String::new()
-            } else {
-                format!(" (Messprodukt {code}, nicht in Kapitel 4.6)")
-            }
-        },
-        |p| format!(" (Messprodukt {} — {})", p.code, p.bezeichnung),
-    )
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -909,10 +834,7 @@ async fn dispatch(
                     cfg,
                     payload,
                     queue,
-                    format!(
-                        "auto_accept ist aus — {ebd} ergibt {antwortcode} für {}",
-                        process_name(payload.pid)
-                    ),
+                    ApprovalReasonCode::AcceptHeld.into(),
                     Vorschlag::Zustimmung(answer_body(payload, antwortcode, None)),
                 )
                 .await
@@ -941,7 +863,7 @@ async fn dispatch(
                     cfg,
                     payload,
                     queue,
-                    format!("auto_reject ist aus — {ebd} ergibt {antwortcode}: {reason}"),
+                    ApprovalReason::from(ApprovalReasonCode::RefusalHeld).finding(reason),
                     Vorschlag::Ablehnung(answer_body(payload, antwortcode, Some(reason))),
                 )
                 .await
@@ -952,7 +874,7 @@ async fn dispatch(
             warn!(
                 process_id = %payload.process_id,
                 pid = payload.pid,
-                reason,
+                ?reason,
                 "processd ESA: Eskalation — in die Freigabewarteschlange gestellt"
             );
             enqueue(cfg, payload, queue, reason.clone(), Vorschlag::Keiner).await
@@ -1061,7 +983,7 @@ async fn enqueue(
     cfg: &EsaModuleConfig,
     payload: &EsaOrderPayload,
     queue: &PgApprovalQueue,
-    reason: String,
+    reason: ApprovalReason,
     vorschlag: Vorschlag,
 ) -> anyhow::Result<()> {
     let window = mako_fristen::antwort::operator_window(payload.pid, payload.received_at);
@@ -1069,10 +991,7 @@ async fn enqueue(
         payload.process_id,
         payload.pid as i32,
         Some(payload.lokations_id.clone()),
-        format!(
-            "{reason} (Antwortfrist {}: {})",
-            window.deadline, window.source
-        ),
+        reason,
         window.expires_at,
         cfg.tenant.clone(),
         "esa-module",
@@ -1215,7 +1134,8 @@ mod tests {
         let EsaDecisionOutcome::Escalate { reason } = outcome else {
             panic!("an unknown Messprodukt must escalate")
         };
-        assert!(reason.contains("Kapitel 4.6"), "{reason}");
+        assert_eq!(reason.code, ApprovalReasonCode::ProductUnknown);
+        assert_eq!(reason.params["product"], "9992000000011");
     }
 
     /// `E_0252` is the **MSB's** check of an inbound Werteanfrage and it has a
@@ -1252,7 +1172,7 @@ mod tests {
             let EsaDecisionOutcome::Escalate { reason } = outcome else {
                 panic!("PID {pid} without IMD+7081 must escalate")
             };
-            assert!(reason.contains("IMD+7081"), "{pid}: {reason}");
+            assert_eq!(reason.code, ApprovalReasonCode::OrderModeMissing, "{pid}");
         }
     }
 
@@ -1291,7 +1211,7 @@ mod tests {
         let EsaDecisionOutcome::Escalate { reason } = outcome else {
             panic!("an Abbestellung without DTM+203 must escalate")
         };
-        assert!(reason.contains("DTM+203"), "{reason}");
+        assert_eq!(reason.code, ApprovalReasonCode::EndDateMissing);
     }
 
     /// `E_0254` Prüfschritt 1: a one-shot order is *stornierbar*, not
@@ -1360,7 +1280,7 @@ mod tests {
         let EsaDecisionOutcome::Escalate { reason } = outcome else {
             panic!("an unknown Abo start must escalate, got {outcome:?}")
         };
-        assert!(reason.contains("Prüfschritt 2"), "{reason}");
+        assert_eq!(reason.code, ApprovalReasonCode::SubscriptionStartUnknown);
     }
 
     /// Prüfschritte 3/4 are facts, not defaults: values already delivered past

@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/api/v1/audit/gleichbehandlung": {
@@ -504,6 +504,529 @@
         }
       }
     },
+    "/api/v1/feldauftraege": {
+      "get": {
+        "tags": [
+          "feld"
+        ],
+        "summary": "List the Feldaufträge of the caller's Marktrollen, the first due on top. schritt says what an order waits for (planen, besuch, melden, klaeren; null once nothing is left) and schritt_faellig_at until when. zu_tun=true: only orders that wait for a person here.",
+        "operationId": "list_auftraege",
+        "parameters": [
+          {
+            "name": "offen",
+            "in": "query",
+            "description": "`true`: open orders, `false`: closed ones",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "schritt",
+            "in": "query",
+            "description": "Orders that wait for this step",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Feldschritt"
+            }
+          },
+          {
+            "name": "zu_tun",
+            "in": "query",
+            "description": "`true`: only orders that wait for a person here — every step but `besuch`",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "rolle",
+            "in": "query",
+            "description": "Only one of the caller's Marktrollen",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Rolle"
+            }
+          },
+          {
+            "name": "art",
+            "in": "query",
+            "description": "One kind of work",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Art"
+            }
+          },
+          {
+            "name": "external_ref",
+            "in": "query",
+            "description": "The order that carries this reference of the workforce tool",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lokation",
+            "in": "query",
+            "description": "One MaLo-ID or MeLo-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–1000; 100 when absent",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The orders of the caller's Marktrollen, the first due on top, closed ones last",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Auftraege"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown parameter or kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `read-feldauftrag` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-mcp": {
+          "tool": "list_feldauftraege",
+          "level": "read"
+        }
+      },
+      "post": {
+        "tags": [
+          "feld"
+        ],
+        "summary": "`POST /api/v1/feldauftraege`",
+        "operationId": "create_auftrag",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NeuerAuftrag"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Feldauftrag"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `create-feldauftrag` refused, or `rolle` is none of the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`external_ref_taken`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`einsatzort_fehlt`, `malo_id_ungueltig`, `melo_id_ungueltig`, `fenster_ungueltig` or `external_ref_ungueltig`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/feldauftraege/arten": {
+      "get": {
+        "tags": [
+          "feld"
+        ],
+        "summary": "`GET /api/v1/feldauftraege/arten`",
+        "operationId": "get_arten",
+        "responses": {
+          "200": {
+            "description": "Every kind with the JSON Schema of its results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Arten"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `read-feldauftrag` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/feldauftraege/{id}": {
+      "get": {
+        "tags": [
+          "feld"
+        ],
+        "summary": "`GET /api/v1/feldauftraege/{id}`",
+        "operationId": "get_auftrag",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The order id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Feldauftrag"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `read-feldauftrag` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such order of the caller's Marktrollen",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/feldauftraege/{id}/ergebnis": {
+      "post": {
+        "tags": [
+          "feld"
+        ],
+        "summary": "`POST /api/v1/feldauftraege/{id}/ergebnis`",
+        "description": "The result is taken whole or refused whole. Sending the same one again is\nanswered like the first time. A result for a withdrawn order is kept beside\nthe withdrawal and announced for a person (`202`).",
+        "operationId": "post_ergebnis",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The order id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "A result as `GET /api/v1/feldauftraege/arten` describes it for the order's kind",
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded; the order as it stands. `meldung` says where the report to the market stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Feldauftrag"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The order was withdrawn before the result came in; it is kept in `ergebnis_nach_storno`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Feldauftrag"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `report-feldauftrag` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such order of the caller's Marktrollen",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`auftrag_abgeschlossen`: another result is recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`ergebnis_ungueltig`, with `fehler`: every place that breaks the schema as a JSON Pointer; `besuch_in_zukunft`; `besuch_vor_fenster` on a market order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/feldauftraege/{id}/planung": {
+      "put": {
+        "tags": [
+          "feld"
+        ],
+        "summary": "`PUT /api/v1/feldauftraege/{id}/planung`",
+        "description": "The status follows the plan: `terminiert` with an appointment, `vergeben`\nwith a reference alone, `angelegt` with neither.",
+        "operationId": "put_planung",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The order id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Planung"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The order as planned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Feldauftrag"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `report-feldauftrag` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such order of the caller's Marktrollen",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`auftrag_abgeschlossen` or `external_ref_taken`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`termin_ungueltig`: it ends before it begins; `ausserhalb_fenster`, with the window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/feldauftraege/{id}/stornierung": {
+      "put": {
+        "tags": [
+          "feld"
+        ],
+        "summary": "`PUT /api/v1/feldauftraege/{id}/stornierung`",
+        "operationId": "put_stornierung",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The order id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Feldstornierung"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Withdrawn",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Feldauftrag"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `create-feldauftrag` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such order of the caller's Marktrollen",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`auftrag_abgeschlossen`, or `auftrag_vom_markt`: it ends with its result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`grund_fehlt`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/klaerfaelle": {
       "get": {
         "tags": [
@@ -513,9 +1036,37 @@
         "operationId": "list_klaerfaelle",
         "parameters": [
           {
+            "name": "originating_process_id",
+            "in": "query",
+            "description": "Only this process’s original operator-decision case, including after closure.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "partner_mp_id",
+            "in": "query",
+            "description": "Only the cases this partner's signals opened (its MP-ID).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ursache_code",
+            "in": "query",
+            "description": "Only the cases with this cause (`ursache_code`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
-            "description": "Maximum number of cases (default 200, range 1 to 200)",
+            "description": "At most this many cases (default 50, at most 200).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -524,9 +1075,9 @@
             }
           },
           {
-            "name": "originating_process_id",
+            "name": "nach",
             "in": "query",
-            "description": "Only the original operator-decision case of this process, including after closure",
+            "description": "The `weiter` of the previous page.",
             "required": false,
             "schema": {
               "type": "string"
@@ -535,7 +1086,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Role-visible open cases, or the original case of the requested process",
+            "description": "Role-visible open cases a page at a time (`nach` = the previous page's `weiter`), or the original case of the requested process",
             "content": {
               "application/json": {
                 "schema": {}
@@ -1189,12 +1740,92 @@
           "queue"
         ],
         "operationId": "list_queue",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`Pending` (default), `Approved`, `Rejected` or `Expired`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "marktrolle",
+            "in": "query",
+            "description": "Only the entries answered under this Marktrolle (`NB`, `LF`, `MSB`);\nevery role's when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "process_id",
+            "in": "query",
+            "description": "Only the entries of this process (its UUID) — every Freigabe a\nProzess holds, however long the queue.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "malo_id",
+            "in": "query",
+            "description": "Only the entries on this Marktlokation (the location for an ESA order).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pid",
+            "in": "query",
+            "description": "Only the entries answering this Prüfidentifikator.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many entries (default 50, at most 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "nach",
+            "in": "query",
+            "description": "The `weiter` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The approval-queue entries",
+            "description": "One page of the queue, the earliest `expires_at` first; `status` defaults to `Pending`",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Freigaben"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_queue_filter`: a parameter does not parse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
               }
             }
           },
@@ -1259,7 +1890,7 @@
             "description": "Claimed and dispatched"
           },
           "403": {
-            "description": "Cedar `decide-queue` refused",
+            "description": "Cedar `decide-queue` refused, or the caller does not hold the Marktrolle the entry is answered as",
             "content": {
               "application/json": {
                 "schema": {
@@ -1365,7 +1996,7 @@
             "description": "Claimed and its refusal dispatched"
           },
           "403": {
-            "description": "Cedar `decide-queue` refused",
+            "description": "Cedar `decide-queue` refused, or the caller does not hold the Marktrolle the entry is answered as",
             "content": {
               "application/json": {
                 "schema": {
@@ -1499,10 +2130,19 @@
           {
             "name": "status",
             "in": "query",
-            "description": "`pending`, `executed`, `failed` or `cancelled`",
+            "description": "`pending`, `rejected`, `executed`, `failed` or `cancelled`",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "schritt",
+            "in": "query",
+            "description": "Only orders whose next step this is: `stornierung`, `antwort`, `ausfuehrung` or `bericht`",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Schritt"
             }
           },
           {
@@ -1536,7 +2176,7 @@
           {
             "name": "due",
             "in": "query",
-            "description": "Only orders whose day has come: the requested date has arrived, or the order names none",
+            "description": "Only orders the field team may carry out now: confirmed, no Stornierung waiting, and the requested date has arrived or the order names none",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1545,15 +2185,17 @@
         ],
         "responses": {
           "200": {
-            "description": "The orders",
+            "description": "The orders, the earliest Frist of a next step first, closed ones last",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SperrOrderPage"
+                }
               }
             }
           },
           "400": {
-            "description": "An unknown status",
+            "description": "An unknown status or step",
             "content": {
               "application/json": {
                 "schema": {
@@ -1588,7 +2230,9 @@
         "requestBody": {
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrderRequest"
+              }
             }
           },
           "required": true
@@ -1647,7 +2291,9 @@
             "description": "Counts per status and the orders past their Frist",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SperrStats"
+                }
               }
             }
           },
@@ -1690,10 +2336,12 @@
         ],
         "responses": {
           "200": {
-            "description": "The order",
+            "description": "The order, and what the caller may do about it",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SperrOrderDetail"
+                }
               }
             }
           },
@@ -1725,13 +2373,107 @@
         }
       }
     },
+    "/api/v1/sperr-orders/{id}/answer": {
+      "put": {
+        "tags": [
+          "sperr"
+        ],
+        "summary": "`PUT /api/v1/sperr-orders/{id}/answer`",
+        "description": "Answer the Lieferant's order with ORDRSP 19116 or 19117. The code decides:\na confirmation makes the order field work, a refusal closes it. makod sends\nthe message before this route answers, so its refusal is this route's.",
+        "operationId": "answer_order",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The order id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Answered; the order as it stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SperrOrderDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `answer-sperr-order` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`no_answer_owed`: answered, ended, or created by an operator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`answer_not_in_tree`: the Entscheidungsbaum refuses the code, the reason or the costs; `makod_refused`: makod's own check does",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "makod did not answer; send the same answer again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sperr-orders/{id}/cancel": {
       "put": {
         "tags": [
           "sperr"
         ],
         "summary": "`PUT /api/v1/sperr-orders/{id}/cancel`",
-        "description": "Withdraw a pending order. No IFTSTA is dispatched — nothing happened.\n\nA cancel that reaches an order already carried out answers `409` with the\ninstant of the act, so the caller knows which came first.",
+        "description": "Withdraw a pending order an operator created. No IFTSTA is dispatched —\nnothing happened. The Lieferant's order is refused, reported as failed, or\nwithdrawn by its own Stornierung.\n\nA cancel that reaches an order already carried out answers `409` with the\ninstant of the act, so the caller knows which came first.",
         "operationId": "cancel_order",
         "parameters": [
           {
@@ -1770,7 +2512,101 @@
             }
           },
           "409": {
-            "description": "`order_not_pending`: the act or an earlier withdrawal came first; carries `status` and `executed_at`",
+            "description": "`order_not_pending`: the act or an earlier withdrawal came first; carries `status` and `executed_at`. `order_from_market`: the Lieferant ordered it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sperr-orders/{id}/cancellation-answer": {
+      "put": {
+        "tags": [
+          "sperr"
+        ],
+        "summary": "`PUT /api/v1/sperr-orders/{id}/cancellation-answer`",
+        "description": "Answer the Lieferant's Stornierung with ORDRSP 19128 or 19129. A\nconfirmation withdraws the order, a refusal gives it back to the field.",
+        "operationId": "answer_cancellation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The order id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancellationAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Answered; the order as it stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SperrOrderDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `answer-sperr-order` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`no_answer_owed`: no Stornierung waits for an answer. `report_under_way`: the order has an outcome makod has not taken, so it can be refused but not withdrawn",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`answer_not_in_tree`: the code does not answer the Stornierung of this order; `makod_refused`: makod's own check refuses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "makod did not answer; send the same answer again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1845,7 +2681,7 @@
             }
           },
           "409": {
-            "description": "`order_not_pending`: already executed or failed; carries `status` and `executed_at`",
+            "description": "`order_not_pending`: already executed, failed or refused; carries `status` and `executed_at`. `order_not_answered`: the Lieferant's order is not confirmed",
             "content": {
               "application/json": {
                 "schema": {
@@ -1855,7 +2691,7 @@
             }
           },
           "422": {
-            "description": "Invalid completion time or EBD outcome code",
+            "description": "`executed_at_in_future`; `executed_at_before_order`, with `beauftragt_at`; or an invalid completion time or EBD outcome code",
             "content": {
               "application/json": {
                 "schema": {
@@ -2007,7 +2843,7 @@
             }
           },
           "409": {
-            "description": "`order_not_pending`: executed, failed or withdrawn; carries `status` and `executed_at`",
+            "description": "`order_not_pending`: executed, failed, refused or withdrawn; carries `status` and `executed_at`. `order_not_answered`: the Lieferant's order is not confirmed. `visit_already_reported`: the order counts another number of visits than `bisherige_versuche`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2017,7 +2853,7 @@
             }
           },
           "422": {
-            "description": "Invalid reason or EBD outcome code",
+            "description": "`reason_too_long`: beyond the 2560 characters the IFTSTA carries; or an empty reason or invalid EBD outcome code",
             "content": {
               "application/json": {
                 "schema": {
@@ -2800,6 +3636,119 @@
         },
         "additionalProperties": false
       },
+      "AnswerRequest": {
+        "type": "object",
+        "required": [
+          "antwortcode"
+        ],
+        "properties": {
+          "antwortcode": {
+            "type": "string",
+            "description": "The code of `E_0470` / `E_0497` (Strom) or `E_1000` / `E_1004` (Gas). It\ndecides between Bestätigung and Ablehnung."
+          },
+          "bemerkung": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reason, required beside the codes whose tree asks for it (`A05` of a\nSperrauftrag, `A99`) and refused beside any other."
+          },
+          "kosten": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KostenRequest",
+                "description": "Required beside `A09` of a Sperrauftrag and refused beside any other."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "Antwort": {
+        "type": "object",
+        "description": "The decided answer a held entry is approved with.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "bedeutung": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The BDEW's wording for `code` in `ebd`; `None` when the tree does not\npublish it — never a guess from another tree."
+          },
+          "code": {
+            "type": "string",
+            "description": "DE 9013 — the frozen Antwortcode."
+          },
+          "ebd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tree the code was resolved in, when one is known."
+          }
+        }
+      },
+      "AntwortOption": {
+        "type": "object",
+        "description": "One code an answer may carry, and what the answer then has to name.",
+        "required": [
+          "antwortcode",
+          "bedeutung",
+          "zustimmung",
+          "bemerkung_erforderlich",
+          "kosten_erforderlich",
+          "vorgeschlagen"
+        ],
+        "properties": {
+          "antwortcode": {
+            "type": "string"
+          },
+          "bedeutung": {
+            "type": "string",
+            "description": "The BDEW's wording."
+          },
+          "bemerkung_erforderlich": {
+            "type": "boolean",
+            "description": "The reason has to be named beside this code."
+          },
+          "kosten_erforderlich": {
+            "type": "boolean",
+            "description": "The individual costs have to be named beside this code."
+          },
+          "vorgeschlagen": {
+            "type": "boolean",
+            "description": "The missed Vorlauffrist leads to this code. A proposal: the tree asks\nother Prüfschritte first."
+          },
+          "zustimmung": {
+            "type": "boolean",
+            "description": "`true` confirms, `false` refuses."
+          }
+        }
+      },
+      "AntwortVorschlag": {
+        "type": "object",
+        "description": "The answer a missed Vorlauffrist leads to.\n\nA proposal: `E_0470` / `E_1000` ask Prüfschritte 10 to 90 first, and one of\nthem may name another code.",
+        "required": [
+          "antwortcode",
+          "bedeutung"
+        ],
+        "properties": {
+          "antwortcode": {
+            "type": "string",
+            "description": "`A06` or `A07`."
+          },
+          "bedeutung": {
+            "type": "string",
+            "description": "The BDEW's wording of the code."
+          }
+        }
+      },
       "ApiError": {
         "type": "object",
         "description": "The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.",
@@ -2831,6 +3780,112 @@
           }
         },
         "additionalProperties": true
+      },
+      "ApprovalReason": {
+        "type": "object",
+        "description": "Why an entry needs a person.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ApprovalReasonCode"
+          },
+          "finding": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the check found, in the service's own words: for „Details\", never\nthe headline."
+          },
+          "params": {
+            "type": "object",
+            "description": "The values the code's sentence names (`ebd`, `product`, `device`, …).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ApprovalReasonCode": {
+        "type": "string",
+        "description": "Why an entry needs a person, as a stable code. The sentence a person\nreads is the reader's own: the Desk holds one per code and language.",
+        "enum": [
+          "accept_held",
+          "refusal_held",
+          "affiliate_held",
+          "self_supplier_held",
+          "fallback_supply_held",
+          "answer_fact_missing",
+          "device_master_data_required",
+          "check_undecided",
+          "inquiry_repeated",
+          "inquiry_unexpected",
+          "quote_requested",
+          "application_receipt_order_unresolved",
+          "tranche_allocation_missing",
+          "tranche_assignment_unresolved",
+          "tranche_percentage_unresolved",
+          "tranche_inquiry_ambiguous",
+          "tranche_notice_roster",
+          "tranche_competing_registration",
+          "supplier_assignment_ambiguous",
+          "supplier_end_unresolved",
+          "assignment_end_missing",
+          "default_operator_choice",
+          "process_date_missing",
+          "meter_location_missing",
+          "assignment_revocation",
+          "notice_period_missing",
+          "no_check_rule",
+          "order_mode_missing",
+          "binding_period_missing",
+          "product_unknown",
+          "device_capability_unknown",
+          "product_offer_unrecorded",
+          "product_optional",
+          "operator_assignment_unknown",
+          "end_date_missing",
+          "subscription_start_unknown",
+          "value_offer_due"
+        ]
+      },
+      "Arbeitszeit": {
+        "type": "string",
+        "description": "`IMD+7081` on the Entsperrauftrag — whether the reconnection may be carried\nout outside normal working hours.\n\nThe ORDERS AHB makes this a **Muss** on 17117: § 41f Abs. 7 EnWG requires the\nrestoration to be *unverzüglich*, and out-of-hours execution is what the\nLieferant asks for (and pays for) when the customer paid on a Friday evening.",
+        "enum": [
+          "innerhalb",
+          "auch_ausserhalb"
+        ]
+      },
+      "Art": {
+        "type": "string",
+        "description": "The kind of work; [`crate::feld::ergebnis::arten`] holds what each asks for.",
+        "enum": [
+          "zaehlereinbau",
+          "zaehlerwechsel",
+          "imsys_einbau",
+          "inbetriebsetzung",
+          "technikaenderung"
+        ]
+      },
+      "Arten": {
+        "type": "object",
+        "description": "Every kind of work.",
+        "required": [
+          "arten"
+        ],
+        "properties": {
+          "arten": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Beschreibung"
+            }
+          }
+        }
       },
       "Assessment": {
         "type": "object",
@@ -2913,6 +3968,64 @@
         },
         "additionalProperties": false
       },
+      "Auftraege": {
+        "type": "object",
+        "description": "A page of orders.",
+        "required": [
+          "auftraege",
+          "saturated"
+        ],
+        "properties": {
+          "auftraege": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feldauftrag"
+            }
+          },
+          "saturated": {
+            "type": "boolean",
+            "description": "More orders match than the page holds."
+          }
+        }
+      },
+      "Beschreibung": {
+        "type": "object",
+        "description": "One kind of work, and the results it accepts.",
+        "required": [
+          "art",
+          "bezeichnung",
+          "erledigt",
+          "gescheitert"
+        ],
+        "properties": {
+          "art": {
+            "$ref": "#/components/schemas/Art"
+          },
+          "bezeichnung": {
+            "type": "string",
+            "description": "A German label for a screen."
+          },
+          "erledigt": {
+            "description": "The JSON Schema (2020-12) of a result with `ausgang: erledigt`."
+          },
+          "gescheitert": {
+            "description": "The JSON Schema (2020-12) of a result with `ausgang: gescheitert`."
+          }
+        }
+      },
+      "CancellationAnswerRequest": {
+        "type": "object",
+        "required": [
+          "antwortcode"
+        ],
+        "properties": {
+          "antwortcode": {
+            "type": "string",
+            "description": "The code of `E_0468` (Strom) or `E_1006` (Gas)."
+          }
+        },
+        "additionalProperties": false
+      },
       "CaseBriefing": {
         "type": "object",
         "required": [
@@ -2971,6 +4084,45 @@
           "unknown": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "CodeAuswahl": {
+        "type": "object",
+        "description": "The codes an answer of one cluster may carry, and the tree they come from.",
+        "required": [
+          "ebd",
+          "codes"
+        ],
+        "properties": {
+          "codes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CodeBedeutung"
+            },
+            "description": "Every code of that tree in the cluster, in the catalogue's order."
+          },
+          "ebd": {
+            "type": "string",
+            "description": "The Entscheidungsbaum (`E_0623`, …); state it as `antwort_tree`."
+          }
+        }
+      },
+      "CodeBedeutung": {
+        "type": "object",
+        "description": "One code with the BDEW's own wording for it in its tree.",
+        "required": [
+          "code",
+          "bedeutung"
+        ],
+        "properties": {
+          "bedeutung": {
+            "type": "string",
+            "description": "The wording the Entscheidungsbaum prints beside it."
+          },
+          "code": {
+            "type": "string",
+            "description": "DE 9013 — the Antwortcode."
           }
         }
       },
@@ -3054,6 +4206,102 @@
         },
         "additionalProperties": false
       },
+      "CreateOrderRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/v1/sperr-orders`, and the shape the ORDERS ingest builds.",
+        "required": [
+          "malo_id",
+          "lf_mp_id",
+          "sparte",
+          "order_type"
+        ],
+        "properties": {
+          "arbeitszeit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Arbeitszeit",
+                "description": "`IMD+7081` on an Entsperrauftrag."
+              }
+            ]
+          },
+          "ausfuehrung_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "`DTM+203` — a fixed execution date the LF requires."
+          },
+          "ausfuehrung_um": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The hour of [`Self::ausfuehrung_am`], RFC 3339: where a\nGerichtsvollzieher waits, the day alone is not enough."
+          },
+          "beauftragt_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "`DTM+137` — when the Lieferant issued the order, RFC 3339. An execution\nbefore it is refused."
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The executing system's own reference for this order — a workforce\ntool's job id, an ERP order number. Opaque and unique per tenant;\nechoed on every `de.mako.sperr.*` event."
+          },
+          "fruehestens_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "`DTM+469` — execute at the next possible date, but not before this one."
+          },
+          "hinweis": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`SG29 FTX+ACB` free text from the LF."
+          },
+          "lf_mp_id": {
+            "type": "string",
+            "description": "The ordering Lieferant's MP-ID (`SG2 NAD+MS`)."
+          },
+          "malo_id": {
+            "type": "string",
+            "description": "11-digit MaLo-ID (`SG2 LOC+172`, hint \\[521\\])."
+          },
+          "order_type": {
+            "$ref": "#/components/schemas/OrderType"
+          },
+          "process_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `makod` process the IFTSTA 21039 is reported into. Absent for an\noperator-created order, which has no market correspondent."
+          },
+          "sparte": {
+            "$ref": "#/components/schemas/Sparte",
+            "description": "`STROM` or `GAS`."
+          },
+          "treffpunkt": {
+            "$ref": "#/components/schemas/Treffpunkt",
+            "description": "`SG2 NAD+Z24` Treffpunkt — where the technician goes."
+          }
+        },
+        "additionalProperties": false
+      },
       "Deadline": {
         "type": "object",
         "required": [
@@ -3122,7 +4370,7 @@
               "string",
               "null"
             ],
-            "description": "The last attempt's failure."
+            "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
           },
           "last_status": {
             "type": [
@@ -3161,6 +4409,28 @@
           }
         }
       },
+      "DeliveryError": {
+        "type": "string",
+        "description": "Why an attempt did not deliver, as the endpoint's owner sees it.\n\nA code and never the client's error text: that names what a host name\nresolves to inside the deployment's network, and an endpoint's owner may be\na sales partner. The text is logged.",
+        "enum": [
+          "endpoint_not_allowed",
+          "connect_failed",
+          "timeout",
+          "request_failed",
+          "http_status",
+          "endpoint_gone",
+          "internal"
+        ]
+      },
+      "DeliveryFailure": {
+        "type": "string",
+        "description": "Operator-visible reason for a failed approval handoff.",
+        "enum": [
+          "command_refused",
+          "service_unavailable",
+          "handoff_unconfirmed"
+        ]
+      },
       "DeliveryFilter": {
         "type": "string",
         "description": "Which deliveries the log lists.",
@@ -3179,6 +4449,65 @@
           "delivered",
           "dead_lettered"
         ]
+      },
+      "Einsatzort": {
+        "type": "object",
+        "description": "Where the work is.",
+        "properties": {
+          "bundesland": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 3166-2:DE without `DE-` (`BY`). It decides the public holidays of\nthe visit; without it a holiday of any Land counts."
+          },
+          "geraetenummer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The meter that hangs there today."
+          },
+          "malo_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "melo_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plz": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "strasse": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Street and number."
+          },
+          "zugang": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How to get in: whom to call, where the cabinet is."
+          }
+        },
+        "additionalProperties": false
       },
       "EndSupplyGasRequest": {
         "type": "object",
@@ -3411,6 +4740,36 @@
         },
         "additionalProperties": false
       },
+      "Ergebnis": {
+        "type": "string",
+        "description": "What a field report says happened.",
+        "enum": [
+          "executed",
+          "failed",
+          "msb_refused"
+        ]
+      },
+      "ErgebnisOption": {
+        "type": "object",
+        "description": "One code a field report may carry.",
+        "required": [
+          "ergebnis",
+          "pruefschritt_code",
+          "bedeutung"
+        ],
+        "properties": {
+          "bedeutung": {
+            "type": "string",
+            "description": "The BDEW's wording."
+          },
+          "ergebnis": {
+            "$ref": "#/components/schemas/Ergebnis"
+          },
+          "pruefschritt_code": {
+            "type": "string"
+          }
+        }
+      },
       "Evidence": {
         "type": "object",
         "required": [
@@ -3500,16 +4859,28 @@
           "reason"
         ],
         "properties": {
+          "bisherige_versuche": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The order's `sperrversuche` as the reporter read it. A report sent twice\nis then refused with `visit_already_reported`, not counted as a second\nvisit that ends the order."
+          },
           "endgueltig": {
             "type": "boolean",
             "description": "A legal or factual impediment ends the order. Other failed restoration visits keep it open."
+          },
+          "msb_refused": {
+            "type": "boolean",
+            "description": "The MSB refused the Sperrung, so nobody goes: the order ends at once and\nthe Lieferant is told `Z32` abgelehnt with the MSB's reason."
           },
           "pruefschritt_code": {
             "type": [
               "string",
               "null"
             ],
-            "description": "`SG15 STS DE9013` — the EBD Prüfschritt code from the \"gescheitert\"\ncluster (`A04`/`A05`/`A06` under EBD E_0472 for a Sperrung)."
+            "description": "`SG15 STS DE9013` — the EBD Prüfschritt code from the \"gescheitert\"\ncluster of `E_0472` / `E_0499` (Strom) or `E_1003` / `E_1005` (Gas); with\n`msb_refused` the `A01` of `E_0501` / `E_1002`."
           },
           "reason": {
             "type": "string",
@@ -3529,6 +4900,297 @@
         },
         "additionalProperties": false
       },
+      "Fakt": {
+        "type": "object",
+        "description": "A fact a decision states beside its code, under the body key `feld`.",
+        "required": [
+          "feld",
+          "bezeichnung",
+          "werte"
+        ],
+        "properties": {
+          "bezeichnung": {
+            "type": "string",
+            "description": "What it is, with the segment it rides."
+          },
+          "feld": {
+            "type": "string",
+            "description": "The key of the field the decision body requires."
+          },
+          "nur_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The Antwortcodes the fact is stated with; absent for a fact every\nanswer states. Beside any other code it is refused."
+          },
+          "werte": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FaktWert"
+            },
+            "description": "Allowed choices, empty for an operator-supplied value."
+          }
+        }
+      },
+      "FaktWert": {
+        "type": "object",
+        "description": "One admissible value of a [`Fakt`].",
+        "required": [
+          "wert",
+          "bedeutung"
+        ],
+        "properties": {
+          "bedeutung": {
+            "type": "string"
+          },
+          "wert": {
+            "type": "string",
+            "description": "What the decision sends — a code, or a number written as text."
+          }
+        }
+      },
+      "Feldauftrag": {
+        "type": "object",
+        "description": "One order as it stands: what every route answers with, and the `data` of\nevery `de.mako.feld.*` event.",
+        "required": [
+          "id",
+          "art",
+          "rolle",
+          "sparte",
+          "status",
+          "einsatzort",
+          "fenster",
+          "produkte",
+          "meldung",
+          "created_at"
+        ],
+        "properties": {
+          "abgeschlossen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the order was done, failed or was withdrawn."
+          },
+          "art": {
+            "$ref": "#/components/schemas/Art"
+          },
+          "auftragsreferenz": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The document number of the partner's order."
+          },
+          "beschreibung": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What is to be done, in the words of whoever ordered it."
+          },
+          "besuch_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The day of the visit the result rests on."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "einsatzort": {
+            "$ref": "#/components/schemas/Einsatzort"
+          },
+          "ergebnis": {
+            "description": "The result as it was posted. `null` on an order closed at makod directly."
+          },
+          "ergebnis_nach_storno": {
+            "description": "A result that came in after the withdrawal. The work happened or was\ntried all the same; a person resolves it."
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The workforce tool's own reference, unique per tenant."
+          },
+          "fenster": {
+            "$ref": "#/components/schemas/Fenster"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "meldung": {
+            "$ref": "#/components/schemas/Meldung",
+            "description": "Where the report to the ordering market partner stands."
+          },
+          "meldung_fehler": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why makod refused the report."
+          },
+          "partner_mp_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who ordered the work in the market."
+          },
+          "process_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The makod process of a market order."
+          },
+          "produkte": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Produkt"
+            },
+            "description": "The Produkt-Codes of a market order."
+          },
+          "rolle": {
+            "$ref": "#/components/schemas/Rolle"
+          },
+          "schritt": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Feldschritt",
+                "description": "What the order waits for; `null` once nothing is left to do."
+              }
+            ]
+          },
+          "schritt_faellig_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Until when: the end of `letzter_arbeitstag` while the visit is not\nplanned, the end of the appointment once it is."
+          },
+          "sparte": {
+            "$ref": "#/components/schemas/Sparte"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "storno_grund": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the order was withdrawn."
+          },
+          "termin": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Termin"
+              }
+            ]
+          }
+        }
+      },
+      "Feldschritt": {
+        "type": "string",
+        "description": "What an order waits for.",
+        "enum": [
+          "planen",
+          "besuch",
+          "melden",
+          "klaeren"
+        ]
+      },
+      "Feldstornierung": {
+        "type": "object",
+        "required": [
+          "grund"
+        ],
+        "properties": {
+          "grund": {
+            "type": "string",
+            "description": "Why nobody has to go any more."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Feldzeitraum": {
+        "type": "object",
+        "description": "When the work may be done, as the person or message that ordered it says.",
+        "properties": {
+          "fruehestens_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "quelle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What sets the last day: a message, a contract, a statute."
+          },
+          "spaetestens_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Fenster": {
+        "type": "object",
+        "description": "The window and its last working day.",
+        "properties": {
+          "fruehestens_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "letzter_arbeitstag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The last Monday to Friday of the window that is no public holiday in\nthe Land of the visit: plan by this day. `null` without a last day, or\nwhere the window holds no working day."
+          },
+          "quelle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "spaetestens_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
       "Finding": {
         "type": "string",
         "enum": [
@@ -3537,6 +5199,246 @@
           "confirmed_by_silence",
           "conflicting_evidence"
         ]
+      },
+      "Freigabe": {
+        "type": "object",
+        "description": "One approval-queue entry, as a person deciding it sees it.",
+        "required": [
+          "id",
+          "process_id",
+          "pid",
+          "grund",
+          "art",
+          "fakten_freigeben",
+          "fakten_ablehnen",
+          "kann_freigeben",
+          "kann_ablehnen",
+          "status",
+          "expires_at",
+          "created_at"
+        ],
+        "properties": {
+          "antwort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Antwort",
+                "description": "The frozen answer of a held entry."
+              }
+            ]
+          },
+          "art": {
+            "$ref": "#/components/schemas/FreigabeArt",
+            "description": "Held answer or escalation."
+          },
+          "bemerkung_ablehnen": {
+            "type": "boolean",
+            "description": "The refusal command accepts a separate operator note."
+          },
+          "bemerkung_freigeben": {
+            "type": "boolean",
+            "description": "The approval command accepts a separate operator note."
+          },
+          "codes_ablehnen": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodeAuswahl",
+                "description": "The codes rejecting is stated with: the Ablehnungen, or — overriding a\nheld Ablehnung — the Zustimmungen, because rejecting a held answer\nsends the other cluster. `None` when the refusal carries no code."
+              }
+            ]
+          },
+          "codes_freigeben": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodeAuswahl",
+                "description": "The codes approving is stated with — an escalation's Zustimmungen.\n`None` when approving needs no code: a held entry goes as frozen."
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339 in UTC."
+          },
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 in UTC."
+          },
+          "decided_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`sub` of the principal who decided."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "The business Antwortfrist less an hour of headroom, RFC 3339 in UTC."
+          },
+          "fakten_ablehnen": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Fakt"
+            },
+            "description": "The same for rejecting — a held E/G Ablehnung is overridden by the\nBestätigung."
+          },
+          "fakten_freigeben": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Fakt"
+            },
+            "description": "The facts approving states beside the code, where the entry's own did\nnot resolve — the Bilanzkreis, Versorgungsart, Abrechnungsintervall or\nGrundlage nach EnFG of an E/G Zustimmung. Empty when there are none to\nstate."
+          },
+          "gesendet_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The SHA-256 of the RFC 8785 canonical `{command, body}` the decision\ndispatched — the hash `rehearse_decision` states as `body_sha256`, so a\nproposal checked for that body went out unchanged exactly when they are\nequal. `None` while pending and for a decision with no message."
+          },
+          "grund": {
+            "$ref": "#/components/schemas/ApprovalReason",
+            "description": "Why the entry needs a person. The Frist it runs against is `expires_at`."
+          },
+          "id": {
+            "type": "string",
+            "description": "The queue entry — what approve / reject address."
+          },
+          "kann_ablehnen": {
+            "type": "boolean",
+            "description": "Rejecting sends a market message."
+          },
+          "kann_freigeben": {
+            "type": "boolean",
+            "description": "Approving sends a market message."
+          },
+          "last_delivery_failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Most recent failed attempt on the outstanding handoff."
+          },
+          "last_delivery_failure_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryFailure",
+                "description": "Category of the failed handoff, safe to show alongside its timestamp."
+              }
+            ]
+          },
+          "malo_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Marktlokation (the location for an ESA order), where there is one."
+          },
+          "marktrolle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Marktrolle the answer is dispatched under (`NB`, `LF`, `MSB`)."
+          },
+          "notice_deadline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest market receipt of the linked incumbent notice, from the original Anmeldung."
+          },
+          "pending_delivery": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PendingDelivery"
+              }
+            ]
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "BDEW Prüfidentifikator of the inbound message."
+          },
+          "process_id": {
+            "type": "string",
+            "description": "The market process the decision answers."
+          },
+          "request_document": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Business document awaiting this decision."
+          },
+          "status": {
+            "$ref": "#/components/schemas/QueueStatus"
+          },
+          "tranche_review": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TrancheReview",
+                "description": "Original application and NB roster requiring manual market clarification."
+              }
+            ]
+          }
+        }
+      },
+      "FreigabeArt": {
+        "type": "string",
+        "description": "Whether the answer is already decided.",
+        "enum": [
+          "gehalten",
+          "eskaliert"
+        ]
+      },
+      "Freigaben": {
+        "type": "object",
+        "description": "One page of the queue, as `list_pending_approvals` and `GET /api/v1/queue`\nanswer it.",
+        "required": [
+          "freigaben",
+          "gesamt"
+        ],
+        "properties": {
+          "freigaben": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Freigabe"
+            },
+            "description": "The earliest `expires_at` first."
+          },
+          "gesamt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many entries the filter selects, on this page or not."
+          },
+          "weiter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `nach` for the next page; absent on the last."
+          }
+        }
       },
       "InquiryBriefing": {
         "type": "object",
@@ -3597,6 +5499,49 @@
           }
         }
       },
+      "KostenRequest": {
+        "type": "object",
+        "description": "The individual costs `A09` of a Sperrauftrag announces.",
+        "required": [
+          "beschreibung"
+        ],
+        "properties": {
+          "beschreibung": {
+            "type": "string",
+            "description": "`SG27 FTX+ABO` — how the costs come about."
+          },
+          "spanne": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KostenspanneRequest"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "KostenspanneRequest": {
+        "type": "object",
+        "description": "The non-binding range of the individual costs, in EUR.",
+        "required": [
+          "mindestbetrag",
+          "hoechstbetrag"
+        ],
+        "properties": {
+          "hoechstbetrag": {
+            "type": "string",
+            "description": "`MOA+Z03`, a decimal string."
+          },
+          "mindestbetrag": {
+            "type": "string",
+            "description": "`MOA+Z02`, a decimal string."
+          }
+        },
+        "additionalProperties": false
+      },
       "KuendigungGasRequest": {
         "type": "object",
         "description": "`POST /api/v1/kuendigung-gas` — the Kündigung 44016, LFN → LFA (GeLi\nGas Anlage Kap. 3.1). The body `makod`'s `geli.kuendigung.anmelden`\nreads (`mako_markt::commands::GeliKuendigungAnmelden`).",
@@ -3640,6 +5585,47 @@
           "malo_id": {
             "type": "string",
             "description": "11-digit Strom Marktlokations-ID — the only identification the\n55016 carries (GPKE Teil 2 Kap. 1.2.2 Nr. 1, S. 9)."
+          }
+        }
+      },
+      "Meldung": {
+        "type": "string",
+        "description": "Where the report to the ordering market partner stands.",
+        "enum": [
+          "keine",
+          "offen",
+          "unterwegs",
+          "zugestellt",
+          "abgewiesen"
+        ]
+      },
+      "MsbFenster": {
+        "type": "object",
+        "description": "Whether the date a Sperrauftrag asks for leaves the MSB its window, when\nthe MSB has given no generelle Zustimmung — and the reading that decided it.",
+        "required": [
+          "angefragt",
+          "fruehester_sperrtermin",
+          "eingehalten",
+          "lesart"
+        ],
+        "properties": {
+          "angefragt": {
+            "type": "string",
+            "format": "date",
+            "description": "The date the order asks for: `DTM+203` or `DTM+469`."
+          },
+          "eingehalten": {
+            "type": "boolean",
+            "description": "`false` when [`Self::angefragt`] lies before\n[`Self::fruehester_sperrtermin`]: without a Zustimmung on file the NB\ncannot set the Sperrtermin on the date asked for."
+          },
+          "fruehester_sperrtermin": {
+            "type": "string",
+            "format": "date",
+            "description": "The earliest Sperrtermin the NB may set without a generelle Zustimmung,\ncounted from the day the order arrived."
+          },
+          "lesart": {
+            "$ref": "#/components/schemas/PolicyTriple",
+            "description": "`[policy] msb_vorlauf_lesart` — the reading the date was counted under."
           }
         }
       },
@@ -3699,6 +5685,49 @@
           },
           "supplier_already_assigned": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NeuerAuftrag": {
+        "type": "object",
+        "description": "An order opened by hand.",
+        "required": [
+          "art",
+          "rolle",
+          "sparte",
+          "einsatzort"
+        ],
+        "properties": {
+          "art": {
+            "$ref": "#/components/schemas/Art"
+          },
+          "beschreibung": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "einsatzort": {
+            "$ref": "#/components/schemas/Einsatzort",
+            "description": "A Lokation, or a street and a town."
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The workforce tool's own reference; unique per tenant, so creating the\nsame order twice is refused."
+          },
+          "fenster": {
+            "$ref": "#/components/schemas/Feldzeitraum"
+          },
+          "rolle": {
+            "$ref": "#/components/schemas/Rolle",
+            "description": "The Marktrolle whose work it is; one of the caller's."
+          },
+          "sparte": {
+            "$ref": "#/components/schemas/Sparte"
           }
         },
         "additionalProperties": false
@@ -3872,6 +5901,25 @@
         },
         "additionalProperties": false
       },
+      "OrderStatus": {
+        "type": "string",
+        "description": "Where the order stands in this service.",
+        "enum": [
+          "pending",
+          "rejected",
+          "executed",
+          "failed",
+          "cancelled"
+        ]
+      },
+      "OrderType": {
+        "type": "string",
+        "description": "What the Netzbetreiber was asked to do — BGM 1001 on the ORDERS.",
+        "enum": [
+          "sperrung",
+          "entsperrung"
+        ]
+      },
       "Owner": {
         "type": "string",
         "description": "Who owns an endpoint.",
@@ -3940,7 +5988,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The last attempt's failure."
+                  "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
                 },
                 "last_status": {
                   "type": [
@@ -4159,6 +6207,88 @@
           }
         }
       },
+      "PendingDelivery": {
+        "type": "string",
+        "description": "The first market command in an approved pair still awaiting acknowledgement.",
+        "enum": [
+          "confirmation",
+          "supplier_notice"
+        ]
+      },
+      "Planung": {
+        "type": "object",
+        "description": "Who has the order and when the visit is. Absent fields are taken back.",
+        "properties": {
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "termin": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Termin"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PolicyTriple": {
+        "type": "object",
+        "description": "`{key, value, quelle}` — the reading a result was computed under.",
+        "required": [
+          "key",
+          "value",
+          "quelle"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The setting's key."
+          },
+          "quelle": {
+            "type": "string",
+            "description": "That option's primary source."
+          },
+          "value": {
+            "type": "string",
+            "description": "The option in force."
+          }
+        }
+      },
+      "Produkt": {
+        "type": "object",
+        "description": "A Produkt-Code of the order and what it asks for.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "bezeichnung": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The wording of the Codeliste der Konfigurationen, where mako holds it."
+          },
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "QueueStatus": {
+        "type": "string",
+        "enum": [
+          "Pending",
+          "Approved",
+          "Rejected",
+          "Expired"
+        ]
+      },
       "ReplayWindow": {
         "type": "object",
         "description": "The body of `POST /api/v1/webhooks/endpoints/{id}/replay`.",
@@ -4359,6 +6489,14 @@
           }
         }
       },
+      "Rolle": {
+        "type": "string",
+        "description": "The Marktrolle whose work this is. Only its callers see the order.",
+        "enum": [
+          "NB",
+          "MSB"
+        ]
+      },
       "RotateSecret": {
         "type": "object",
         "description": "The body of `POST /api/v1/webhooks/endpoints/{id}/rotate-secret`.",
@@ -4374,6 +6512,16 @@
           }
         },
         "additionalProperties": false
+      },
+      "Schritt": {
+        "type": "string",
+        "description": "What an order waits for next, the most urgent first: a Stornierung holds\neverything else back, and an unanswered order is no field work.",
+        "enum": [
+          "stornierung",
+          "antwort",
+          "ausfuehrung",
+          "bericht"
+        ]
       },
       "SecretRotated": {
         "type": "object",
@@ -4394,6 +6542,595 @@
           }
         }
       },
+      "Sparte": {
+        "type": "string",
+        "enum": [
+          "STROM",
+          "GAS"
+        ]
+      },
+      "SperrOrderDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SperrOrderView"
+          },
+          {
+            "type": "object",
+            "required": [
+              "antwort_codeliste",
+              "antworten",
+              "stornierungsantworten",
+              "ergebnisse",
+              "weiterer_versuch_moeglich",
+              "darf_antworten",
+              "darf_berichten"
+            ],
+            "properties": {
+              "antwort_codeliste": {
+                "type": "string",
+                "description": "The Entscheidungsbaum the order is answered from."
+              },
+              "antworten": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AntwortOption"
+                },
+                "description": "Codes for `PUT …/answer`."
+              },
+              "darf_antworten": {
+                "type": "boolean",
+                "description": "The caller may answer the Lieferant (Cedar `answer-sperr-order`)."
+              },
+              "darf_berichten": {
+                "type": "boolean",
+                "description": "The caller may report a visit (Cedar `execute-sperr-order`)."
+              },
+              "ergebnisse": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ErgebnisOption"
+                },
+                "description": "Codes for `PUT …/execute` and `PUT …/fail`."
+              },
+              "stornierungsantworten": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AntwortOption"
+                },
+                "description": "Codes for `PUT …/cancellation-answer`."
+              },
+              "weiterer_versuch_moeglich": {
+                "type": "boolean",
+                "description": "An unsuccessful visit now leaves the order open for another one."
+              }
+            }
+          }
+        ],
+        "description": "An order, and what the caller may do about it now. A list is empty where the\nstep is not open."
+      },
+      "SperrOrderPage": {
+        "type": "object",
+        "description": "A page of the queue, what is due first on top.",
+        "required": [
+          "orders",
+          "saturated"
+        ],
+        "properties": {
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SperrOrderView"
+            }
+          },
+          "saturated": {
+            "type": "boolean",
+            "description": "More orders match than the page holds."
+          }
+        }
+      },
+      "SperrOrderRow": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenant",
+          "malo_id",
+          "lf_mp_id",
+          "sparte",
+          "order_type",
+          "status",
+          "sperrversuche",
+          "iftsta_attempts",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "angenommen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` after ORDRSP 19116, `false` after 19117."
+          },
+          "antwort_faellig_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the answer to the Lieferant is due; `None` for an operator-created\norder, which nobody waits on."
+          },
+          "antwortcode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The code the order was answered with."
+          },
+          "arbeitszeit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Arbeitszeit"
+              }
+            ]
+          },
+          "ausfuehrung_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "ausfuehrung_faellig_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The Kap. 3.5.1.2 Nr. 1 deadline for the physical act."
+          },
+          "ausfuehrung_um": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The hour the Lieferant fixed, where the order fixes one."
+          },
+          "beantwortet_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "beauftragt_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the Lieferant issued the order: no execution lies before it."
+          },
+          "cancelled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the order was withdrawn."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "executed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "execution_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The executing system's own reference for this order."
+          },
+          "fail_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fruehestens_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "hinweis": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "iftsta_attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "iftsta_dispatched_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "iftsta_faellig_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The Kap. 3.5.1.2 Nr. 5 deadline for the IFTSTA 21039."
+          },
+          "iftsta_last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "iftsta_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "letzter_versuch_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "letzter_versuch_grund": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "order_type": {
+            "$ref": "#/components/schemas/OrderType"
+          },
+          "process_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pruefidentifikator": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "pruefschritt_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "responsible": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Responsible",
+                "description": "Whom the last unsuccessful visit is put down to."
+              }
+            ]
+          },
+          "schritt": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Schritt",
+                "description": "What the order waits for next; `None` once it is over."
+              }
+            ]
+          },
+          "schritt_faellig_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When that step is due; `None` where it names no date."
+          },
+          "sparte": {
+            "$ref": "#/components/schemas/Sparte"
+          },
+          "sperrversuche": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of unsuccessful field visits for this order."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "storno_beantwortet_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "storno_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The code it was answered with."
+          },
+          "storno_eingegangen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the Lieferant's latest Stornierung arrived."
+          },
+          "storno_faellig_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When its answer is due."
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "treffpunkt_hinweis": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "treffpunkt_land": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "treffpunkt_ort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "treffpunkt_plz": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "treffpunkt_strasse": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "vorlauffrist_eingehalten": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` when the Lieferant sent the order later than its Vorlauffrist."
+          },
+          "vorlauffrist_spaetester_ut": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The latest day the order could have been sent."
+          }
+        }
+      },
+      "SperrOrderView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SperrOrderRow"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "antwort_vorschlag": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AntwortVorschlag",
+                    "description": "The refusal the missed Vorlauffrist leads to, while the order is\nunanswered."
+                  }
+                ]
+              },
+              "conflict": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "`executed_after_cancel` when an execution was reported for this order\nafter it was withdrawn; a person resolves it."
+              },
+              "msb_fenster": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MsbFenster",
+                    "description": "`None` for an order that names no date."
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "An order as the field dispatcher reads it: the row, and the earliest\nSperrtermin the NB may set when the MSB has given no generelle Zustimmung.\n\nStated, not enforced: whether a Zustimmung is on file is not recorded here,\nso the dispatcher reads the date beside the order before fixing the\nSperrtermin."
+      },
+      "SperrStats": {
+        "type": "object",
+        "description": "Aggregate counters for the compliance sweep.",
+        "required": [
+          "total",
+          "pending",
+          "rejected",
+          "executed",
+          "failed",
+          "cancelled",
+          "antwort_offen",
+          "antwort_ueberfaellig",
+          "stornierung_offen",
+          "overdue_pending",
+          "frist_ueberschritten",
+          "iftsta_ueberfaellig",
+          "iftsta_outstanding",
+          "iftsta_stuck",
+          "vorlauffrist_verletzt"
+        ],
+        "properties": {
+          "antwort_offen": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Orders the Lieferant still waits on an answer for."
+          },
+          "antwort_ueberfaellig": {
+            "type": "integer",
+            "format": "int64",
+            "description": "…of those, past the 1. Werktag nach dem ÜT (GPKE Teil 2 Kap. 3.5.1.2\nNr. 2, Kap. 3.5.2.2 Nr. 2; AWH Gas Kap. 3.2.2 Nr. 2, Kap. 3.3.2 Nr. 2)."
+          },
+          "cancelled": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "executed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "frist_ueberschritten": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pending orders past the **regulatory** execution window: 6 Werktage after\nthe frühestmöglicher Sperrtermin (GPKE Teil 2 Kap. 3.5.1.2 Nr. 1). This is\nthe number a BNetzA audit asks about."
+          },
+          "iftsta_outstanding": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Completed market-linked orders whose field report still awaits makod."
+          },
+          "iftsta_stuck": {
+            "type": "integer",
+            "format": "int64",
+            "description": "…of which have a dead-lettered IFTSTA command and need a human."
+          },
+          "iftsta_ueberfaellig": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Terminal orders whose IFTSTA 21039 is past its own Frist — 1 Werktag\nafter completion (Kap. 3.5.1.2 Nr. 5)."
+          },
+          "overdue_pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pending orders whose requested execution date has passed. The date comes\nfrom the Lieferant (`DTM+203` or `DTM+469`) — it is when the LF wanted\nthe work done, not when the Festlegung requires it."
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rejected": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Orders the NB refused."
+          },
+          "stornierung_offen": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Orders whose Stornierung is unanswered; they are held back from the\nfield."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "vorlauffrist_verletzt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Orders the **Lieferant** sent later than its own Vorlauffrist allowed —\n6 Werktage before the frühestmöglicher Sperrtermin, or 12 before a\ntermingebundener one (GPKE Teil 2 Kap. 3.5.1.2 Nr. 1).\n\nA different question from every other figure here: the others count the\nNB's own windows, this one counts the counterparty's, however the order\nwas answered."
+          }
+        }
+      },
+      "Status": {
+        "type": "string",
+        "description": "Where the order stands.",
+        "enum": [
+          "angelegt",
+          "vergeben",
+          "terminiert",
+          "erledigt",
+          "gescheitert",
+          "storniert"
+        ]
+      },
+      "Termin": {
+        "type": "object",
+        "description": "The appointment with the customer.",
+        "required": [
+          "von",
+          "bis"
+        ],
+        "properties": {
+          "bis": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "von": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
       "TestDelivery": {
         "type": "object",
         "description": "What a test delivery came to.",
@@ -4406,11 +7143,15 @@
             "description": "Whether the endpoint answered 2xx."
           },
           "error": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why it was not delivered."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryError",
+                "description": "Why it was not delivered."
+              }
+            ]
           },
           "latency_ms": {
             "type": [
@@ -4449,9 +7190,116 @@
             "description": "The rows counted, at most 10 000."
           }
         }
+      },
+      "TrancheReview": {
+        "type": "object",
+        "description": "The dated evidence for the GPKE Geschäftsvorfall 3 Information.",
+        "required": [
+          "effective_date",
+          "assignments"
+        ],
+        "properties": {
+          "application_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SG4 IDE+24 on the originating Anmeldung."
+          },
+          "assignments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrancheShare"
+            },
+            "description": "Every confirmed appointment effective on that date."
+          },
+          "effective_date": {
+            "type": "string",
+            "description": "Requested Zuordnungsbeginn (German civil date)."
+          }
+        }
+      },
+      "TrancheShare": {
+        "type": "object",
+        "description": "One supplier's specific effective assignment on the generating MaLo.",
+        "required": [
+          "supplier_id",
+          "percentage"
+        ],
+        "properties": {
+          "percentage": {
+            "type": "string",
+            "description": "Exact percentage assigned on the requested date."
+          },
+          "supplier_id": {
+            "type": "string",
+            "description": "Incumbent supplier's market-partner ID."
+          },
+          "tranche_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Named Tranche, when recorded by the NB."
+          }
+        }
+      },
+      "Treffpunkt": {
+        "type": "object",
+        "description": "`SG2 NAD+Z24` — the meeting point for the field visit.",
+        "properties": {
+          "hinweis": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`NAD 3124` Zusatzinformation zur Identifizierung (\"Keller links\",\n\"Zählerschrank Hof\"). The AHB accepts this *instead of* a street."
+          },
+          "land": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`NAD 3207` Ländername, Code (ISO 3166 alpha-2)."
+          },
+          "ort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`NAD 3164` Ort."
+          },
+          "plz": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`NAD 3251` Postleitzahl."
+          },
+          "strasse": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`NAD 3042` Straße und Hausnummer."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An access token of the issuer named in `[oidc]`, sent as `Authorization: Bearer <token>`. Its roles decide what it reaches."
       }
     }
   },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
     {
       "name": "decisions",
@@ -4484,6 +7332,10 @@
     {
       "name": "sperr",
       "description": "Sperr- und Entsperraufträge (ORDERS 17115/17117, IFTSTA 21039)"
+    },
+    {
+      "name": "feld",
+      "description": "Feldaufträge: work that needs a person on site, for any workforce tool"
     },
     {
       "name": "webhooks",

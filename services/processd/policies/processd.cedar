@@ -19,7 +19,7 @@
 //   authenticated caller" — an NB principal holding a token for this
 //   deployment has no business starting a supply in the operator's name.
 
-// ── Reads — any authenticated caller of the tenant ───────────────────────────
+// ── Reads — any role of the tenant ───────────────────────────
 //
 // The decision log, the approval queue and the EoG case log are operational
 // evidence: § 20 Abs. 1 EnWG parity audits and the § 38 EnWG timer both have to
@@ -47,7 +47,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── Deciding a queued process — NB, LF or MSB ────────────────────────────────
@@ -225,13 +226,14 @@ permit(
 //                           data — which household is to be disconnected, and
 //                           where the technician should meet them.
 //   "create-sperr-order"  — POST a new order. Schedules a physical visit.
+//   "answer-sperr-order"  — PUT .../answer or .../cancellation-answer. Sends the
+//                           Lieferant ORDRSP 19116/19117 or 19128/19129: a
+//                           confirmation binds the NB to disconnect a household.
 //   "execute-sperr-order" — PUT .../execute, .../fail or .../external-ref. Reports the outcome to
 //                           the Lieferant as IFTSTA 21039; the message cannot be
 //                           taken back, only corrected by another one.
-//   "cancel-sperr-order"  — PUT .../cancel. Withdraws a pending order. It only
-//                           ever prevents a disconnection, but an order cancelled
-//                           without telling the Lieferant still leaves their
-//                           process waiting, so it is held to the same role.
+//   "cancel-sperr-order"  — PUT .../cancel. Withdraws an operator's own pending
+//                           order; the Lieferant's is refused with an answer.
 //
 // The NB receives the Sperrauftrag, sends the field team, and reports the
 // Auftragsstatus; no other role has a basis for any of it.
@@ -241,6 +243,7 @@ permit(
     action in [
         Action::"read-sperr-order",
         Action::"create-sperr-order",
+        Action::"answer-sperr-order",
         Action::"execute-sperr-order",
         Action::"cancel-sperr-order"
     ],
@@ -248,4 +251,31 @@ permit(
 ) when {
     context.principal_tenant == context.resource_tenant &&
     context.principal_roles.contains("NB")
+};
+
+// ── Feldaufträge — NB and MSB ────────────────────────────────────────────────
+//
+//   "read-feldauftrag"   — GET the orders, one order and the kinds. An order
+//                          names an address and how to get in.
+//   "create-feldauftrag" — POST an order or PUT .../stornierung on one opened
+//                          by hand. Schedules or calls off a physical visit.
+//   "report-feldauftrag" — PUT .../planung and POST .../ergebnis: the workforce
+//                          tool's half. A failure on a market order is sent to
+//                          the ordering party as IFTSTA 21027 / 21025.
+//
+// The handlers keep the rows to the caller's own Marktrollen, so an NB caller
+// never reads the work of the Messstellenbetreiber.
+
+permit(
+    principal,
+    action in [
+        Action::"read-feldauftrag",
+        Action::"create-feldauftrag",
+        Action::"report-feldauftrag"
+    ],
+    resource
+) when {
+    context.principal_tenant == context.resource_tenant &&
+    (context.principal_roles.contains("NB") ||
+     context.principal_roles.contains("MSB"))
 };

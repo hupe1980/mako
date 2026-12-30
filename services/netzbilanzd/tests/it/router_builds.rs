@@ -35,7 +35,7 @@ async fn the_router_builds_as_the_runner_mounts_it() {
         .expect("the router builds");
 }
 
-pub(crate) fn mabis_config(peer: &str, target: &str) -> netzbilanzd::config::NetzbilanzConfig {
+pub(crate) fn mabis_config(peer: &str) -> netzbilanzd::config::NetzbilanzConfig {
     serde_json::from_value(serde_json::json!({
         "database": {"url": "postgres://startup-test/netzbilanzd"},
         "tenant": "9900357000004",
@@ -48,8 +48,6 @@ pub(crate) fn mabis_config(peer: &str, target: &str) -> netzbilanzd::config::Net
         "mabis": {
             "sender_mp_id": "9900357000004",
             "receiver_mp_id": "9900077000006",
-            "bilanzierungsgebiet_id": "11YMAKO-TEST-01U",
-            "submission_target": target,
         },
     }))
     .expect("the configuration parses")
@@ -59,31 +57,26 @@ pub(crate) fn mabis_config(peer: &str, target: &str) -> netzbilanzd::config::Net
 #[tokio::test]
 async fn the_router_builds_with_the_mabis_module() {
     let peer = peer().await;
-    let _app = mako_service::build_for_test::<netzbilanzd::Netzbilanzd>(mabis_config(
-        &peer,
-        "biko-bilateral",
-    ))
-    .await
-    .expect("the router builds");
+    let _app = mako_service::build_for_test::<netzbilanzd::Netzbilanzd>(mabis_config(&peer))
+        .await
+        .expect("the router builds");
 }
 
-/// The Hub target refuses in `build`, the one start-up path there is.
+/// A `[mabis]` finding stops `build`, the one start-up path there is: a check
+/// nothing calls lets a deployment start that files after the Erstaufschlag.
 #[tokio::test]
-async fn the_mabis_hub_target_refuses_at_startup() {
-    let peer = peer().await;
-    let Err(err) =
-        mako_service::build_for_test::<netzbilanzd::Netzbilanzd>(mabis_config(&peer, "mabis-hub"))
-            .await
-    else {
-        panic!("a mabis-hub target must not start");
+async fn a_schedule_after_the_erstaufschlag_refuses_at_startup() {
+    let mut cfg = mabis_config(&peer().await);
+    cfg.mabis
+        .as_mut()
+        .expect("[mabis]")
+        .schedule
+        .erstaufschlag_werktag = 13;
+    let Err(err) = mako_service::build_for_test::<netzbilanzd::Netzbilanzd>(cfg).await else {
+        panic!("a schedule on the 13. Werktag must not start");
     };
-    let msg = format!("{err:#}");
     assert!(
-        msg.contains("BK6-24-210"),
-        "the refusal must cite why: {msg}"
-    );
-    assert!(
-        msg.contains("biko-bilateral"),
-        "and name the way forward: {msg}"
+        format!("{err:#}").contains("erstaufschlag_werktag"),
+        "{err:#}"
     );
 }

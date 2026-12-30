@@ -83,10 +83,10 @@ mod db_scenarios {
             .await
             .expect("write");
 
-        let open = list(&pool, TENANT, &every_role(), None, 50, at)
+        let open = list(&pool, TENANT, &every_role(), &Default::default(), at)
             .await
             .expect("list");
-        assert_eq!(open.count, 3, "{:#?}", open.klaerfaelle);
+        assert_eq!(open.gesamt, 3, "{:#?}", open.klaerfaelle);
         let first = &open.klaerfaelle[0];
         assert_eq!(
             first.due_at,
@@ -138,10 +138,10 @@ mod db_scenarios {
             .await
             .expect("write");
 
-        let open = list(&pool, TENANT, &every_role(), None, 50, at)
+        let open = list(&pool, TENANT, &every_role(), &Default::default(), at)
             .await
             .expect("list");
-        assert_eq!(open.count, 2, "Q's signal opens its own case: {open:#?}");
+        assert_eq!(open.gesamt, 2, "Q's signal opens its own case: {open:#?}");
         let ps = open
             .klaerfaelle
             .iter()
@@ -149,6 +149,72 @@ mod db_scenarios {
             .expect("P's case");
         assert_eq!(ps.occurrences, 1, "nothing attached to P's case");
         assert_eq!(ps.ursache_code, "Z29");
+    }
+
+    /// A bad Formatwechsel opens more cases than a page holds. Every one is
+    /// reached by paging, the total is the filter's and not the page's, and a
+    /// partner's cause can be singled out in the MIG's own wording.
+    #[tokio::test]
+    #[ignore = "requires Docker (testcontainers PostgreSQL)"]
+    async fn cases_beyond_a_page_are_counted_grouped_and_reached() {
+        use processd::klaerfall::{ListError, ListKlaerfaelleParams};
+        let (pool, _container) = crate::pg_pool(4).await;
+        let at = datetime!(2026-11-17 09:00 UTC);
+        for (partner, code, count) in [("9900000000003", "Z29", 5), ("9900000000010", "Z10", 2)] {
+            for n in 0..count {
+                let event = serde_json::json!({
+                    "type": mako_events::mako::APERAK_REJECTED,
+                    "makoerc": code,
+                    "data": { "sender": partner, "bezug_message_ref": format!("{code}-{n}") },
+                });
+                open_or_attach(&pool, TENANT, &signal_of(&event).expect("signal"), at)
+                    .await
+                    .expect("write");
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut params = ListKlaerfaelleParams {
+            limit: Some(3),
+            ..Default::default()
+        };
+        loop {
+            let page = list(&pool, TENANT, &every_role(), &params, at)
+                .await
+                .expect("list");
+            assert_eq!(page.gesamt, 7);
+            assert_eq!(page.gruppen.is_empty(), params.nach.is_some());
+            for k in &page.klaerfaelle {
+                assert!(seen.insert(k.id), "a case is listed once");
+            }
+            let Some(next) = page.weiter else { break };
+            params.nach = Some(next);
+        }
+        assert_eq!(seen.len(), 7);
+
+        let missing = list(
+            &pool,
+            TENANT,
+            &every_role(),
+            &ListKlaerfaelleParams {
+                partner_mp_id: Some("9900000000003".into()),
+                ursache_code: Some("Z29".into()),
+                ..Default::default()
+            },
+            at,
+        )
+        .await
+        .expect("list");
+        assert_eq!(missing.gesamt, 5);
+        assert_eq!(missing.gruppen[0].anzahl, 5);
+        assert_eq!(
+            missing.klaerfaelle[0].bedeutung,
+            Some("Erforderliche Angabe für diesen Anwendungsfall fehlt")
+        );
+        params.nach = Some("elsewhere".into());
+        assert!(matches!(
+            list(&pool, TENANT, &every_role(), &params, at).await,
+            Err(ListError::Cursor)
+        ));
     }
 
     /// The router on a migrated database, under the demo sign-in.
@@ -349,7 +415,7 @@ mod db_scenarios {
             process,
             55_001,
             Some("51238696012".into()),
-            "held for review".into(),
+            processd::freigabe::ApprovalReasonCode::AcceptHeld.into(),
             expires_at,
             TENANT.into(),
             "test-rule",
@@ -464,7 +530,7 @@ mod db_scenarios {
         open_or_attach(&pool, TENANT, &signal_of(&unrelated).unwrap(), now)
             .await
             .unwrap();
-        let other = list(&pool, TENANT, &every_role(), None, 10, now)
+        let other = list(&pool, TENANT, &every_role(), &Default::default(), now)
             .await
             .unwrap()
             .klaerfaelle
@@ -634,13 +700,12 @@ mod db_scenarios {
             &pool,
             TENANT,
             &every_role(),
-            None,
-            50,
+            &Default::default(),
             datetime!(2026-11-17 12:00 UTC),
         )
         .await
         .expect("list");
-        assert_eq!(before.count, 1, "{before:#?}");
+        assert_eq!(before.gesamt, 1, "{before:#?}");
         let case = &before.klaerfaelle[0];
         assert_eq!(case.origins, [Herkunft::OperatorDecision.as_str()]);
         assert_eq!(case.due_at, Some(due), "the Frist, not the operator window");
@@ -668,14 +733,13 @@ mod db_scenarios {
             &pool,
             TENANT,
             &every_role(),
-            None,
-            50,
+            &Default::default(),
             datetime!(2026-11-19 00:00 UTC),
         )
         .await
         .expect("list");
         assert_eq!(
-            after.count, 1,
+            after.gesamt, 1,
             "the expired row's case stays open: {after:#?}"
         );
         let case = &after.klaerfaelle[0];
@@ -707,10 +771,10 @@ mod db_scenarios {
                 .await
                 .expect("write");
         }
-        let open = list(&pool, TENANT, &every_role(), None, 50, at)
+        let open = list(&pool, TENANT, &every_role(), &Default::default(), at)
             .await
             .expect("list");
-        assert_eq!(open.count, 1, "{open:#?}");
+        assert_eq!(open.gesamt, 1, "{open:#?}");
         assert_eq!(open.klaerfaelle[0].occurrences, 1_000);
     }
 
@@ -743,8 +807,7 @@ mod db_scenarios {
             &pool,
             TENANT,
             &every_role(),
-            None,
-            50,
+            &Default::default(),
             datetime!(2026-11-17 09:00 UTC),
         )
         .await
@@ -858,8 +921,7 @@ mod db_scenarios {
             &pool,
             TENANT,
             &every_role(),
-            None,
-            50,
+            &Default::default(),
             time::OffsetDateTime::now_utc(),
         )
         .await
@@ -982,13 +1044,12 @@ mod db_scenarios {
             &pool,
             TENANT,
             &every_role(),
-            None,
-            50,
+            &Default::default(),
             time::OffsetDateTime::now_utc(),
         )
         .await
         .expect("list");
-        assert_eq!(refused.count, 1, "{refused:#?}");
+        assert_eq!(refused.gesamt, 1, "{refused:#?}");
         let case = &refused.klaerfaelle[0];
         assert_eq!(
             case.korrektur.as_ref().map(|k| k.befehl.as_str()),
@@ -1032,8 +1093,7 @@ mod db_scenarios {
             &pool,
             TENANT,
             &every_role(),
-            None,
-            50,
+            &Default::default(),
             time::OffsetDateTime::now_utc(),
         )
         .await
@@ -1109,8 +1169,7 @@ mod db_scenarios {
             &pool,
             TENANT,
             &every_role(),
-            None,
-            50,
+            &Default::default(),
             time::OffsetDateTime::now_utc(),
         )
         .await

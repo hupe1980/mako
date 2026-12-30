@@ -113,7 +113,7 @@ fn every_record_insert_supplies_tenant_and_rechnungsnummer() {
     let mut rest = code.as_str();
     let mut checked = 0;
     while let Some(i) = rest.find("INSERT INTO billing_records") {
-        let window = &rest[i..(i + 260).min(rest.len())];
+        let window = &rest[i..rest.floor_char_boundary(i + 260)];
         assert!(
             window.contains("tenant"),
             "an INSERT omits the NOT NULL tenant column:\n{window}"
@@ -152,7 +152,7 @@ fn coverage_reads_ignore_cancelled_periods() {
     let i = code
         .find("pub async fn billing_record_exists_for_period")
         .expect("the sweep's idempotency probe exists");
-    let window = &code[i..(i + 700).min(code.len())];
+    let window = &code[i..code.floor_char_boundary(i + 700)];
     assert!(
         window.contains("outcome <> 'cancelled'"),
         "a cancelled original must not count as coverage:\n{window}"
@@ -237,7 +237,7 @@ fn every_baseline_reads_the_same_population() {
         "pub async fn billing_summary",
     ] {
         let i = code.find(f).unwrap_or_else(|| panic!("{f} exists"));
-        let window = &code[i..(i + 1400).min(code.len())];
+        let window = &code[i..code.floor_char_boundary(i + 1400)];
         assert!(
             window.contains("sammelrechnung_id IS NULL"),
             "{f} counts bundle children alongside their bundle"

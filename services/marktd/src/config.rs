@@ -84,6 +84,9 @@ pub struct Config {
     /// `PUT /api/v1/mmma-preise/gas/{year}/{month}`.
     #[serde(default)]
     pub mmma_import: MmmaImportConfig,
+    /// `[netzanschluss]` — the register of Netzanschlussbegehren.
+    #[serde(default)]
+    pub netzanschluss: NetzanschlussConfig,
     /// Allow local startup without OIDC or a webhook key. Events still require signatures.
     #[serde(default)]
     pub allow_insecure_no_auth: bool,
@@ -170,6 +173,30 @@ fn default_inbound_path() -> String {
 /// Re-export so that `[mcp]` in `marktd.toml` maps to the shared `McpAuthConfig`.
 /// Supports `api_key` (Bearer token for agentd) and optional named keys.
 pub use mako_service::mcp_auth::McpAuthConfig as McpConfig;
+
+// ── Netzanschlussbegehren ─────────────────────────────────────────────────────
+
+/// The register of Netzanschlussbegehren (§ 17d EnWG, §§ 8, 8b EEG).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetzanschlussConfig {
+    /// How many days before its due date an owed answer is announced and reads
+    /// `faellig_bald`. An operating choice; it moves no due date.
+    #[serde(default = "default_vorwarnung_tage")]
+    pub vorwarnung_tage: u16,
+}
+
+const fn default_vorwarnung_tage() -> u16 {
+    14
+}
+
+impl Default for NetzanschlussConfig {
+    fn default() -> Self {
+        Self {
+            vorwarnung_tage: default_vorwarnung_tage(),
+        }
+    }
+}
 
 // ── MMMA/MMM price import ────────────────────────────────────────────────────
 

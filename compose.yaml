@@ -7,8 +7,9 @@
 #
 # **A demonstration, not a deployment.** Each service runs its
 # deploy/demo/<service>.toml: `[oidc] mode = "demo"` accepts the persona tokens
-# of deploy/demo/personas.json (`just token <persona>`), the configuration
-# check reports it, and every secret is a development literal.
+# of deploy/demo/personas.json (`just token <persona>`), which a service refuses
+# to start with unless its environment says MAKO_DEMO=1, as here, and every
+# secret is a development literal.
 #
 # Only the Desk publishes a port. Its edge (deploy/demo/desk/nginx.conf) serves
 # the bundle and routes `/svc/<service>/` to the service with the token of the
@@ -56,6 +57,7 @@ services:
         condition: service_healthy
     environment:
       MARKTD_CONFIG: /etc/mako/marktd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/marktd.toml:/etc/mako/marktd.toml:ro
     # `just listen --host host.docker.internal` subscribes a receiver on the
@@ -88,6 +90,7 @@ services:
         condition: service_healthy
     environment:
       PROCESSD_CONFIG: /etc/mako/processd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/processd.toml:/etc/mako/processd.toml:ro
     restart: unless-stopped
@@ -102,6 +105,7 @@ services:
         condition: service_healthy
     environment:
       INVOICD_CONFIG: /etc/mako/invoicd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/invoicd.toml:/etc/mako/invoicd.toml:ro
     restart: unless-stopped
@@ -116,6 +120,7 @@ services:
         condition: service_healthy
     environment:
       EDMD_CONFIG: /etc/mako/edmd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/edmd.toml:/etc/mako/edmd.toml:ro
       - edmd-warehouse:/var/lib/edmd/warehouse
@@ -131,6 +136,7 @@ services:
         condition: service_healthy
     environment:
       NETZBILANZD_CONFIG: /etc/mako/netzbilanzd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/netzbilanzd.toml:/etc/mako/netzbilanzd.toml:ro
     restart: unless-stopped
@@ -145,6 +151,7 @@ services:
         condition: service_healthy
     environment:
       PRODUCTD_CONFIG: /etc/mako/productd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/productd.toml:/etc/mako/productd.toml:ro
     restart: unless-stopped
@@ -159,6 +166,7 @@ services:
         condition: service_healthy
     environment:
       EINSD_CONFIG: /etc/mako/einsd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/einsd.toml:/etc/mako/einsd.toml:ro
     restart: unless-stopped
@@ -173,6 +181,7 @@ services:
         condition: service_healthy
     environment:
       BILLINGD_CONFIG: /etc/mako/billingd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/billingd.toml:/etc/mako/billingd.toml:ro
     restart: unless-stopped
@@ -187,6 +196,7 @@ services:
         condition: service_healthy
     environment:
       OUTPUTD_CONFIG: /etc/mako/outputd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/outputd.toml:/etc/mako/outputd.toml:ro
     restart: unless-stopped
@@ -201,6 +211,7 @@ services:
         condition: service_healthy
     environment:
       ACCOUNTINGD_CONFIG: /etc/mako/accountingd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/accountingd.toml:/etc/mako/accountingd.toml:ro
     restart: unless-stopped
@@ -215,6 +226,7 @@ services:
         condition: service_healthy
     environment:
       VERTRAGD_CONFIG: /etc/mako/vertragd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/vertragd.toml:/etc/mako/vertragd.toml:ro
     restart: unless-stopped
@@ -262,6 +274,7 @@ services:
         condition: service_healthy
     environment:
       AGENTD_CONFIG: /etc/mako/agentd.toml
+      MAKO_DEMO: "1"
     volumes:
       - ./deploy/demo/agentd.toml:/etc/mako/agentd.toml:ro
     restart: unless-stopped

@@ -57,7 +57,7 @@ async fn start(cmd: &mut Command, http: &Client, addr: SocketAddr) -> tokio::pro
 }
 
 #[tokio::test]
-async fn local_writer_excludes_daemon_check_and_migration_then_recovers_an_acknowledged_write() {
+async fn local_writer_excludes_daemon_and_check_then_recovers_an_acknowledged_write() {
     let tmp = tempfile::tempdir().unwrap();
     let real = tmp.path().join("store");
     let guard = makod::startup::lock_data_dir(&real).unwrap();
@@ -87,7 +87,7 @@ primary = true
         .unwrap()
         .local_addr()
         .unwrap();
-    for args in [&[][..], &["--check"], &["migrate"]] {
+    for args in [&[][..], &["--check"]] {
         let out = timeout(
             Duration::from_secs(20),
             makod(&cfg, &alias, addr).args(args).output(),
@@ -157,14 +157,16 @@ primary = true
         .unwrap();
     assert_eq!(recovered["display_name"], "Local writer reference");
     replacement.kill().await.unwrap();
-    for arg in ["migrate", "--check"] {
-        let out = makod(&cfg, &real, addr).arg(arg).output().await.unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
+    let out = makod(&cfg, &real, addr)
+        .arg("--check")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[cfg(unix)]

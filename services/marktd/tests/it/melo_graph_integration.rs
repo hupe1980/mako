@@ -504,6 +504,68 @@ async fn melo_patch_stammdaten_updates_typed_columns_only() {
     assert_eq!(after.version, before.version, "version untouched");
 }
 
+/// The NB's work list for the NeLo-ID names exactly the Strom Marktlokation of
+/// its own grid whose Netzlokation is missing today.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_marktlokation_without_a_netzlokation_is_listed() {
+    let (pool, _pg) = crate::test_pool().await;
+    const NB: &str = "9900357000004";
+    let am = time::macros::date!(2027 - 01 - 15);
+    for (malo, nb, sparte) in [
+        ("ohne", NB, "STROM"),
+        ("beendet", NB, "STROM"),
+        ("mit", NB, "STROM"),
+        ("umgekehrt", NB, "STROM"),
+        ("gas", NB, "GAS"),
+        ("fremd", "9900001000001", "STROM"),
+    ] {
+        sqlx::query(
+            "INSERT INTO malo_grid (malo_id, tenant, nb_mp_id, sparte) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(malo)
+        .bind(TENANT)
+        .bind(nb)
+        .bind(sparte)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (von, von_typ, nach, nach_typ, bis) in [
+        ("mit", "MALO", "E0000000001", "NELO", None),
+        ("E0000000001", "NELO", "umgekehrt", "MALO", None),
+        ("beendet", "MALO", "E0000000001", "NELO", Some(am)),
+    ] {
+        sqlx::query(
+            "INSERT INTO lokationszuordnungen (tenant, von_id, von_typ, nach_id, nach_typ, valid_to)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(TENANT)
+        .bind(von)
+        .bind(von_typ)
+        .bind(nach)
+        .bind(nach_typ)
+        .bind(bis)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let repo = PgNeLoRepository::new(pool);
+    let seite = repo
+        .malos_ohne_nelo(NB, TENANT, am, 0, 50)
+        .await
+        .expect("list");
+    let malos: Vec<_> = seite.items.iter().map(|m| m.malo_id.as_str()).collect();
+    assert_eq!(malos, ["beendet", "ohne"]);
+    assert_eq!(seite.total, 2);
+    // A page past the end is empty, whatever its number.
+    let weit = repo
+        .malos_ohne_nelo(NB, TENANT, am, u32::MAX, u32::MAX)
+        .await
+        .expect("list");
+    assert!(weit.items.is_empty());
+}
+
 /// A `LOC+Z18` Stammdatenänderung patches the typed NeLo Netzebene via
 /// `PgNeLoRepository::patch_stammdaten`.
 #[tokio::test]
@@ -570,7 +632,7 @@ async fn nelo_patch_stammdaten_updates_netzebene() {
 }
 
 /// The MeLo Stammdatenänderung's MSB-Zuordnung lands on the dated
-/// `melo_msb_zuordnungen` timeline via `PgMeloMsbRepository::assign_msb` — the path
+/// `melo_msb_zuordnungen` timeline via `PgMeloMsbRepository::assign_msb_with` — the path
 /// the `MESSLOKATION` apply writes to. A later assignment closes the earlier one.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
@@ -597,9 +659,15 @@ async fn melo_msb_zuordnung_from_stammdatenaenderung() {
     };
 
     // First MSB assignment effective the Änderungsdatum.
-    repo.assign_msb(TENANT, MELO, "9900111111111", d("20260101"))
-        .await
-        .expect("assign msb 1");
+    repo.assign_msb_with(
+        TENANT,
+        MELO,
+        "9900111111111",
+        d("20260101"),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("assign msb 1");
     assert_eq!(
         repo.find_msb_at(TENANT, MELO, d("20260201"))
             .await
@@ -609,9 +677,15 @@ async fn melo_msb_zuordnung_from_stammdatenaenderung() {
     );
 
     // A later Stammdatenänderung switches the serving MSB.
-    repo.assign_msb(TENANT, MELO, "9900222222222", d("20260601"))
-        .await
-        .expect("assign msb 2");
+    repo.assign_msb_with(
+        TENANT,
+        MELO,
+        "9900222222222",
+        d("20260601"),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("assign msb 2");
     assert_eq!(
         repo.find_msb_at(TENANT, MELO, d("20260701"))
             .await
@@ -738,7 +812,7 @@ async fn tr_patch_stammdaten_updates_fernschaltbarkeit() {
 
 /// A `LOC+Z19` SR Stammdatenänderung replaces the contracted
 /// `konfigurationsprodukte` (BO4E `Vec<Konfigurationsprodukt>`) via
-/// `PgSteuerbareRessourceRepository::replace_sr_konfigurationsprodukte`.
+/// `PgSteuerbareRessourceRepository::replace_sr_konfigurationsprodukte_tx`.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn sr_konfigurationsprodukte_replace() {
@@ -749,10 +823,15 @@ async fn sr_konfigurationsprodukte_replace() {
     const SR: &str = "SR000000000001";
 
     // Unknown SR → no-op (404 signal).
-    let applied = repo
-        .replace_sr_konfigurationsprodukte(SR, TENANT, serde_json::json!([]))
-        .await
-        .expect("replace absent SR");
+    let mut conn = pool.acquire().await.expect("connection");
+    let applied = PgSteuerbareRessourceRepository::replace_sr_konfigurationsprodukte_tx(
+        &mut conn,
+        SR,
+        TENANT,
+        serde_json::json!([]),
+    )
+    .await
+    .expect("replace absent SR");
     assert!(!applied, "no row → no-op");
 
     // Seed the SR with no products.
@@ -777,10 +856,14 @@ async fn sr_konfigurationsprodukte_replace() {
             "leistungskurvendefinition": "LK001"
         }
     ]);
-    let applied = repo
-        .replace_sr_konfigurationsprodukte(SR, TENANT, kp.clone())
-        .await
-        .expect("replace existing SR");
+    let applied = PgSteuerbareRessourceRepository::replace_sr_konfigurationsprodukte_tx(
+        &mut conn,
+        SR,
+        TENANT,
+        kp.clone(),
+    )
+    .await
+    .expect("replace existing SR");
     assert!(applied);
 
     let after = repo.find_sr(SR, TENANT).await.unwrap().unwrap();
@@ -869,6 +952,79 @@ async fn tranche_patch_stammdaten_updates_typed_columns() {
     let listed = repo.list_by_malo(MALO_A, TENANT, 0, 10).await.unwrap();
     assert_eq!(listed.total, 1);
     assert_eq!(before.version, 1);
+}
+
+/// The MaLo list is a page of the grid area: the total is the filter's, the
+/// key reaches the rest, and a role filter narrows which MaLos are listed
+/// without hiding a listed MaLo's other assignments.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn the_malo_list_is_paged_by_key_and_counts_every_match() {
+    use mako_markt::repository::{MaloFilter, Rollenzuordnung};
+    use time::macros::date;
+
+    const NB: &str = "9900357000004";
+    const LF: &str = "9900987654321";
+    let (pool, _pg) = crate::test_pool().await;
+    let repo = PgMaloRepository::new(pool.clone());
+    let role = |typ: &str, id: &str| Rollenzuordnung {
+        zuordnungstyp: typ.to_owned(),
+        rollencodenummer: id.to_owned(),
+        valid_from: date!(2026 - 01 - 01),
+        valid_to: None,
+    };
+    for (id, roles) in [
+        (MALO_A, vec![role("NB", NB), role("LF", LF)]),
+        (MALO_B, vec![role("NB", NB)]),
+    ] {
+        repo.upsert(
+            &malo_id(id),
+            Sparte::Strom,
+            &bo4e_malo(serde_json::json!({ "marktlokationsId": id })),
+            roles,
+            None,
+            "v202607.0.0",
+        )
+        .await
+        .expect("seed malo");
+    }
+
+    let at = date!(2026 - 10 - 01);
+    let page = |nach: Option<String>| MaloFilter {
+        nach,
+        limit: 1,
+        ..MaloFilter::default()
+    };
+    let first = repo.list(page(None), at).await.expect("first page");
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].malo_id, malo_id(MALO_B));
+    assert_eq!(first.gesamt, Some(2), "the total is the filter's");
+    let second = repo
+        .list(page(first.weiter), at)
+        .await
+        .expect("second page");
+    assert_eq!(second.items[0].malo_id, malo_id(MALO_A));
+    assert!(second.weiter.is_none(), "the last page names no next one");
+
+    let supplied = repo
+        .list(
+            MaloFilter {
+                zuordnungstyp: Some("LF".to_owned()),
+                rollencodenummer: Some(LF.to_owned()),
+                limit: 50,
+                ..MaloFilter::default()
+            },
+            at,
+        )
+        .await
+        .expect("filtered");
+    assert_eq!(supplied.gesamt, Some(1));
+    assert_eq!(supplied.items[0].malo_id, malo_id(MALO_A));
+    assert_eq!(
+        supplied.items[0].rollenzuordnung.len(),
+        2,
+        "the filter picks the MaLo, not which of its assignments are shown"
+    );
 }
 
 /// The MaLo PUT answers `201` exactly once, and the answer comes from the write.

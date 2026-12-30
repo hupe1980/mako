@@ -1704,6 +1704,27 @@ async fn aw_reduction_facts_are_recorded_inspected_and_lapse_correctly() {
         "the response must state the statutory rate: {body}"
     );
 
+    // The open-ended record covers generation up to 31.12.2026 and no later day,
+    // and one naming a later day is refused (§ 101 Abs. 1 Satz 1 EEG 2027).
+    for (tag, gilt) in [("2026-12-31", true), ("2027-01-01", false)] {
+        let pfad = format!("/api/v1/anlagen/P-API/aw-reduktionen?on={tag}");
+        let (_, body) = get_json(&app, &pfad).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let reduktionen = v["reduktionen"].as_array().expect("array");
+        assert_eq!(!reduktionen.is_empty(), gilt, "{tag}: {body}");
+    }
+    let (status, body) = post_json(
+        &app,
+        "/api/v1/anlagen/P-API/aw-reduktionen/regionalnachweis",
+        serde_json::json!({
+            "nachweis_ref": "HKNR-RN-2027",
+            "effective_from": "2026-06-01",
+            "effective_until": "2027-06-30"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
     // §54 Abs. 3 — record the missing Agri-PV Nutzungsnachweis.
     let (status, body) = post_json(
         &app,
@@ -2345,27 +2366,98 @@ async fn the_foerderende_alert_is_emitted_once_per_plant() {
     );
 
     // The dashboard view is deliberately unfiltered — it shows the whole window.
-    let all = einsd::pg::list_expiring(&pool, TENANT, 180)
+    let all = einsd::reads::list_expiring(&pool, TENANT, &Default::default())
         .await
         .expect("list");
-    assert_eq!(all.len(), 1);
+    assert_eq!(all.gesamt, 1);
 }
 
-/// §100 EEG — the Solarspitzengesetz opt-in changes nothing while § 101 Abs. 1
-/// reserves it.
-///
-/// The operator declares in Textform that §§ 51 and 51a shall apply; the
-/// declaration takes effect at the earliest at the end of the calendar year in
-/// which the iMSys goes in, and then the Bestandsanlage would forgo payment
-/// during negative prices and be paid 0,6 ct/kWh more for everything else. But
-/// § 101 Abs. 1 Satz 1 EEG 2023: „… und § 100 Absatz 35 und 47 dürfen erst nach
-/// der beihilferechtlichen Genehmigung durch die Europäische Kommission … angewandt
-/// werden" — so without a recorded approval January 2027 settles like December
-/// 2026. The approved branch is pinned in `eeg-billing`
-/// (`sect100_abs47_anwendbar_ab`).
+/// The three lists of plants that need a person are paged and count every
+/// match: a park of thousands is one page on the wire, the number beside it is
+/// the park's, and paging reaches each plant once.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn the_sect100_optin_starts_running_after_the_imsys_year() {
+async fn a_list_of_plants_is_a_page_and_counts_every_match() {
+    use einsd::reads::{HorizonQuery, PageQuery};
+    let (pool, _pg) = test_pool().await;
+    // Equal dates and equal sizes: the tr_id breaks the tie, so no plant is
+    // skipped or listed twice at a page boundary.
+    sqlx::query(
+        "INSERT INTO eeg_anlagen
+           (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
+            erzeugungsart, verguetungssatz_ct, settlement_model, foerderendedatum, einspeiser_id,
+            mastr_registriert)
+         SELECT 'TR-' || lpad(n::text, 3, '0'), $1, '51238696781',
+                CASE WHEN n % 2 = 0 THEN 2023 ELSE 2017 END, '2005-06-01', 10,
+                'SOLAR_AUFDACH', 8.11, 'VERGUETUNG', heute() + 30, 'EB-1', false
+           FROM generate_series(1, 120) n",
+    )
+    .bind(TENANT)
+    .execute(&pool)
+    .await
+    .expect("seed");
+
+    let mut lists: [Vec<String>; 3] = Default::default();
+    let mut nach: [Option<String>; 3] = Default::default();
+    for _ in 0..3 {
+        let expiring = einsd::reads::list_expiring(
+            &pool,
+            TENANT,
+            &HorizonQuery {
+                nach: nach[0].take(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("expiring");
+        let page = |nach: Option<String>| PageQuery { limit: None, nach };
+        let unsettled =
+            einsd::reads::list_unsettled_plants(&pool, TENANT, 2026, 10, &page(nach[1].take()))
+                .await
+                .expect("unsettled");
+        let mastr = einsd::reads::list_plants_without_mastr(&pool, TENANT, &page(nach[2].take()))
+            .await
+            .expect("without MaStR");
+        assert_eq!(
+            [expiring.gesamt, unsettled.gesamt, mastr.gesamt],
+            [120, 120, 120]
+        );
+        assert_eq!(
+            mastr.total_monthly_penalty_eur,
+            rust_decimal::dec!(6000),
+            "60 plants of 10 kW under the EEG 2023 at 10 EUR/kW, not one page's"
+        );
+        assert!(expiring.plants.len() <= 50);
+        nach = [expiring.weiter, unsettled.weiter, mastr.weiter];
+        lists[0].extend(expiring.plants.into_iter().map(|p| p.tr_id));
+        lists[1].extend(unsettled.plants.into_iter().map(|p| p.tr_id));
+        lists[2].extend(mastr.plants.into_iter().map(|p| p.tr_id));
+    }
+    assert_eq!(nach, [None, None, None]);
+    for list in &mut lists {
+        assert_eq!(list.len(), 120);
+        list.sort();
+        list.dedup();
+        assert_eq!(list.len(), 120, "each plant is listed once");
+    }
+
+    let refused = einsd::reads::list_expiring(
+        &pool,
+        TENANT,
+        &HorizonQuery {
+            nach: Some("TR-UNKNOWN".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(refused.is_err(), "an unknown cursor is no empty last page");
+}
+
+/// § 102 EEG 2027 — while the declaration runs, a Bestandsanlage forgoes the
+/// feed-in during negative prices and is paid 0,6 ct/kWh more for the rest.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_running_sect102_declaration_reprices_the_month() {
     use rust_decimal::dec;
     let (pool, _pg) = test_pool().await;
     // A 2019 plant: EEG 2017 regime, 6-hour rule, 500 kW exemption. At 300 kWp it
@@ -2384,7 +2476,7 @@ async fn the_sect100_optin_starts_running_after_the_imsys_year() {
     .await
     .expect("seed");
 
-    let settle = |year: i16, month: i16| {
+    let settle = |year: i16, month: i16, sect102_optin: bool| {
         let pool = pool.clone();
         async move {
             let anlage = einsd::pg::fetch_anlage(&pool, TENANT, "TR-OPTIN")
@@ -2401,6 +2493,7 @@ async fn the_sect100_optin_starts_running_after_the_imsys_year() {
                     einspeisemenge_kwh: Some(dec!(1000)),
                     kwh_during_negative_epex: Some(dec!(100)),
                     negative_price_quarter_hours: Some(96),
+                    sect102_optin,
                     jahresmarktwert_ct_kwh: Some(dec!(0)),
                     ..Default::default()
                 },
@@ -2414,32 +2507,15 @@ async fn the_sect100_optin_starts_running_after_the_imsys_year() {
         }
     };
 
-    // December 2026 — the iMSys is in, but the declaration does not run until the
-    // turn of the year.
-    let vorher = settle(2026, 12).await;
+    let ohne = settle(2027, 1, false).await;
     assert_eq!(
-        vorher.einspeisemenge_kwh,
-        Some(dec!(1000)),
-        "still the EEG 2017 regime: 300 kWp is under the 500 kW exemption"
-    );
-    assert_eq!(
-        vorher.settlement_eur,
+        ohne.settlement_eur,
         Some(dec!(80.00)),
-        "and still the unmodified rate"
+        "the EEG 2017 regime: 300 kWp is under the 500 kW exemption"
     );
-
-    // January 2027 — the declaration would run, but § 100 Abs. 47 is reserved.
-    let nachher = settle(2027, 1).await;
-    assert_eq!(
-        nachher.einspeisemenge_kwh,
-        Some(dec!(1000)),
-        "no approval: the EEG 2017 regime still applies, § 51 does not bite"
-    );
-    assert_eq!(
-        nachher.settlement_eur,
-        Some(dec!(80.00)),
-        "no approval: no 0,6 ct uplift"
-    );
+    // 900 kWh outside negative prices × (8,00 + 0,60) ct.
+    let mit = settle(2027, 2, true).await;
+    assert_eq!(mit.settlement_eur, Some(dec!(77.40)));
 }
 
 // ── §9 / §52 — compliance the registry can actually see ──────────────────────
@@ -2723,6 +2799,47 @@ async fn an_unnotified_veraeusserungsform_switch_is_charged() {
             .any(|v| v.typ == eeg_billing::SanktionsTyp::ZuordnungsWechselNichtGemeldet),
         "the unnotified switch must be detected: {verstoesse:?}"
     );
+
+    // A declared Nulleinspeisung owes neither § 9 nor § 21c from 2027, and only
+    // for the months it covers whole (§ 100 Abs. 10 EEG).
+    sqlx::query(
+        "UPDATE eeg_anlagen SET nulleinspeisung_erklaert_am = '2026-10-15',
+                nulleinspeisung_beendet_am = '2027-06-10',
+                sect9_fernsteuerbarkeit = false, sect9_begrenzung_60 = false
+          WHERE tr_id = 'TR-21C'",
+    )
+    .execute(&pool)
+    .await
+    .expect("declare");
+    let nulleinspeiser = einsd::pg::fetch_anlage(&pool, TENANT, "TR-21C")
+        .await
+        .expect("fetch")
+        .expect("plant exists");
+    for (billing_date, verstoesse) in [
+        (time::macros::date!(2026 - 12 - 01), 2),
+        (time::macros::date!(2027 - 01 - 01), 0),
+        (time::macros::date!(2027 - 05 - 01), 0),
+        (time::macros::date!(2027 - 06 - 01), 2),
+    ] {
+        let found = einsd::sect52::derive_pflichtverstoesse(
+            &nulleinspeiser,
+            &[],
+            einsd::sect52::Sect52Context {
+                billing_date,
+                ausfallverguetung: einsd::sect52::AusfallverguetungNutzung::default(),
+            },
+        );
+        assert_eq!(found.len(), verstoesse, "{billing_date}: {found:?}");
+    }
+    sqlx::query(
+        "UPDATE eeg_anlagen SET nulleinspeisung_erklaert_am = NULL,
+                nulleinspeisung_beendet_am = NULL,
+                sect9_fernsteuerbarkeit = true, sect9_begrenzung_60 = true
+          WHERE tr_id = 'TR-21C'",
+    )
+    .execute(&pool)
+    .await
+    .expect("reset");
 
     // Once the notification is recorded, the violation lapses.
     sqlx::query(
@@ -3318,8 +3435,8 @@ async fn the_sect44b_quote_spares_a_sect44_plant_and_no_other() {
 /// Nummer its two dates name: a Gebotstermin of 01.10.2025 awarded on
 /// 10.12.2025 is Nr. 3 (30 %), so a 28 % share keeps the claim. Without its
 /// Gebotstermin, or named by Nr. 3 and Nr. 4 at once (awarded in 2026), the
-/// cap is not decided and the period is refused — the award date alone used
-/// to stand in for the Gebotstermin.
+/// cap is not decided and the period is refused: the award date alone does not
+/// state the Gebotstermin. From 2027 one cap covers all three.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sect39i_cap_reads_the_gebotstermin_and_the_award_year() {
@@ -3348,7 +3465,7 @@ async fn the_sect39i_cap_reads_the_gebotstermin_and_the_award_year() {
         .await
         .unwrap_or_else(|e| panic!("seed {tr_id}: {e}"));
     }
-    let settle = |tr_id: &'static str| {
+    let settle = |tr_id: &'static str, jahr: i16| {
         let pool = pool.clone();
         async move {
             let anlage = einsd::pg::fetch_anlage(&pool, TENANT, tr_id)
@@ -3359,7 +3476,7 @@ async fn the_sect39i_cap_reads_the_gebotstermin_and_the_award_year() {
                 TENANT,
                 &anlage,
                 &regelbesteuert(),
-                2026,
+                jahr,
                 4,
                 einsd::pg::SettleOverrides {
                     einspeisemenge_kwh: Some(dec!(1000)),
@@ -3372,11 +3489,22 @@ async fn the_sect39i_cap_reads_the_gebotstermin_and_the_award_year() {
             einsd::pg::run_settlement(&mut tx, input).await
         }
     };
-    assert_eq!(settle("TR-NR3").await.expect("Nr. 3").status, "calculated");
+    assert_eq!(
+        settle("TR-NR3", 2026).await.expect("Nr. 3").status,
+        "calculated"
+    );
     for tr_id in ["TR-OHNE", "TR-BEIDE"] {
-        let err = settle(tr_id).await.expect_err(tr_id);
+        let err = settle(tr_id, 2026).await.expect_err(tr_id);
         assert!(einsd::settle::is_refusal(&err), "{tr_id}: {err:#}");
         assert!(format!("{err:#}").contains("§ 39i"), "{tr_id}: {err:#}");
+    }
+    // From 2027 the cap is 60 % whatever the dates say. What still needs the
+    // Gebotstermin is the § 51 cohort.
+    let err = settle("TR-OHNE", 2027).await.expect_err("no Gebotstermin");
+    assert!(!format!("{err:#}").contains("§ 39i"), "{err:#}");
+    for tr_id in ["TR-NR3", "TR-BEIDE"] {
+        let receipt = settle(tr_id, 2027).await.expect(tr_id);
+        assert_ne!(receipt.status, "kein_anspruch", "{tr_id}");
     }
 }
 

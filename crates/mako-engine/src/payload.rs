@@ -41,6 +41,41 @@ pub trait OutboundPayload: Serialize + DeserializeOwned {
     }
 }
 
+/// The most text one `FTX` carries: five DE 4440 components of `an..512` in its
+/// C108 (IFTSTA MIG 2.1 and ORDRSP MIG 1.4c, `SG25`/`SG2` `FTX`).
+pub const FTX_MAX: usize = 5 * 512;
+
+/// A text as an `FTX` DE 4440 carries it, in the UNOC repertoire the
+/// interchange declares — ISO 8859-1, which holds the umlauts but not the
+/// typographic quotes and dashes a person or a phone types. Those become their
+/// ASCII forms, a line break a space and anything else outside the repertoire
+/// `?`, so the message renders instead of being refused by the writer.
+///
+/// The length is the caller's: a text beyond [`FTX_MAX`] characters does not
+/// fit the segment.
+#[must_use]
+pub fn ftx_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '„' | '“' | '”' | '‚' | '‘' | '’' | '«' | '»' => out.push('"'),
+            '—' | '–' | '−' => out.push('-'),
+            '…' => out.push('.'),
+            '€' => out.push_str("EUR"),
+            c if c.is_control() => out.push(' '),
+            c if u32::from(c) < 0x100 => out.push(c),
+            _ => out.push('?'),
+        }
+    }
+    out
+}
+
+/// Whether [`ftx_text`] of `text` fits one `FTX`.
+#[must_use]
+pub fn fits_ftx(text: &str) -> bool {
+    ftx_text(text).chars().count() <= FTX_MAX
+}
+
 // ── APERAK ────────────────────────────────────────────────────────────────────
 
 /// A reviewed UTILMD retains its exact transaction and all validated AHB groups.
@@ -1231,6 +1266,9 @@ pub struct OrdrspPayload {
     /// `SG2 FTX+AAP` — the problem the tree requires named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antwort_freitext: Option<String>,
+    /// 19116 with `A09`: the individual Sperrkosten, `SG8 CUX` and `SG27`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub einzelkosten: Option<Einzelkosten>,
     /// `IMD` DE 7081 — the Leistung the answer echoes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leistung: Option<String>,
@@ -1268,6 +1306,71 @@ pub struct OrdrspPayload {
 
 impl OutboundPayload for OrdrspPayload {
     const MESSAGE_TYPE: &'static str = "ORDRSP";
+}
+
+/// The individual Sperrkosten a 19116 with `A09` announces (ORDRSP AHB 1.1b
+/// Kap. 4.3.1): the description in `SG27 FTX+ABO`, and the non-binding range
+/// in `MOA+Z02` Mindestbetrag and `MOA+Z03` Höchstbetrag where the NB can give
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Einzelkosten {
+    /// How the costs come about.
+    pub beschreibung: String,
+    /// The non-binding range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spanne: Option<Kostenspanne>,
+}
+
+/// A non-binding price range in EUR, each amount a decimal string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kostenspanne {
+    /// `MOA+Z02`.
+    pub mindestbetrag: String,
+    /// `MOA+Z03`.
+    pub hoechstbetrag: String,
+}
+
+/// An amount in whole cents, or `None` for one the wire does not admit: not
+/// negative and with at most two decimals (`[902]`, `[930]`).
+fn betrag_in_cent(betrag: &str) -> Option<u64> {
+    let (euro, cent) = betrag.split_once('.').unwrap_or((betrag, "0"));
+    let ziffern = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !ziffern(euro) || !ziffern(cent) || cent.len() > 2 {
+        return None;
+    }
+    let cent = format!("{cent:0<2}").parse::<u64>().ok()?;
+    euro.parse::<u64>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(cent)
+}
+
+impl Einzelkosten {
+    /// Whether the wire admits these costs.
+    ///
+    /// # Errors
+    ///
+    /// The description is empty, an amount is malformed, or the range is
+    /// upside down.
+    pub fn pruefen(&self) -> Result<(), String> {
+        if self.beschreibung.trim().is_empty() {
+            return Err("the individual Sperrkosten need a description (SG27 FTX+ABO)".into());
+        }
+        let Some(spanne) = &self.spanne else {
+            return Ok(());
+        };
+        let cent = |betrag: &str| {
+            betrag_in_cent(betrag).ok_or_else(|| {
+                format!("{betrag:?} is no amount of zero or more with at most two decimals")
+            })
+        };
+        if cent(&spanne.mindestbetrag)? > cent(&spanne.hoechstbetrag)? {
+            return Err("the Mindestbetrag exceeds the Höchstbetrag".into());
+        }
+        Ok(())
+    }
 }
 
 /// `SG3 NAD+Z22` — a Lieferadresse.
@@ -1392,6 +1495,9 @@ pub struct IftstaPayload {
     /// `DTM+137`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_date: Option<String>,
+    /// `SG15 STS` DE 9015 where the Anwendungsfall admits more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sts_kategorie: Option<String>,
     /// `SG15 STS` DE 4405 where the Anwendungsfall admits more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sts_code: Option<String>,
@@ -1413,18 +1519,19 @@ pub struct IftstaPayload {
     /// The Sparte whose day `zuordnungsbeginn` begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sparte: Option<crate::types::Sparte>,
-    /// `SG15 DTM+293` on 21036 — the instant the old devices were removed
-    /// (IFTSTA AHB 2.1 Kap. 6.5), to the minute.
+    /// `SG15 DTM+293` to the minute — on 21036 when the old devices were removed
+    /// (IFTSTA AHB 2.1 Kap. 6.5), on 21039 when the Sperrung or Entsperrung was
+    /// done (Kap. 7.2).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "time::serde::rfc3339::option"
     )]
-    pub ausbauzeitpunkt: Option<time::OffsetDateTime>,
+    pub fertigstellung: Option<time::OffsetDateTime>,
     /// `SG14 LOC+172` — the Messlokation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub melo: Option<String>,
-    /// `SG15 RFF+AVE` — the Marktlokation.
+    /// The Marktlokation: `SG14 LOC+172` on 21039, `SG15 RFF+AVE` elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub malo: Option<String>,
     /// `SG15 DTM+76` — the geplanter Umstellungszeitpunkt.
@@ -1834,6 +1941,30 @@ pub fn undeclared_key(message_type: &str, payload: &serde_json::Value) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a person types on a phone reaches the wire: every character of the
+    /// rendered text is in ISO 8859-1 and printable.
+    #[test]
+    fn a_typed_text_fits_the_interchange_repertoire() {
+        let typed = "Kunde sagte „nicht heute“ – 20 € offen…\nZähler geprüft ✓";
+        let wire = ftx_text(typed);
+        assert_eq!(
+            wire,
+            "Kunde sagte \"nicht heute\" - 20 EUR offen. Zähler geprüft ?"
+        );
+        assert!(
+            wire.chars()
+                .all(|c| u32::from(c) < 0x100 && !c.is_control())
+        );
+    }
+
+    /// The length counts the text as it is sent, not as it was typed.
+    #[test]
+    fn the_ftx_length_counts_the_rendered_text() {
+        assert!(fits_ftx(&"x".repeat(FTX_MAX)));
+        assert!(!fits_ftx(&"x".repeat(FTX_MAX + 1)));
+        assert!(!fits_ftx(&"€".repeat(FTX_MAX / 3 + 1)));
+    }
 
     #[test]
     fn a_kuendigungsfrist_and_its_termin_are_only_what_the_mig_admits() {

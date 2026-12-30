@@ -1,13 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import {
-  Button as AriaButton,
-  Label,
-  Radio,
-  RadioGroup,
-  TextArea,
-  TextField,
-} from "react-aria-components";
+import { Button as AriaButton, Label, TextArea, TextField } from "react-aria-components";
 import {
   aktion,
   type Entscheidbar,
@@ -18,14 +11,15 @@ import {
 } from "../app/aktionen";
 import { DIENST, nichtErreichbar } from "../app/dienste";
 import { FaktFelder } from "../app/FaktFelder";
+import { type FreigabenFilter, freigabenAbfrage } from "../app/freigabegrund";
 import { useImDrift } from "../app/imDrift";
 import { UEBERNEHMEN } from "../app/keys";
-import { ROLLEN, useRolle } from "../app/rollen";
+import { useRolle } from "../app/rollen";
 import type { Pruefvermerk, Vorschlag } from "../data/agent";
 import { Abgelehnt, SchonEntschieden } from "../data/freigabe";
 import type { Freigabe } from "../data/gen/processd";
-import { call } from "../data/mcp";
 import { useVerweigert, Verweigert } from "../data/verweigert";
+import { CodeWahl, Umschalter } from "../design/Auswahl";
 import { Gehalten } from "../design/Gehalten";
 import { Icon } from "../design/Icon";
 import { Notice, Panel } from "../design/Panel";
@@ -43,19 +37,14 @@ import { Fragen, VorschlagKarte } from "./Fragen";
 export const ROW =
   "flex cursor-default items-center gap-3 border-b border-separator px-4 py-3 last:border-b-0 data-[hovered]:bg-fill data-[selected]:bg-accent-fill data-[focus-visible]:-outline-offset-3";
 
-export function useFreigaben() {
+export function useFreigaben(filter: FreigabenFilter = {}) {
   const { rolle } = useRolle();
-  const marktrolle = ROLLEN[rolle].marktrolle;
-  return useQuery({
-    queryKey: [rolle, "processd", "list_pending_approvals", marktrolle],
-    queryFn: () => call("processd", "list_pending_approvals", { marktrolle }),
-    refetchInterval: 30_000,
-  });
+  return useQuery({ ...freigabenAbfrage(rolle, filter), refetchInterval: 30_000 });
 }
 
 /** The count the sidebar shows beside „Freigaben" — processd's, not a page's. */
 export function useFreigabenZahl(): number | undefined {
-  return useFreigaben().data?.count;
+  return useFreigaben().data?.gesamt;
 }
 
 // The rendering brings makod's message table; it loads with the first choice.
@@ -319,27 +308,18 @@ export function Entscheiden({
           <Gehalten text={gewaehlteAktion.gehalten} />
         ) : (
           <>
-            <RadioGroup
-              aria-label={k.entscheidung}
+            <Umschalter
+              label={k.entscheidung}
               value={gewaehlt}
               onChange={(v) => {
-                setAktion(v as "freigeben" | "ablehnen");
+                setAktion(v);
                 setCode(null);
               }}
-              orientation="horizontal"
-              className="flex gap-2"
-            >
-              {(["freigeben", "ablehnen"] as const).map((a) => (
-                <Radio
-                  key={a}
-                  value={a}
-                  isDisabled={a === "freigeben" ? !f.kann_freigeben : !f.kann_ablehnen}
-                  className="flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-accent-fill data-[selected]:text-accent"
-                >
-                  {a === "freigeben" ? k.freigeben : k.ablehnen}
-                </Radio>
-              ))}
-            </RadioGroup>
+              wahl={[
+                { id: "freigeben", text: k.freigeben, isDisabled: !f.kann_freigeben },
+                { id: "ablehnen", text: k.ablehnen, isDisabled: !f.kann_ablehnen },
+              ]}
+            />
 
             {gewaehlt === "freigeben" && f.art === "gehalten" && f.antwort && (
               <p className="m-0 text-body text-text">
@@ -349,21 +329,16 @@ export function Entscheiden({
             )}
 
             {brauchtCode && codes && (
-              <RadioGroup value={code} onChange={setCode} className="flex flex-col gap-1.5">
-                <Label className="text-caption text-text-2">
-                  {k.antwortcodeAus} <span>{codes.ebd}</span>
-                </Label>
-                {codes.codes.map((c) => (
-                  <Radio
-                    key={c.code}
-                    value={c.code}
-                    className="flex cursor-default items-start gap-3 rounded-control border border-separator px-3 py-2 data-[hovered]:bg-fill data-[selected]:border-accent"
-                  >
-                    <span className="text-body font-semibold text-text">{c.code}</span>
-                    <span className="text-body text-text-2">{c.bedeutung}</span>
-                  </Radio>
-                ))}
-              </RadioGroup>
+              <CodeWahl
+                label={
+                  <>
+                    {k.antwortcodeAus} <span>{codes.ebd}</span>
+                  </>
+                }
+                codes={codes.codes}
+                value={code}
+                onChange={setCode}
+              />
             )}
 
             {gewaehlteAktion?.fakten && gewaehlteAktion.fakten.length > 0 && (

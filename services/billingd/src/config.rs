@@ -1635,7 +1635,7 @@ mod dated_rate_tests {
         let r = cfg(serde_json::Value::Null)
             .try_regulatory_rates_for_period("STROM", from, to, None)
             .expect("uniform period");
-        let err = r.effective_stromsteuer(None).expect_err("2028 is unread");
+        let err = r.effective_stromsteuer().expect_err("2028 is unread");
         let msg = err.to_string();
         assert!(msg.contains("Stromsteuer") && msg.contains("2028"), "{msg}");
 
@@ -1650,7 +1650,7 @@ mod dated_rate_tests {
             filled
                 .try_regulatory_rates_for_period("STROM", from, to, None)
                 .expect("uniform period")
-                .effective_stromsteuer(None)
+                .effective_stromsteuer()
                 .unwrap(),
             dec!(2.05)
         );
@@ -1677,7 +1677,7 @@ mod dated_rate_tests {
             let r = c
                 .try_regulatory_rates_for_period("STROM", from, to, None)
                 .expect("one rate");
-            assert_eq!(r.effective_stromsteuer(None).unwrap(), ct);
+            assert_eq!(r.effective_stromsteuer().unwrap(), ct);
         }
     }
 

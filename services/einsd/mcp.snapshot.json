@@ -450,6 +450,8 @@
         "imesys_rollout_datum",
         "pilot_wind_basis",
         "sect51_optin_erklaert_am",
+        "nulleinspeisung_erklaert_am",
+        "nulleinspeisung_beendet_am",
         "verguetungsanspruch_ende_2020",
         "veraeusserungsform_notification_sent_at",
         "foerderung_alert_sent_at",
@@ -866,6 +868,22 @@
           ],
           "format": "date"
         },
+        "nulleinspeisung_erklaert_am": {
+          "description": "§ 3 Nr. 36b EEG — the day the Nulleinspeisung was declared.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "nulleinspeisung_beendet_am": {
+          "description": "The first day the plant no longer runs as a Nulleinspeiseanlage.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
         "verguetungsanspruch_ende_2020": {
           "description": "§ 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.",
           "type": [
@@ -1102,6 +1120,22 @@
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "limit": {
+          "description": "At most this many plants (default 50, at most 200).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "nach": {
+          "description": "The `weiter` of the previous page.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -1109,531 +1143,43 @@
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
-        "AnlageRow": {
-          "description": "Stored plant record returned by GET endpoints.",
+        "AnlageZeile": {
+          "description": "One plant of a list; `get_plant` answers the whole record.",
           "type": "object",
           "properties": {
             "tr_id": {
               "type": "string"
             },
-            "tenant": {
-              "type": "string"
-            },
             "malo_id": {
               "type": "string"
             },
-            "feed_in_contract": {
-              "description": "Qualified feed-in contract reference, when the plant is settled under a contract.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "melo_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "eeg_gesetz": {
-              "type": "integer",
-              "format": "int16",
-              "minimum": -32768,
-              "maximum": 32767
-            },
-            "inbetriebnahme": {
-              "type": "string",
-              "format": "date"
+            "erzeugungsart": {
+              "type": "string"
             },
             "leistung_kwp": {
               "type": "string",
               "format": "decimal"
             },
-            "erzeugungsart": {
-              "type": "string"
-            },
-            "verguetungssatz_ct": {
-              "type": "string",
-              "format": "decimal"
-            },
-            "verguetungsform": {
-              "type": "string"
-            },
             "foerderendedatum": {
-              "description": "The EEG Förderende, or `NULL` for a plant that has none.\n\n§ 25 Abs. 1 EEG 2023 dates the EEG claim in years. § 8 KWKG does not: it\nmeasures the Zuschlag in Vollbenutzungsstunden (Abs. 1–3) and caps each\ncalendar year separately (Abs. 4), and both are counters against\ngeneration. A KWK plant therefore has no calendar Förderende and this is\n`NULL` for it — `kwk_max_kwh` is what ends its Zuschlag.",
               "type": [
                 "string",
                 "null"
               ],
               "format": "date"
-            },
-            "settlement_model": {
-              "type": "string"
-            },
-            "direktvermarktung": {
-              "type": "boolean"
-            },
-            "direktverm_aw_ct": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "direktverm_mp_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "mieter_zuschlag_ct": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "ausschreibungs_zuschlag_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "ist_repowering": {
-              "type": "boolean"
-            },
-            "ursprungs_inbetriebnahme": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "repowering_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "parent_tr_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "kwk_anlagenart": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "kwk_verwendung": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "kwk_bmwk_feststellung": {
-              "description": "§ 7 Abs. 1 Satz 2 KWKG — whether the BMWK Feststellung is published.",
-              "type": "boolean"
-            },
-            "kwk_bimschg_genehmigung": {
-              "description": "§ 6 Abs. 1 Satz 1 Nr. 1 lit. c aa KWKG — BImSchG-Genehmigung erteilt am.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "kwk_verbindliche_bestellung": {
-              "description": "§ 6 Abs. 1 Satz 1 Nr. 1 lit. c bb KWKG — verbindliche Bestellung am.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "kwk_kostenanteil": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "kwk_foerderdauer_h": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int32"
-            },
-            "kwk_strom_kwh_gesamt": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "kwk_kwh_jahr": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "kwk_kwh_jahr_year": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int16",
-              "minimum": -32768,
-              "maximum": 32767
-            },
-            "flex_leistung_kw": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "flex_praemie_ct_kwh": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "status": {
-              "type": "string"
-            },
-            "mastr_registriert": {
-              "type": "boolean"
-            },
-            "mastr_nummer": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "mastr_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "einspeiser_id": {
-              "description": "The operator behind the plant (`einspeiser.einspeiser_id`).",
-              "type": "string"
-            },
-            "notes": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "inbetriebnahme_typ": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "wind_guetegrad": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "wind_korrekturfaktor": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "wind_guetefaktor_reevaluations": {
-              "description": "A JSON array of `eeg_billing::wind::GuetefaktorReeval` objects; their fields are that crate's and are\nnot described here.",
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            "fernsteuerbarkeit_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "sect9_fernsteuerbarkeit": {
-              "description": "§ 9 Abs. 2 Satz 1 Nr. 1 / Nr. 2 lit. a — ferngesteuerte Reduzierung.",
-              "type": "boolean"
-            },
-            "sect9_begrenzung_60": {
-              "description": "§ 9 Abs. 2 Satz 1 Nr. 2 lit. b / Nr. 3 — 60 % Wirkleistungsbegrenzung.",
-              "type": "boolean"
-            },
-            "wechselrichterleistung_va": {
-              "description": "Wechselrichterleistung in VA, for the Abs. 2 Satz 4 Steckersolar carve-out.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "settlement_state": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "is_biogas_sect51b": {
-              "type": "boolean"
-            },
-            "zuschlagswert_ct": {
-              "description": "§22 EEG 2023 — the awarded anzulegender Wert (ct/kWh).",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "zuschlag_datum": {
-              "description": "Date of the BNetzA award notification.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "gebotstermin": {
-              "description": "Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023).",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "ist_innovationsausschreibung": {
-              "description": "§39n EEG 2023 — Innovationsausschreibung.",
-              "type": "boolean"
-            },
-            "ist_buergerenergie": {
-              "description": "§22b EEG 2023 — Bürgerenergiegesellschaft (§3 Nr. 15).",
-              "type": "boolean"
-            },
-            "zuschlag_erloeschen_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "mastr_violation_start": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "speicher_option": {
-              "description": "§ 19 Abs. 3b / 3c EEG 2023 — `KEINE` | `ABGRENZUNG` | `PAUSCHAL`. Anlage 1\nNr. 2 Satz 3 moves a plant claiming either option onto the\nJahresmarktwert whatever its vintage.",
-              "type": "string"
-            },
-            "last_veraeusserungsform_switch": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "negative_price_qh_gesamt": {
-              "type": "integer",
-              "format": "int64"
-            },
-            "capacity_blocks": {
-              "description": "A JSON array of `eeg_billing::CapacityBlock` objects; their fields are that crate's and are\nnot described here.",
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            "biomasse_hauptbrennstoff": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "biomasse_guelle_anteil": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "biomasse_getreide_mais_anteil": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "biogas_quota_kwh_ytd": {
-              "type": "string",
-              "format": "decimal"
-            },
-            "biogas_quota_ytd_year": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int16",
-              "minimum": -32768,
-              "maximum": 32767
-            },
-            "imesys_rollout_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "pilot_wind_basis": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "sect51_optin_erklaert_am": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "verguetungsanspruch_ende_2020": {
-              "description": "§ 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.",
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "veraeusserungsform_notification_sent_at": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time"
-            },
-            "foerderung_alert_sent_at": {
-              "description": "When the 180-day Förderende alert was emitted; NULL until it is.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time"
-            },
-            "created_at": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "updated_at": {
-              "type": "string",
-              "format": "date-time"
             }
           },
           "required": [
             "tr_id",
-            "tenant",
             "malo_id",
-            "feed_in_contract",
-            "melo_id",
-            "eeg_gesetz",
-            "inbetriebnahme",
-            "leistung_kwp",
             "erzeugungsart",
-            "verguetungssatz_ct",
-            "verguetungsform",
-            "foerderendedatum",
-            "settlement_model",
-            "direktvermarktung",
-            "direktverm_aw_ct",
-            "direktverm_mp_id",
-            "mieter_zuschlag_ct",
-            "ausschreibungs_zuschlag_id",
-            "ist_repowering",
-            "ursprungs_inbetriebnahme",
-            "repowering_datum",
-            "parent_tr_id",
-            "kwk_anlagenart",
-            "kwk_verwendung",
-            "kwk_bmwk_feststellung",
-            "kwk_bimschg_genehmigung",
-            "kwk_verbindliche_bestellung",
-            "kwk_kostenanteil",
-            "kwk_foerderdauer_h",
-            "kwk_strom_kwh_gesamt",
-            "kwk_kwh_jahr",
-            "kwk_kwh_jahr_year",
-            "flex_leistung_kw",
-            "flex_praemie_ct_kwh",
-            "status",
-            "mastr_registriert",
-            "mastr_nummer",
-            "mastr_datum",
-            "einspeiser_id",
-            "notes",
-            "inbetriebnahme_typ",
-            "wind_guetegrad",
-            "wind_korrekturfaktor",
-            "wind_guetefaktor_reevaluations",
-            "fernsteuerbarkeit_datum",
-            "sect9_fernsteuerbarkeit",
-            "sect9_begrenzung_60",
-            "wechselrichterleistung_va",
-            "settlement_state",
-            "is_biogas_sect51b",
-            "zuschlagswert_ct",
-            "zuschlag_datum",
-            "gebotstermin",
-            "ist_innovationsausschreibung",
-            "ist_buergerenergie",
-            "zuschlag_erloeschen_datum",
-            "mastr_violation_start",
-            "speicher_option",
-            "last_veraeusserungsform_switch",
-            "negative_price_qh_gesamt",
-            "capacity_blocks",
-            "biomasse_hauptbrennstoff",
-            "biomasse_guelle_anteil",
-            "biomasse_getreide_mais_anteil",
-            "biogas_quota_kwh_ytd",
-            "biogas_quota_ytd_year",
-            "imesys_rollout_datum",
-            "pilot_wind_basis",
-            "sect51_optin_erklaert_am",
-            "verguetungsanspruch_ende_2020",
-            "veraeusserungsform_notification_sent_at",
-            "foerderung_alert_sent_at",
-            "created_at",
-            "updated_at"
+            "leistung_kwp",
+            "foerderendedatum"
           ]
         }
       },
       "required": [
         "horizon_days",
-        "count",
+        "gesamt",
         "plants"
       ],
       "type": "object",
@@ -1642,16 +1188,23 @@
           "type": "integer",
           "format": "int32"
         },
-        "count": {
+        "gesamt": {
+          "description": "How many plants match, on this page or not.",
           "type": "integer",
-          "format": "uint",
-          "minimum": 0
+          "format": "int64"
         },
         "plants": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/AnlageRow"
+            "$ref": "#/$defs/AnlageZeile"
           }
+        },
+        "weiter": {
+          "description": "Pass as `nach` for the next page; absent on the last.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }
@@ -1714,8 +1267,27 @@
       "openWorldHint": false
     },
     "inputSchema": {
-      "type": "object",
-      "properties": {}
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "description": "At most this many plants (default 50, at most 200).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "nach": {
+          "description": "The `weiter` of the previous page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1768,20 +1340,20 @@
         }
       },
       "required": [
-        "count",
+        "gesamt",
         "total_monthly_penalty_eur",
         "plants",
         "regulatory_note"
       ],
       "type": "object",
       "properties": {
-        "count": {
+        "gesamt": {
+          "description": "How many plants match, on this page or not.",
           "type": "integer",
-          "format": "uint",
-          "minimum": 0
+          "format": "int64"
         },
         "total_monthly_penalty_eur": {
-          "description": "The sum of `monthly_penalty_eur` over the plants that owe one.",
+          "description": "The sum of `monthly_penalty_eur` over every matching plant that owes\none, on this page or not.",
           "type": "string",
           "format": "decimal"
         },
@@ -1790,6 +1362,13 @@
           "items": {
             "$ref": "#/$defs/AnlageOhneMastr"
           }
+        },
+        "weiter": {
+          "description": "Pass as `nach` for the next page; absent on the last.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "regulatory_note": {
           "type": "string"
@@ -2028,538 +1607,66 @@
           "format": "int16",
           "minimum": -32768,
           "maximum": 32767
+        },
+        "limit": {
+          "description": "At most this many plants (default 50, at most 200).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "nach": {
+          "description": "The `weiter` of the previous page.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
-        "AnlageRow": {
-          "description": "Stored plant record returned by GET endpoints.",
+        "AnlageZeile": {
+          "description": "One plant of a list; `get_plant` answers the whole record.",
           "type": "object",
           "properties": {
             "tr_id": {
               "type": "string"
             },
-            "tenant": {
-              "type": "string"
-            },
             "malo_id": {
               "type": "string"
             },
-            "feed_in_contract": {
-              "description": "Qualified feed-in contract reference, when the plant is settled under a contract.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "melo_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "eeg_gesetz": {
-              "type": "integer",
-              "format": "int16",
-              "minimum": -32768,
-              "maximum": 32767
-            },
-            "inbetriebnahme": {
-              "type": "string",
-              "format": "date"
+            "erzeugungsart": {
+              "type": "string"
             },
             "leistung_kwp": {
               "type": "string",
               "format": "decimal"
             },
-            "erzeugungsart": {
-              "type": "string"
-            },
-            "verguetungssatz_ct": {
-              "type": "string",
-              "format": "decimal"
-            },
-            "verguetungsform": {
-              "type": "string"
-            },
             "foerderendedatum": {
-              "description": "The EEG Förderende, or `NULL` for a plant that has none.\n\n§ 25 Abs. 1 EEG 2023 dates the EEG claim in years. § 8 KWKG does not: it\nmeasures the Zuschlag in Vollbenutzungsstunden (Abs. 1–3) and caps each\ncalendar year separately (Abs. 4), and both are counters against\ngeneration. A KWK plant therefore has no calendar Förderende and this is\n`NULL` for it — `kwk_max_kwh` is what ends its Zuschlag.",
               "type": [
                 "string",
                 "null"
               ],
               "format": "date"
-            },
-            "settlement_model": {
-              "type": "string"
-            },
-            "direktvermarktung": {
-              "type": "boolean"
-            },
-            "direktverm_aw_ct": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "direktverm_mp_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "mieter_zuschlag_ct": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "ausschreibungs_zuschlag_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "ist_repowering": {
-              "type": "boolean"
-            },
-            "ursprungs_inbetriebnahme": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "repowering_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "parent_tr_id": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "kwk_anlagenart": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "kwk_verwendung": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "kwk_bmwk_feststellung": {
-              "description": "§ 7 Abs. 1 Satz 2 KWKG — whether the BMWK Feststellung is published.",
-              "type": "boolean"
-            },
-            "kwk_bimschg_genehmigung": {
-              "description": "§ 6 Abs. 1 Satz 1 Nr. 1 lit. c aa KWKG — BImSchG-Genehmigung erteilt am.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "kwk_verbindliche_bestellung": {
-              "description": "§ 6 Abs. 1 Satz 1 Nr. 1 lit. c bb KWKG — verbindliche Bestellung am.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "kwk_kostenanteil": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "kwk_foerderdauer_h": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int32"
-            },
-            "kwk_strom_kwh_gesamt": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "kwk_kwh_jahr": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "kwk_kwh_jahr_year": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int16",
-              "minimum": -32768,
-              "maximum": 32767
-            },
-            "flex_leistung_kw": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "flex_praemie_ct_kwh": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "status": {
-              "type": "string"
-            },
-            "mastr_registriert": {
-              "type": "boolean"
-            },
-            "mastr_nummer": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "mastr_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "einspeiser_id": {
-              "description": "The operator behind the plant (`einspeiser.einspeiser_id`).",
-              "type": "string"
-            },
-            "notes": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "inbetriebnahme_typ": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "wind_guetegrad": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "wind_korrekturfaktor": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "wind_guetefaktor_reevaluations": {
-              "description": "A JSON array of `eeg_billing::wind::GuetefaktorReeval` objects; their fields are that crate's and are\nnot described here.",
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            "fernsteuerbarkeit_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "sect9_fernsteuerbarkeit": {
-              "description": "§ 9 Abs. 2 Satz 1 Nr. 1 / Nr. 2 lit. a — ferngesteuerte Reduzierung.",
-              "type": "boolean"
-            },
-            "sect9_begrenzung_60": {
-              "description": "§ 9 Abs. 2 Satz 1 Nr. 2 lit. b / Nr. 3 — 60 % Wirkleistungsbegrenzung.",
-              "type": "boolean"
-            },
-            "wechselrichterleistung_va": {
-              "description": "Wechselrichterleistung in VA, for the Abs. 2 Satz 4 Steckersolar carve-out.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "settlement_state": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "is_biogas_sect51b": {
-              "type": "boolean"
-            },
-            "zuschlagswert_ct": {
-              "description": "§22 EEG 2023 — the awarded anzulegender Wert (ct/kWh).",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "zuschlag_datum": {
-              "description": "Date of the BNetzA award notification.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "gebotstermin": {
-              "description": "Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023).",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "ist_innovationsausschreibung": {
-              "description": "§39n EEG 2023 — Innovationsausschreibung.",
-              "type": "boolean"
-            },
-            "ist_buergerenergie": {
-              "description": "§22b EEG 2023 — Bürgerenergiegesellschaft (§3 Nr. 15).",
-              "type": "boolean"
-            },
-            "zuschlag_erloeschen_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "mastr_violation_start": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "speicher_option": {
-              "description": "§ 19 Abs. 3b / 3c EEG 2023 — `KEINE` | `ABGRENZUNG` | `PAUSCHAL`. Anlage 1\nNr. 2 Satz 3 moves a plant claiming either option onto the\nJahresmarktwert whatever its vintage.",
-              "type": "string"
-            },
-            "last_veraeusserungsform_switch": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "negative_price_qh_gesamt": {
-              "type": "integer",
-              "format": "int64"
-            },
-            "capacity_blocks": {
-              "description": "A JSON array of `eeg_billing::CapacityBlock` objects; their fields are that crate's and are\nnot described here.",
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            },
-            "biomasse_hauptbrennstoff": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "biomasse_guelle_anteil": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "biomasse_getreide_mais_anteil": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "decimal"
-            },
-            "biogas_quota_kwh_ytd": {
-              "type": "string",
-              "format": "decimal"
-            },
-            "biogas_quota_ytd_year": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int16",
-              "minimum": -32768,
-              "maximum": 32767
-            },
-            "imesys_rollout_datum": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "pilot_wind_basis": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "sect51_optin_erklaert_am": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date"
-            },
-            "verguetungsanspruch_ende_2020": {
-              "description": "§ 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.",
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "veraeusserungsform_notification_sent_at": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time"
-            },
-            "foerderung_alert_sent_at": {
-              "description": "When the 180-day Förderende alert was emitted; NULL until it is.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time"
-            },
-            "created_at": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "updated_at": {
-              "type": "string",
-              "format": "date-time"
             }
           },
           "required": [
             "tr_id",
-            "tenant",
             "malo_id",
-            "feed_in_contract",
-            "melo_id",
-            "eeg_gesetz",
-            "inbetriebnahme",
-            "leistung_kwp",
             "erzeugungsart",
-            "verguetungssatz_ct",
-            "verguetungsform",
-            "foerderendedatum",
-            "settlement_model",
-            "direktvermarktung",
-            "direktverm_aw_ct",
-            "direktverm_mp_id",
-            "mieter_zuschlag_ct",
-            "ausschreibungs_zuschlag_id",
-            "ist_repowering",
-            "ursprungs_inbetriebnahme",
-            "repowering_datum",
-            "parent_tr_id",
-            "kwk_anlagenart",
-            "kwk_verwendung",
-            "kwk_bmwk_feststellung",
-            "kwk_bimschg_genehmigung",
-            "kwk_verbindliche_bestellung",
-            "kwk_kostenanteil",
-            "kwk_foerderdauer_h",
-            "kwk_strom_kwh_gesamt",
-            "kwk_kwh_jahr",
-            "kwk_kwh_jahr_year",
-            "flex_leistung_kw",
-            "flex_praemie_ct_kwh",
-            "status",
-            "mastr_registriert",
-            "mastr_nummer",
-            "mastr_datum",
-            "einspeiser_id",
-            "notes",
-            "inbetriebnahme_typ",
-            "wind_guetegrad",
-            "wind_korrekturfaktor",
-            "wind_guetefaktor_reevaluations",
-            "fernsteuerbarkeit_datum",
-            "sect9_fernsteuerbarkeit",
-            "sect9_begrenzung_60",
-            "wechselrichterleistung_va",
-            "settlement_state",
-            "is_biogas_sect51b",
-            "zuschlagswert_ct",
-            "zuschlag_datum",
-            "gebotstermin",
-            "ist_innovationsausschreibung",
-            "ist_buergerenergie",
-            "zuschlag_erloeschen_datum",
-            "mastr_violation_start",
-            "speicher_option",
-            "last_veraeusserungsform_switch",
-            "negative_price_qh_gesamt",
-            "capacity_blocks",
-            "biomasse_hauptbrennstoff",
-            "biomasse_guelle_anteil",
-            "biomasse_getreide_mais_anteil",
-            "biogas_quota_kwh_ytd",
-            "biogas_quota_ytd_year",
-            "imesys_rollout_datum",
-            "pilot_wind_basis",
-            "sect51_optin_erklaert_am",
-            "verguetungsanspruch_ende_2020",
-            "veraeusserungsform_notification_sent_at",
-            "foerderung_alert_sent_at",
-            "created_at",
-            "updated_at"
+            "leistung_kwp",
+            "foerderendedatum"
           ]
         }
       },
       "required": [
         "billing_year",
         "billing_month",
-        "unsettled_count",
+        "gesamt",
         "plants"
       ],
       "type": "object",
@@ -2576,16 +1683,23 @@
           "minimum": -32768,
           "maximum": 32767
         },
-        "unsettled_count": {
+        "gesamt": {
+          "description": "How many plants match, on this page or not.",
           "type": "integer",
-          "format": "uint",
-          "minimum": 0
+          "format": "int64"
         },
         "plants": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/AnlageRow"
+            "$ref": "#/$defs/AnlageZeile"
           }
+        },
+        "weiter": {
+          "description": "Pass as `nach` for the next page; absent on the last.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }

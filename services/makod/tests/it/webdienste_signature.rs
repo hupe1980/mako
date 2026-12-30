@@ -15,12 +15,13 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use base64::Engine as _;
 use tower::ServiceExt as _;
 
 use makod::webdienste::{self, MakodApiHandler};
 
-use crate::support::{WEBDIENSTE_CALLER_CERT as CALLER_CERT, WEBDIENSTE_CALLER_KEY as CALLER_KEY};
+use crate::support::{
+    WEBDIENSTE_CALLER_KEY as CALLER_KEY, webdienste_caller_cert, webdienste_signers,
+};
 
 const TENANT: &str = "9900357000004";
 const CALLER: &str = "9900001000001";
@@ -48,6 +49,7 @@ async fn app() -> axum::Router {
         None,
         1024 * 1024,
         true,
+        webdienste_signers(),
     )
 }
 
@@ -71,9 +73,7 @@ fn signed_with(key_pem: &str, initial_tx: Option<&str>) -> Request<Body> {
         &key,
     )
     .expect("sign");
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(CALLER_CERT)
-        .expect("fixture");
+    let der = webdienste_caller_cert(CALLER);
     let mut req = Request::builder()
         .method("POST")
         .uri(PATH)
@@ -141,6 +141,38 @@ async fn an_unsigned_request_is_refused() {
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// The signature verifies under the certificate the request names in both cases;
+/// what is wrong is the certificate: self-made, or another Marktpartner's.
+#[tokio::test]
+async fn a_signer_that_is_not_the_caller_under_the_sm_pki_is_refused() {
+    use asx::testkit::pki::{KeyAlg, TestCa};
+    let own_ca = TestCa::new("SM-Root", KeyAlg::EcBrainpoolP256r1);
+    let self_made = own_ca.issue_with_options(
+        CALLER,
+        KeyAlg::EcBrainpoolP256r1,
+        asx::testkit::pki::IssueOptions {
+            key_pem: Some(CALLER_KEY.as_bytes().to_vec()),
+            ..Default::default()
+        },
+    );
+    let self_made = makod::transport::sm_pki::pem_certificates(
+        std::str::from_utf8(&self_made.cert_pem).expect("PEM"),
+    )
+    .expect("one certificate")
+    .remove(0);
+    for der in [self_made, webdienste_caller_cert("9900001000002")] {
+        let mut req = signed(CALLER_KEY);
+        req.headers_mut().insert(
+            "x-bdew-cert",
+            energy_api::transport::content_security::cert_header_value(&der)
+                .parse()
+                .expect("header"),
+        );
+        let res = app().await.oneshot(req).await.expect("service call");
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
 #[tokio::test]
 async fn a_forged_signature_is_refused() {
     let res = app()
@@ -193,7 +225,9 @@ async fn a_valid_signature_reaches_the_handler() {
 /// request fail the receiver's check.
 #[test]
 fn the_signing_pair_must_belong_together() {
-    let pem = format!("-----BEGIN CERTIFICATE-----\n{CALLER_CERT}\n-----END CERTIFICATE-----\n");
+    use base64::Engine as _;
+    let der = base64::engine::general_purpose::STANDARD.encode(webdienste_caller_cert(CALLER));
+    let pem = format!("-----BEGIN CERTIFICATE-----\n{der}\n-----END CERTIFICATE-----\n");
     assert!(webdienste::ContentSigning::from_pem(CALLER_KEY, &pem).is_ok());
     assert!(webdienste::ContentSigning::from_pem(OTHER_KEY, &pem).is_err());
 }

@@ -15,6 +15,7 @@
 //!   whose content is refused (an unknown Sparte) are skipped, and the committed
 //!   offset moves beyond them; a refusal that aborted the poll loop instead
 //!   would redeliver it forever and hold back every record behind it.
+//! - **A repaired ACL resumes ingest** — a refused topic is retried.
 //! - **The same V-rules as the REST doors** — a negative interval is stored
 //!   with its warning.
 
@@ -207,4 +208,61 @@ async fn check_ingest(version: KafkaVersion, join: ApiKey) {
         ["kafka-ingest"],
         "the negative interval went through the V-rules and raised exactly one warning"
     );
+}
+
+/// A topic the broker refuses to serve is retried until the ACL is granted:
+/// ingest that ends at the first refusal stays silent after the operator has
+/// repaired the grant.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_granted_read_acl_resumes_ingest() {
+    use krafka::admin::AclOperation;
+
+    let (repo, _pool, _pg, _wh) = setup().await;
+    let broker = FakeBroker::start().await.expect("fake broker");
+    broker.create_topic(TOPIC, 1);
+    let kafka = broker.kafka().connect().await.expect("connect");
+    let producer = kafka.producer().build().await.expect("producer");
+    let sent = producer
+        .send(signed("unreadable", b"{ this is not json".to_vec()))
+        .await
+        .expect("produce");
+    producer.close().await.expect("producer close");
+    let only_describe = [AclOperation::Describe].into_iter().collect();
+    assert!(broker.set_topic_authorized_operations(TOPIC, Some(only_describe)));
+
+    let cfg = edmd::config::KafkaIngestConfig {
+        message_hmac_secret: Some(SECRET.into()),
+        enabled: true,
+        bootstrap_servers: broker.bootstrap_servers(),
+        topic: TOPIC.to_owned(),
+        group_id: GROUP.to_owned(),
+        poll_ms: 200,
+    };
+    let shutdown = CancellationToken::new();
+    edmd::kafka_ingest::spawn(cfg, repo, TENANT.to_owned(), shutdown.clone());
+
+    let until = |what: &'static str, done: fn(&FakeBroker) -> bool| {
+        let broker = &broker;
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while !done(broker) {
+                assert!(tokio::time::Instant::now() < deadline, "{what}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    until("the consumer never fetched", |b| {
+        b.request_count(ApiKey::Fetch) > 0
+    })
+    .await;
+    assert_eq!(broker.committed_offset(GROUP, TOPIC, 0), None);
+
+    assert!(broker.set_topic_authorized_operations(TOPIC, None));
+    assert_eq!(sent.offset, 0);
+    until("ingest did not resume after the grant", |b| {
+        b.committed_offset(GROUP, TOPIC, 0) == Some(1)
+    })
+    .await;
+    shutdown.cancel();
 }

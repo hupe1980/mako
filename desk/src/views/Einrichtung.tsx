@@ -16,7 +16,8 @@ import { Kbd } from "../design/Kbd";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
 import { SourceChip } from "../design/SourceChip";
-import { eintrag, katalog, useT } from "../i18n";
+import { eintrag, useWorte, worteVon } from "../i18n";
+import { EINRICHTUNG } from "../i18n/ansichten/einrichtung";
 import { Befragung, FRAGE_ZUM_BEREICH, zurFrage } from "./Befragung";
 import { QuickLook } from "./QuickLook";
 
@@ -25,9 +26,9 @@ import { QuickLook } from "./QuickLook";
  * checklist across its services, then the Probelauf of a first message.
  */
 export function EinrichtungView() {
-  const t = useT();
+  const w = useWorte(EINRICHTUNG);
   return (
-    <Page width="work" title={t.einrichtung.titel} subtitle={t.einrichtung.untertitel}>
+    <Page width="work" title={w.titel} subtitle={w.untertitel}>
       <Bereitschaft />
       <Befragung />
       <Probelauf />
@@ -47,8 +48,8 @@ const TAKT = 15_000;
  * deployment's services and decides every colour; the Desk shows them.
  */
 export function Bereitschaft() {
-  const t = useT();
-  const c = t.einrichtung.checkliste;
+  const w = useWorte(EINRICHTUNG);
+  const c = w.checkliste;
   const { rolle } = useRolle();
   const q = useQuery({
     queryKey: [rolle, "makod", "einrichtung_checkliste"],
@@ -84,8 +85,8 @@ export function Bereitschaft() {
 }
 
 function ChecklisteFehler({ error }: { error: Error }) {
-  const t = useT();
-  const c = t.einrichtung.checkliste;
+  const w = useWorte(EINRICHTUNG);
+  const c = w.checkliste;
   if (error instanceof ToolRefusal)
     return <Notice tone="refusal" title={c.abgewiesen} raw={error.message} />;
   return (
@@ -99,8 +100,8 @@ function ChecklisteFehler({ error }: { error: Error }) {
 
 /** The checklist as makod answered it; an answer of another shape is shown verbatim. */
 export function ChecklisteAnzeige({ liste }: { liste: Checkliste }) {
-  const t = useT();
-  const c = t.einrichtung.checkliste;
+  const w = useWorte(EINRICHTUNG);
+  const c = w.checkliste;
   if (!Array.isArray(liste?.punkte) || !Array.isArray(liste?.dienste))
     return <Roh titel={c.unbekannteForm} text={JSON.stringify(liste, null, 2)} />;
   const unlesbar = (liste.berichte ?? []).filter((b) => b.zustand === "unlesbar");
@@ -164,7 +165,7 @@ export function ChecklisteAnzeige({ liste }: { liste: Checkliste }) {
 
 /** A service as the operator knows it; a name the Desk does not know, as configured. */
 function dienstName(dienst: string): string {
-  if (dienst === "deployment") return katalog().einrichtung.checkliste.deployment;
+  if (dienst === "deployment") return worteVon(EINRICHTUNG).checkliste.deployment;
   const name = dienstVon(dienst);
   return name === dienstVon("") ? dienst : name;
 }
@@ -178,14 +179,14 @@ const UNBEKANNT = { icon: "unknown" as IconName, farbe: "text-text-2" };
 
 /** An Ampel as makod set it: an icon and a word, never colour alone. */
 export function AmpelZeichen({ ampel }: { ampel: string }) {
-  const t = useT();
+  const w = useWorte(EINRICHTUNG);
   const a = AMPEL[ampel] ?? UNBEKANNT;
   return (
     <span
       className={`inline-flex shrink-0 items-center gap-1 text-caption font-semibold ${a.farbe}`}
     >
       <Icon name={a.icon} size={16} />
-      {eintrag(t.einrichtung.checkliste.ampel, ampel)}
+      {eintrag(w.checkliste.ampel, ampel)}
     </span>
   );
 }
@@ -198,8 +199,8 @@ const STATUS: Record<string, { icon: IconName; farbe: string }> = {
 
 /** A service's state: unreachable is unknown — neither ready nor failing. */
 export function DienstChip({ zeile }: { zeile: DienstZeile }) {
-  const t = useT();
-  const c = t.einrichtung.checkliste;
+  const w = useWorte(EINRICHTUNG);
+  const c = w.checkliste;
   const s = STATUS[zeile.status] ?? UNBEKANNT;
   return (
     <li className="squircle flex min-w-0 items-center gap-2 rounded-control border border-separator px-2.5 py-1.5">
@@ -215,8 +216,8 @@ export function DienstChip({ zeile }: { zeile: DienstZeile }) {
 
 /** One Bereich: its Ampel, its question, the findings that colour it. */
 export function PunktZeile({ punkt }: { punkt: Punkt }) {
-  const t = useT();
-  const c = t.einrichtung.checkliste;
+  const w = useWorte(EINRICHTUNG);
+  const c = w.checkliste;
   const frage = eintrag(c.fragen, punkt.bereich, punkt.frage);
   const titel = eintrag(c.bereiche, punkt.bereich, frage || undefined);
   const befunde = punkt.befunde ?? [];
@@ -244,8 +245,8 @@ export function PunktZeile({ punkt }: { punkt: Punkt }) {
 
 /** A finding in the reporting service's own words, with its path, manual entry and source. */
 export function BefundZeile({ befund }: { befund: DienstBefund }) {
-  const t = useT();
-  const c = t.einrichtung.checkliste;
+  const w = useWorte(EINRICHTUNG);
+  const c = w.checkliste;
   const blockiert = befund.schwere === "blockiert";
   const { handbuch } = useLaufzeit();
   const link = befund.referenz ? handbuchLink(befund.referenz, handbuch) : null;
@@ -291,7 +292,7 @@ export function BefundZeile({ befund }: { befund: DienstBefund }) {
               className={`${chip} cursor-default border-accent/40 text-accent no-underline data-[hovered]:bg-fill`}
             >
               <Icon name="tune" size={12} className="shrink-0" />
-              {t.einrichtung.befragung.ergebnis.imVorschlag}
+              {w.befragung.ergebnis.imVorschlag}
             </Link>
           )}
         </div>
@@ -318,8 +319,8 @@ function Roh({ titel, text }: { titel: string; text: string }) {
  * verdict and segment by segment. makod writes nothing; the verdict is its.
  */
 export function Probelauf() {
-  const t = useT();
-  const p = t.einrichtung.probe;
+  const w = useWorte(EINRICHTUNG);
+  const p = w.probe;
   const hilfe = useId();
   const [command, setCommand] = useState<ProbeCommand>("gpke.lieferbeginn.anmelden");
   const art = PROBEN.find((a) => a.command === command) ?? PROBEN[0];
@@ -434,8 +435,8 @@ export function Probelauf() {
 }
 
 function Fehler({ error }: { error: Error }) {
-  const t = useT();
-  const p = t.einrichtung.probe;
+  const w = useWorte(EINRICHTUNG);
+  const p = w.probe;
   if (error instanceof ProbeAbgelehnt || error instanceof Verweigert)
     return <Notice tone="refusal" title={p.abgewiesen} raw={error.message} />;
   return (
@@ -449,8 +450,8 @@ function Fehler({ error }: { error: Error }) {
 
 /** The verdict as makod gave it, then each message it built. */
 function Ergebnis({ probe }: { probe: Probe }) {
-  const t = useT();
-  const p = t.einrichtung.probe;
+  const w = useWorte(EINRICHTUNG);
+  const p = w.probe;
   const besteht = probe.urteil === "besteht";
   return (
     <>

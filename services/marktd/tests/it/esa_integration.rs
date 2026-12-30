@@ -36,6 +36,26 @@ fn consent(an_ref: &str, locations: &[&str]) -> EinwilligungRecord {
     }
 }
 
+/// Close every lapsed consent of `tenant`, as `consent_lifecycle` does.
+async fn sweep(pool: &sqlx::PgPool, today: time::Date, tenant: &str) -> Vec<EinwilligungRecord> {
+    let repo = PgEinwilligungRepository::new(pool.clone());
+    let mut closed = Vec::new();
+    for id in repo
+        .expired_candidates(today, tenant)
+        .await
+        .expect("candidates")
+    {
+        let mut tx = pool.begin().await.expect("begin");
+        closed.extend(
+            PgEinwilligungRepository::claim_expired(&mut tx, id, today, tenant)
+                .await
+                .expect("claim"),
+        );
+        tx.commit().await.expect("commit");
+    }
+    closed
+}
+
 /// Grant → list → revoke returns the record → revoke again is a no-op.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
@@ -172,7 +192,7 @@ async fn consent_check_gates_inbound_messages() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_expiry_sweep_does_not_reach_another_tenant() {
     let (pool, _pg) = crate::test_pool().await;
-    let repo = PgEinwilligungRepository::new(pool);
+    let repo = PgEinwilligungRepository::new(pool.clone());
     let today = time::macros::date!(2026 - 06 - 15);
     let other = "9905550000005";
 
@@ -188,7 +208,7 @@ async fn the_expiry_sweep_does_not_reach_another_tenant() {
     repo.grant(mine).await.unwrap();
     let theirs_id = repo.grant(theirs).await.unwrap();
 
-    let expired = repo.revoke_expired(today, TENANT).await.expect("sweep");
+    let expired = sweep(&pool, today, TENANT).await;
     assert_eq!(
         expired.len(),
         1,
@@ -495,16 +515,14 @@ async fn a_belegnummer_resolves_to_the_messprodukt_it_ordered() {
 /// the gap: the gate refuses only *new* orders, the list endpoint drops the row,
 /// and the MSB has no reason to act.
 ///
-/// `revoke_expired` closes a tenant's lapsed consents in one statement and
-/// returns the records. The hourly sweep takes the transactional path instead
-/// (`expired_candidates` + `claim_expired`, each row closed together with its
-/// event — see `an_expiry_whose_event_fails_stays_open_for_the_next_sweep`);
-/// what this pins is the expiry boundary both paths share.
+/// The hourly sweep reads `expired_candidates` and closes each with
+/// `claim_expired`. This pins the expiry boundary; that a row closes together
+/// with its event is `an_expiry_whose_event_fails_stays_open_for_the_next_sweep`.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_expired_consent_is_closed_and_returned_for_the_abbestellung() {
     let (pool, _pg) = crate::test_pool().await;
-    let repo = PgEinwilligungRepository::new(pool);
+    let repo = PgEinwilligungRepository::new(pool.clone());
     let today = time::macros::date!(2026 - 06 - 15);
 
     // Expired yesterday — `valid_to` is the last day the consent is good for.
@@ -529,7 +547,7 @@ async fn an_expired_consent_is_closed_and_returned_for_the_abbestellung() {
         .await
         .unwrap();
 
-    let expired = repo.revoke_expired(today, TENANT).await.expect("sweep");
+    let expired = sweep(&pool, today, TENANT).await;
     assert_eq!(
         expired.len(),
         1,
@@ -546,10 +564,7 @@ async fn an_expired_consent_is_closed_and_returned_for_the_abbestellung() {
     // Idempotent: the 17008 goes out once per consent, so a second sweep must
     // return nothing.
     assert!(
-        repo.revoke_expired(today, TENANT)
-            .await
-            .expect("sweep")
-            .is_empty(),
+        sweep(&pool, today, TENANT).await.is_empty(),
         "a closed consent must not be swept twice"
     );
 

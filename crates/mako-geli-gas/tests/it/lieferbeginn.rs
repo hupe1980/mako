@@ -2,8 +2,7 @@
 //!
 //! Covers the full write→store→read cycle using `InMemoryEventStore` — no
 //! SlateDB required. Tests exercise the happy-path lifecycle, validation
-//! failures, deadline wiring, idempotent deadline absorption, and the
-//! `GasSupplierChangeProjection` read-model.
+//! failures, deadline wiring and idempotent deadline absorption.
 //!
 //! # State machine under test
 //!
@@ -25,13 +24,11 @@ use mako_engine::{
     event_store::InMemoryEventStore,
     ids::{DeadlineId, TenantId},
     process::Process,
-    projection::ProjectionRunner,
     types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator},
     version::WorkflowId,
 };
 use mako_geli_gas::{
-    GasSupplierChangeCommand, GasSupplierChangeProjection, GasSupplierChangeState,
-    GeliGasSupplierChangeWorkflow,
+    GasSupplierChangeCommand, GasSupplierChangeState, GeliGasSupplierChangeWorkflow,
 };
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -123,6 +120,8 @@ async fn happy_path_full_lifecycle() {
         matches!(state, GasSupplierChangeState::Active(_)),
         "process must be Active after Activate, got: {state:?}",
     );
+    // Initiated + ValidationPassed + AntwortGesendet + Activated
+    assert_eq!(p.event_count().await.expect("event count"), 4);
 }
 
 // ── Validation failure ─────────────────────────────────────────────────────────
@@ -141,6 +140,8 @@ async fn validation_failure_rejects_process() {
         matches!(state, GasSupplierChangeState::Rejected { .. }),
         "process must be Rejected after validation failure, got: {state:?}",
     );
+    // Initiated + Rejected
+    assert_eq!(p.event_count().await.expect("event count"), 2);
 }
 
 // ── Negative Antwort ───────────────────────────────────────────────────────────
@@ -368,94 +369,4 @@ async fn send_antwort_from_new_is_rejected() {
         .await;
 
     assert!(result.is_err(), "SendAntwort on New must return Err");
-}
-
-// ── Read-model projection ──────────────────────────────────────────────────────
-
-/// Verify that `GasSupplierChangeProjection` correctly tracks a full lifecycle.
-#[tokio::test]
-async fn projection_tracks_full_lifecycle() {
-    let store = InMemoryEventStore::new();
-    let p: Process<GeliGasSupplierChangeWorkflow, _> = Process::new(
-        store.clone(),
-        TenantId::new(),
-        WorkflowId::new("geli-gas-supplier-change", "FV2025-10-01"),
-    );
-
-    p.run(receive_utilmd_cmd(true), RunOptions::system())
-        .await
-        .unwrap();
-    p.run(
-        GasSupplierChangeCommand::SendAntwort {
-            bilanzierungsbeginn: None,
-            beendigung: None,
-            accepted: true,
-            antwort_code: "E15".to_owned(),
-            antwort_ebd: None,
-            bemerkung: None,
-            obligations: vec![],
-            displacements: None,
-            stammdaten: mako_engine::payload::Stammdaten::default(),
-            termin: None,
-            kuendigungsangaben: mako_engine::lf_vorgang::Kuendigungsangaben::default(),
-            ablehnung: mako_geli_gas::lieferbeginn::AnmeldungAblehnung::default(),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .unwrap();
-    p.run(GasSupplierChangeCommand::Activate, RunOptions::system())
-        .await
-        .unwrap();
-
-    let events = store.all_events().await;
-    let mut projection = GasSupplierChangeProjection::default();
-    ProjectionRunner::run(&mut projection, &events);
-
-    assert_eq!(
-        projection.records.len(),
-        1,
-        "exactly one stream in projection"
-    );
-
-    let record = projection.records.values().next().unwrap();
-    assert_eq!(
-        record.status(),
-        "Active",
-        "projection status must be Active"
-    );
-    // Initiated + ValidationPassed + AntwortGesendet + Activated = 4 events
-    assert_eq!(record.event_count(), 4, "4 events in the stream");
-    let data = record.active_data().expect("record must be Active");
-    let _ = data.malo_id;
-    let _ = data.sender;
-    let _ = data.pruefidentifikator;
-}
-
-/// Verify that `GasSupplierChangeProjection` correctly tracks a rejection.
-#[tokio::test]
-async fn projection_tracks_rejected_process() {
-    let store = InMemoryEventStore::new();
-    let p: Process<GeliGasSupplierChangeWorkflow, _> = Process::new(
-        store.clone(),
-        TenantId::new(),
-        WorkflowId::new("geli-gas-supplier-change", "FV2025-10-01"),
-    );
-
-    p.run(receive_utilmd_cmd(false), RunOptions::system())
-        .await
-        .unwrap();
-
-    let events = store.all_events().await;
-    let mut projection = GasSupplierChangeProjection::default();
-    ProjectionRunner::run(&mut projection, &events);
-
-    let record = projection.records.values().next().unwrap();
-    assert_eq!(
-        record.status(),
-        "Rejected",
-        "projection status must be Rejected"
-    );
-    // Initiated + Rejected = 2 events
-    assert_eq!(record.event_count(), 2, "2 events in the stream");
 }

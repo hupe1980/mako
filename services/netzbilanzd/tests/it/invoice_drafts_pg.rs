@@ -196,7 +196,7 @@ impl Draft {
 async fn a_gas_msb_request_creates_no_draft() {
     let (pool, _db) = mako_test_support::postgres::postgres(2).await;
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-    let config = super::router_builds::mabis_config("http://localhost", "biko-bilateral");
+    let config = super::router_builds::mabis_config("http://localhost");
     let marktd = std::sync::Arc::new(mako_markt::marktd_client::MarktdClient::new(
         "http://localhost",
         "test".to_owned().into(),

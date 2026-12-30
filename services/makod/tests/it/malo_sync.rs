@@ -14,12 +14,13 @@
 //!   overwrite it;
 //! - a record marktd no longer has is dropped.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{Request, StatusCode},
     routing::get,
 };
@@ -43,6 +44,9 @@ const SECRET: &str = "marktd-fanout-secret";
 struct Marktd {
     record: Option<Value>,
     fail_reads: usize,
+    /// Serve the record on a second page, after one whose only row marktd
+    /// could not decode.
+    undecodable_first_page: bool,
 }
 
 type Shared = Arc<Mutex<Marktd>>;
@@ -73,10 +77,20 @@ async fn get_malo(State(m): State<Shared>, Path(id): Path<String>) -> (StatusCod
     }
 }
 
-async fn list_malos(State(m): State<Shared>) -> Json<Value> {
+async fn list_malos(
+    State(m): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
     let m = m.lock().expect("mock lock");
+    if m.undecodable_first_page && !query.contains_key("nach") {
+        return Json(json!({
+            "items": [],
+            "undecodable": ["10001234558"],
+            "weiter": "10001234558"
+        }));
+    }
     let items: Vec<Value> = m.record.iter().cloned().collect();
-    Json(json!({ "items": items, "total": items.len(), "page": 0, "size": 500 }))
+    Json(json!({ "items": items, "weiter": null }))
 }
 
 async fn spawn_marktd(state: Shared) -> String {
@@ -218,6 +232,17 @@ async fn a_change_made_while_makod_was_down_reaches_the_cache_on_startup() {
 
     assert_eq!(h.cached_msb().await.as_deref(), Some(MSB_NEW));
     assert_eq!(ready().await, StatusCode::OK, "ready once backfilled");
+}
+
+/// The backfill ends where marktd says the list ends. A page without a single
+/// readable record is not the end: the MaLos behind it stay uncached otherwise.
+#[tokio::test]
+async fn a_page_without_a_readable_record_does_not_end_the_backfill() {
+    let h = harness().await;
+    h.set_record(Some(record(MSB_OLD, 1)));
+    h.marktd.lock().expect("mock lock").undecodable_first_page = true;
+    h.sync.backfill().await.expect("backfill");
+    assert_eq!(h.cached_msb().await.as_deref(), Some(MSB_OLD));
 }
 
 /// A delivery whose record read fails answers 503 — the fan-out redelivers —

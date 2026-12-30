@@ -96,7 +96,7 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
 | **GeLi Gas Stornierung (GNB-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-stornierung` | UTILMD G 44022 (Nb-only inbound) | — **keine Festlegung quantifiziert sie**; Betreiberkonvention | GeLi Gas 2.0 Kap. 1.8 |
 | **GeLi Gas Stornierung (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-lf-anmeldung` | UTILMD G 44022 (out), 44023/44024 (in) | Antwortfrist des ursprünglichen Vorgangs | UTILMD AHB Gas 1.2 Kap. 5.2, S. 25–28 |
 | **GeLi Gas Sperrung (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-lf` | ORDERS 17115/17117 (out) · ORDCHG 39000 (out) · ORDRSP 19116/19117 · 19128/19129 · IFTSTA 21039 | Vorlauf 6 WT (nicht termingebunden) / 12 WT (termingebunden) · Antwort **1 WT** | BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4 |
-| **GeLi Gas Sperrung (GNB-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-nb` | ORDERS 17115–17117 · ORDCHG 39000/39001 · ORDRSP 19118/19119 | **1 WT** (17115/17117/39000) · **3 WT** (17116) | BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4 |
+| **GeLi Gas Sperrung (GNB-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-nb` | ORDERS 17115–17117 · ORDCHG 39000/39001 · ORDRSP 19118/19119 | **1 WT** (17115/17117/39000 and the IFTSTA) · **3 WT** (17116) | BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4 |
 | **GeLi Gas AWH-Abrechnung** | 🔥 | `mako-geli-gas` `geli-gas-sperrprozesse-invoic` | INVOIC 31011 | das Zahlungsziel der Rechnung (`SG8 DTM+265`, Muss); ohne es wird die Rechnung abgewiesen | AWH Sperrprozesse Gas · INVOIC AHB 1.0b Kap. 3.1.5 |
 | **GeLi Gas Messdaten (MSCONS)** | 🔥 | `mako-geli-gas` `geli-gas-mscons` | MSCONS 13002/13007/13008/13009 | — | BK7-24-01-009 |
 | **GeLi Gas Datenabruf** | 🔥 | `mako-geli-gas` `geli-gas-datenabruf` | ORDERS 17103/17104 → ORDRSP 19103/19104 | 17103: Ablauf des **10. WT** nach Eingang, aber **nicht vor dem 10. WT des Folgemonats** des Zeitspannen-Endes (`SG29 DTM+164`) — beide Seiten registrieren den späteren Termin · 17104: **1 WT** (Geschäftsdatenanfrage) | BK7-24-01-009 GeLi Gas 3.0 Kap. 4.2 · GPKE Teil 4 Kap. 3.2 Nr. 2 |
@@ -318,11 +318,11 @@ PIDs 17115 and 17117 are shared with the Gas Sperrung — see
 |---|---|---|---|---|---|
 | Sperrauftrag LF-initiiert (Strom) | LF → NB | ORDERS **17115** | ORDRSP 19116 | ORDRSP 19117 | `mako-gpke` ✅ |
 | Entsperrauftrag LF-initiiert (Strom) | LF → NB | ORDERS **17117** | ORDRSP 19116 | ORDRSP 19117 | `mako-gpke` ✅ |
-| Anfrage Sperrung (NB → MSB) | NB → MSB | ORDERS **17116** | ORDRSP 19118 | ORDRSP 19119 | `mako-gpke` ✅ — the MSB receives it in `gpke-sperrung-msb` (3 WT, a lapse counts as Zustimmung) and answers with `gpke.anfrage-sperrung.beantworten` out of `E_0488` |
-| Auftragsstatus Sperren | NB → LF/MSB/ÜNB | — | IFTSTA **21039** | — | `mako-gpke` ✅ |
+| Anfrage Sperrung (NB → MSB) | NB → MSB | ORDERS **17116** | ORDRSP 19118 | ORDRSP 19119 | `mako-gpke` ✅ — the MSB receives it in `gpke-sperrung-msb` (3 WT, a lapse counts as Zustimmung) and answers with `gpke.anfrage-sperrung.beantworten` out of `E_0488`; the NB asks outside mako, which has no command for sending 17116 |
+| Auftragsstatus Sperren | NB → LF/MSB/ÜNB | — | IFTSTA **21039** | — | `mako-gpke` ✅ — to the LF, and to the MSB after a successful Sperrung; the ÜNB's copy is not sent |
 | Info Entsperrauftrag | NB → MSB | — | IFTSTA **21040** | — | — |
 | Stornierung Sperrauftrag | LF → NB | ORDCHG **39000** | ORDRSP 19128 | ORDRSP 19129 | `mako-gpke` ✅ |
-| Weiterleitung Stornierung | NB → MSB | ORDCHG **39001** | — | — | `mako-gpke` ✅ |
+| Weiterleitung Stornierung | NB → MSB | ORDCHG **39001** | — | — | `mako-gpke` `gpke-sperrung-msb` ✅ — received at the MSB; mako has no command for sending it |
 
 **Message flow — Sperrauftrag Strom (LF-initiiert):**
 
@@ -945,10 +945,8 @@ from the MSB's registry to size the result window.
 
 **Regulatory basis:** BK6-24-174 (Anlage 3 MaBiS, gültig ab 06.06.2025)
 
-`mako-mabis` runs five workflows (see the [overview](#process-overview)); the
-MaBiS-Zählpunkt register is a projection `makod` folds with
-`ProjectionRunner::catch_up_persistent`. A Prüfmitteilung has no Frist — the
-clearing window of Anlage 3 Kap. 3.10 Tabelle 2 bounds it.
+`mako-mabis` runs five workflows (see the [overview](#process-overview)). A
+Prüfmitteilung has no Frist — the clearing window of Anlage 3 Kap. 3.10 Tabelle 2 bounds it.
 
 | Process | Roles | Message | PID | Crate |
 |---|---|---|---|---|
@@ -1127,15 +1125,15 @@ The LF issues them with `geli.sperrung.beauftragen`, `geli.entsperrung.beauftrag
 and `geli.sperrung.stornieren`; the GNB reports what happened on site with IFTSTA
 **21039** out of `E_1002`/`E_1003` (Sperrung) or `E_1005` (Entsperrung).
 
-**GNB-Seite** — `geli-gas-sperrung-nb` (GNB receives, forwards to gMSB, confirms to LF)
+**GNB-Seite** — `geli-gas-sperrung-nb` (GNB receives, answers the LF, reports the outcome)
 
 | Process | Initiator → Responder | Anfrage PID | Antwort OK | Antwort NG | Crate |
 |---|---|---|---|---|---|
 | Sperrauftrag empfangen (GNB) | LF → GNB | ORDERS **17115** | ORDRSP 19116 | ORDRSP 19117 | `mako-geli-gas` `geli-gas-sperrung-nb` ✅ |
 | Entsperrauftrag empfangen (GNB) | LF → GNB | ORDERS **17117** | ORDRSP 19116 | ORDRSP 19117 | `mako-geli-gas` `geli-gas-sperrung-nb` ✅ |
-| Anfrage Sperrung an gMSB | GNB → gMSB | ORDERS **17116** | ORDRSP **19118** | ORDRSP **19119** | `mako-geli-gas` `geli-gas-sperrung-nb` (sends) · `geli-gas-sperrung-msb` (gMSB receives, answers out of `E_1001`) ✅ |
+| Anfrage Sperrung an gMSB | GNB → gMSB | ORDERS **17116** | ORDRSP **19118** | ORDRSP **19119** | `mako-geli-gas` `geli-gas-sperrung-msb` ✅ — the gMSB receives it and answers out of `E_1001`; the GNB asks outside mako, which has no command for sending 17116 |
 | Stornierung empfangen (GNB) | LF → GNB | ORDCHG **39000** | ORDRSP 19128 | ORDRSP 19129 | `mako-geli-gas` `geli-gas-sperrung-nb` ✅ |
-| Weiterleitung Stornierung (GNB → gMSB) | GNB → gMSB | ORDCHG **39001** | — | — | `mako-geli-gas` `geli-gas-sperrung-nb` ✅ |
+| Weiterleitung Stornierung (GNB → gMSB) | GNB → gMSB | ORDCHG **39001** | — | — | `mako-geli-gas` `geli-gas-sperrung-msb` ✅ — received at the gMSB; mako has no command for sending it |
 
 > **Same PIDs, different market** — see
 > [Shared PID numbers across commodities](#shared-pid-numbers-across-commodities).
@@ -1666,7 +1664,7 @@ name one Sparte loads no crate of the other.
 |---|---|---|---|
 | 17115 (Sperrauftrag) | Inbound NB receives from LF (`mako-gpke` `gpke-sperrung`) | **Outbound** LF→GNB (`geli-gas-sperrung-lf`) · **Inbound** GNB receives from LF (`geli-gas-sperrung-nb`) | loaded crate + `DeploymentRoles` |
 | 17117 (Entsperrauftrag) | Inbound NB receives from LF (`mako-gpke` `gpke-sperrung`) | **Outbound** LF→GNB (`geli-gas-sperrung-lf`) · **Inbound** GNB receives from LF (`geli-gas-sperrung-nb`) | loaded crate + `DeploymentRoles` |
-| 17116 (Anfrage Sperrung) | NB→MSB outbox (`mako-gpke` `gpke-sperrung`) · **Inbound** at the MSB (`gpke-sperrung-msb`, MSB role only) · MSB→NB response via 19118/19119 | GNB→gMSB outbox (`geli-gas-sperrung-nb`) · **Inbound** gMSB→GNB response via 19118/19119 | loaded crate |
+| 17116 (Anfrage Sperrung) | **Inbound** at the MSB (`gpke-sperrung-msb`, MSB role only) · MSB→NB response via 19118/19119 | **Inbound** at the gMSB (`geli-gas-sperrung-msb`) · gMSB→GNB response via 19118/19119 | loaded crate |
 | 19118 (Best. Anfrage Sperr.) | Inbound NB receives from MSB (`mako-gpke` `gpke-sperrung`) | Inbound GNB receives from gMSB (`geli-gas-sperrung-nb`) | loaded crate + `DeploymentRoles` |
 | 19119 (Abl. Anfrage Sperr.) | Inbound NB receives from MSB (`mako-gpke` `gpke-sperrung`) | Inbound GNB receives from gMSB (`geli-gas-sperrung-nb`) | loaded crate + `DeploymentRoles` |
 | 19116 (Bestätigung Sperrung) | Inbound LF receives from NB (`mako-gpke`) | Inbound LF receives from GNB (`mako-geli-gas`) | `DeploymentRoles` / `Marktrolle` |
@@ -1678,9 +1676,8 @@ name one Sparte loads no crate of the other.
 > **Inbound disambiguation in a combined Strom+Gas instance:**
 >
 > - **ORDERS/ORDRSP Sperrung** (17115–17117, 19116–19129): `mako-gpke` and
->   `mako-geli-gas` register these with `PidRouter::register`, not
->   `register_with_sparte`, so when both are loaded one module owns each PID and
->   the engine build logs a warning.
+>   `mako-geli-gas` register each of these for their Sparte, and the recipient
+>   MP-ID (UNB DE 0010) names the Sparte.
 > - **WiM (INSRPT, ORDERS/ORDRSP, IFTSTA):** one workflow serves both Sparten and
 >   takes the Sparte, resolved from the recipient MP-ID, as an argument.
 >

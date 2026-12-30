@@ -40,6 +40,7 @@ fn draft<'a>(
     json: &'a serde_json::Value,
 ) -> pg::NewBillingRecord<'a> {
     pg::NewBillingRecord {
+        vertrags_nr: None,
         rated_charges: &[],
         tenant: TENANT,
         malo_id: MALO,
@@ -1507,6 +1508,84 @@ async fn a_narrow_filter_reaches_past_the_page_it_would_have_been_cut_from() {
         vpp.is_empty(),
         "no VPP settlements exist, and none are invented"
     );
+}
+
+/// A Marktlokation outlives its customers: its records name the contract they
+/// were made for, and a Storno carries its original's.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn records_of_one_marktlokation_are_told_apart_by_contract() {
+    let Some((pool, _pg)) = test_pool("records_by_contract").await else {
+        return;
+    };
+    let json = body();
+    pg::insert_billing_record(
+        &pool,
+        &pg::NewBillingRecord {
+            vertrags_nr: Some("VV-VORHER"),
+            ..draft(dec!(90), "RE-1", &json)
+        },
+    )
+    .await
+    .expect("the predecessor's invoice");
+    let next = pg::NewBillingRecord {
+        vertrags_nr: Some("VV-NACHHER"),
+        period_from: date!(2026 - 02 - 01),
+        period_to: date!(2026 - 02 - 28),
+        ..draft(dec!(100), "RE-2", &json)
+    };
+    let id = pg::insert_billing_record(&pool, &next)
+        .await
+        .expect("the successor's invoice");
+    let mut conn = pool.acquire().await.expect("connection");
+    pg::insert_correction_record(
+        &mut conn,
+        &pg::NewBillingRecord {
+            rechnungsnummer: "ST-2",
+            ..next
+        },
+        id,
+        None,
+    )
+    .await
+    .expect("its Storno");
+    let numbers = async |vertrag: &str| {
+        let rows = pg::list_billing_records(
+            &pool,
+            TENANT,
+            &pg::RecordFilter {
+                malo_id: Some(MALO),
+                vertrags_nr: Some(vertrag),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("listing");
+        let mut n: Vec<String> = rows.into_iter().map(|r| r.rechnungsnummer).collect();
+        n.sort();
+        n
+    };
+    assert_eq!(numbers("VV-NACHHER").await, ["RE-2", "ST-2"]);
+    assert_eq!(numbers("VV-VORHER").await, ["RE-1"]);
+    assert!(numbers("VV-FREMD").await.is_empty());
+
+    // Nothing here is dispatched: all of it is withheld, none of it issued.
+    for (issued, expected) in [(true, 0), (false, 3)] {
+        let rows = pg::list_billing_records(
+            &pool,
+            TENANT,
+            &pg::RecordFilter {
+                malo_id: Some(MALO),
+                issued: Some(issued),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("listing");
+        assert_eq!(rows.len(), expected, "issued = {issued}");
+    }
 }
 
 /// Replacing a draft clears the derived columns of the calculation it replaced.

@@ -18,7 +18,7 @@
 //!
 //! ## The set
 //!
-//! [`KNOWN_ROLES`] is the uppercase BDEW role codes `Marktrolle::parse` accepts
+//! [`PLATFORM_ROLES`] is the uppercase BDEW role codes `Marktrolle::parse` accepts
 //! in `services/makod/src/main.rs` — which states the convention itself
 //! („Accepts uppercase BDEW role codes") — plus `ADMIN`, the operator role
 //! `OidcVerifier::disabled_claims` mints alongside the market roles and which is
@@ -30,6 +30,12 @@
 //! **should** prefer the role they normalise to, but a policy that names one is
 //! wrong about modelling rather than dead, and this guard reports only the dead.
 //!
+//! ## A grant without a role
+//!
+//! A rule that tests the tenant alone admits every account of the issuer, a
+//! customer's included. Each policy is evaluated for a caller without a role,
+//! and an action it is granted must be on [`ROLE_LESS`].
+//!
 //! ## What it does not check
 //!
 //! Whether the role is the *right* one for the action. That is a judgement about
@@ -39,22 +45,45 @@
 
 use std::path::Path;
 
-/// Role strings that reach `mako_roles` and can therefore match.
-///
-/// Kept as a literal rather than parsed out of `main.rs`: the parse arm is a
-/// `match` over aliases (`"UENB" | "ÜNB" | "UNB" | "FNB"`), so deriving the set
-/// from it means reimplementing Rust pattern syntax in a guard. The floor below
-/// is what keeps the literal honest — if this list and the platform disagree,
-/// the disagreement surfaces as a refused policy, which is the loud direction.
-const KNOWN_ROLES: &[&str] = &[
-    // Marktrollen — `Marktrolle::parse`, uppercase forms.
-    "NB", "LF", "MSB", "NMSB", "AMSB", "BKV", "UENB", "ÜNB", "UNB", "FNB", "BIKO", "ESA", "MGV",
-    // Sub-qualifiers `parse` normalises onto a Marktrolle.
-    "GNB", "ANB", "VNB", "LFG", "GMSB",
-    // Platform operator role — not a Marktrolle; minted by `disabled_claims`
-    // and expected from the IdP for operator-level capabilities.
-    "ADMIN",
+use mako_service::cedar::{CedarEnforcer, CedarPrincipal};
+use mako_service::oidc::PLATFORM_ROLES;
+
+/// Where a caller without any role is admitted: a customer of the utility signs
+/// in with a token that carries none, and these answer about the token's own
+/// subject. `(service, action)`; every other grant needs a role, because a
+/// policy testing the tenant alone serves a customer everyone's data.
+const ROLE_LESS: &[(&str, &str)] = &[
+    ("vertragd", "authenticate-portal-identity"),
+    ("vertragd", "read-own-portal-identity"),
 ];
+
+/// Every action `src` names, and one no policy names — a rule that permits any
+/// action answers the probe.
+fn actions(src: &str) -> std::collections::BTreeSet<&str> {
+    src.split("Action::\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .chain(["no-such-action"])
+        .collect()
+}
+
+/// The actions a tenant's caller without a role is allowed in `policy`.
+///
+/// Evaluated rather than read: a condition is spelled many ways, and what
+/// counts is the decision.
+fn role_less_grants(policy: &str) -> Result<Vec<String>, String> {
+    let enforcer = CedarEnforcer::from_policy_str(policy).map_err(|e| e.to_string())?;
+    let customer = CedarPrincipal {
+        sub: "customer".to_owned(),
+        tenant: "tenant".to_owned(),
+        roles: Vec::new(),
+    };
+    Ok(actions(policy)
+        .into_iter()
+        .filter(|a| enforcer.check(&customer, a, "tenant").is_ok())
+        .map(ToOwned::to_owned)
+        .collect())
+}
 
 /// The lowest number of policy files a healthy scan may find.
 ///
@@ -96,6 +125,7 @@ pub fn run(workspace_root: &Path) -> bool {
 
     let mut scanned = 0usize;
     let mut findings: Vec<String> = Vec::new();
+    let mut role_less: Vec<String> = Vec::new();
 
     for dir in dirs {
         let policies = dir.join("policies");
@@ -113,11 +143,11 @@ pub fn run(workspace_root: &Path) -> bool {
             };
             scanned += 1;
             for (role, line) in role_literals(&text) {
-                if KNOWN_ROLES.contains(&role.as_str()) {
+                if PLATFORM_ROLES.contains(&role.as_str()) {
                     continue;
                 }
                 let rel = path.strip_prefix(workspace_root).unwrap_or(&path);
-                let hint = KNOWN_ROLES
+                let hint = PLATFORM_ROLES
                     .iter()
                     .find(|k| k.eq_ignore_ascii_case(&role))
                     .map_or_else(
@@ -125,6 +155,28 @@ pub fn run(workspace_root: &Path) -> bool {
                         |k| format!("the issued spelling is `{k}`"),
                     );
                 findings.push(format!("{}:{line}: `{role}` — {hint}", rel.display()));
+            }
+            let service = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let rel = path.strip_prefix(workspace_root).unwrap_or(&path);
+            match role_less_grants(&text) {
+                Err(e) => role_less.push(format!("{}: does not parse: {e}", rel.display())),
+                Ok(granted) => {
+                    let listed = |a: &str| ROLE_LESS.contains(&(service, a));
+                    for a in granted.iter().filter(|a| !listed(a)) {
+                        role_less.push(format!(
+                            "{}: `{a}` is granted to a caller without a role",
+                            rel.display()
+                        ));
+                    }
+                    for (_, a) in ROLE_LESS.iter().filter(|(s, _)| *s == service) {
+                        if !granted.iter().any(|g| g == a) {
+                            role_less.push(format!(
+                                "ROLE_LESS lists `{a}`, which {} grants to no such caller",
+                                rel.display()
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -138,10 +190,26 @@ pub fn run(workspace_root: &Path) -> bool {
         return false;
     }
 
+    if !role_less.is_empty() {
+        println!(
+            "check-cedar-roles: FAIL — a caller without a role is a customer of the same issuer:\n"
+        );
+        for f in &role_less {
+            println!("  {f}");
+        }
+        println!(
+            "\nAsk for a role (`!context.principal_roles.isEmpty()` when any will do). An action \
+             that answers about the token's own subject belongs in ROLE_LESS, its handler on \
+             `CustomerClaims`."
+        );
+        return false;
+    }
+
     if findings.is_empty() {
         println!(
             "check-cedar-roles: every role named in {scanned} policy file(s) is one the platform \
-             issues"
+             issues, and no action but {} is granted without one",
+            ROLE_LESS.len()
         );
         return true;
     }
@@ -194,13 +262,13 @@ mod tests {
             std::fs::create_dir_all(&p).unwrap();
             std::fs::write(
                 p.join("x.cedar"),
-                "when { context.principal_roles.contains(\"NB\") };\n",
+                "permit(principal, action, resource) when { context.principal_roles.contains(\"NB\") };\n",
             )
             .unwrap();
         }
         std::fs::write(
             dir.join("services/a/policies/x.cedar"),
-            "when { context.principal_roles.contains(\"admin\") };\n",
+            "permit(principal, action, resource) when { context.principal_roles.contains(\"admin\") };\n",
         )
         .unwrap();
         assert!(!run(&dir), "a role no token carries must be refused");
@@ -223,12 +291,30 @@ mod tests {
             std::fs::create_dir_all(&p).unwrap();
             std::fs::write(
                 p.join("x.cedar"),
-                format!("when {{ context.principal_roles.contains(\"{role}\") }};\n"),
+                format!(
+                    "permit(principal, action, resource) when {{ context.principal_roles.contains(\"{role}\") }};\n"
+                ),
             )
             .unwrap();
         }
         assert!(run(&dir), "the issued spellings must pass");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A tenant-only rule serves a customer's token; a rule asking for any role
+    /// does not, and neither does one for a named principal.
+    #[test]
+    fn a_grant_without_a_role_is_found_by_evaluation() {
+        let tenant_only = r#"permit(principal, action in [Action::"read-a", Action::"read-b"], resource)
+            when { context.principal_tenant == context.resource_tenant };"#;
+        assert_eq!(role_less_grants(tenant_only).unwrap(), ["read-a", "read-b"]);
+        let any_role = r#"permit(principal, action == Action::"read-a", resource)
+            when { context.principal_tenant == context.resource_tenant && !context.principal_roles.isEmpty() };
+            permit(principal == User::"svc", action == Action::"read-b", resource);"#;
+        assert!(role_less_grants(any_role).unwrap().is_empty());
+        let everything = "permit(principal, action, resource);";
+        assert_eq!(role_less_grants(everything).unwrap(), ["no-such-action"]);
+        assert!(role_less_grants("when { };").is_err());
     }
 
     /// The floor binds: an emptied layout is a moved layout, not a clean tree.

@@ -1,14 +1,15 @@
 +++
 title = "Services"
-description = "Operator guides for the 14 production daemons — ports, config, APIs, deployment."
+description = "Operator guides for the 14 mako services, from market communication and meter data to billing and the customer portal: ports, configuration and APIs."
 weight = 4
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
 +++
-mako implements the BDEW **Marktkommunikation** between the four German market
-roles — **LF** (Lieferant), **NB** (Netzbetreiber), **MSB**
-(Messstellenbetreiber) and **BKV** (Bilanzkreisverantwortlicher); see
+mako implements the BDEW **Marktkommunikation** for the market roles **LF**
+(Lieferant), **NB** (Netzbetreiber), **MSB** (Messstellenbetreiber), **ESA**
+(Energieserviceanbieter), **BKV** (Bilanzkreisverantwortlicher), **TK**
+(Transportkunde) and **EIV** (Einsatzverantwortlicher); see
 [Party Roles](@/docs/architecture/domain-model.md#party-roles-marktrollen).
 
 mako consists of **14 independently deployable services**, each a self-contained
@@ -40,7 +41,7 @@ graph TB
 
     subgraph nb_billing ["Invoice & Grid Billing (NB)"]
         invoicd[":8280 invoicd<br/>INVOIC 8-stage plausibility<br/>auto-settle/dispute"]
-        netzbilanzd[":8680 netzbilanzd<br/>NNE/KA/MMM/MSB billing<br/>SettlementResult · CalculationTrace<br/>MaBiS MSCONS 13003 · 10. Werktag"]
+        netzbilanzd[":8680 netzbilanzd<br/>NNE/KA/MMM/MSB billing<br/>SettlementResult · CalculationTrace<br/>MaBiS MSCONS 13003 · 12. Werktag"]
     end
 
     subgraph data ["Energy Data & Observability"]
@@ -88,7 +89,7 @@ graph TB
 | Service | Port | Role | Purpose |
 |---|---|---|---|
 | [invoicd](@/docs/services/invoicd.md) | `:8280` | LF | INVOIC plausibility-check — eight stages plus the WiM 31003 send window (incl. ToU band routing via `zaehlzeitregister`), auto-settle/dispute, § 147 AO / GoBD receipts |
-| [netzbilanzd](@/docs/services/netzbilanzd.md) | `:8680` | NB/ÜNB | NNE/KA/MMM/MSB/AWH billing — INVOIC 31001/31002/31005/31009/31011, REMADV lifecycle, §14a Modul 3 ToU, §42b EnWG GGV, Redispatch 2.0 Kostenblatt; MaBiS Summenzeitreihen filed with the BIKO as MSCONS 13003 on the 10. Werktag; 15-tool MCP server |
+| [netzbilanzd](@/docs/services/netzbilanzd.md) | `:8680` | NB/ÜNB | NNE/KA/MMM/MSB/AWH billing — INVOIC 31001/31002/31005/31009/31011, REMADV lifecycle, §14a Modul 3 ToU, §42b EnWG GGV, Redispatch 2.0 Kostenblatt; MaBiS Summenzeitreihen (BK-SZR Kategorie A per Bilanzkreis) filed with the BIKO as MSCONS 13003 on the 12. Werktag; 15-tool MCP server |
 
 ## Energy Data & Observability
 

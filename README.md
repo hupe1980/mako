@@ -26,10 +26,10 @@ Validate EDIFACT against BDEW profiles, trace supplier switches in mako Desk and
 | **Market data** | `mako-markt` · `marktd` hub: master data, registries, Referenzreihen, durable CloudEvents fan-out |
 | **Settlement & billing** | Grid charges and Redispatch (`netzbilanzd`), [EEG and KWKG feed-in settlement](https://hupe1980.github.io/mako/docs/services/einsd/) (`einsd`), and retail billing (`billingd`), also for [district heating and water](https://hupe1980.github.io/mako/docs/reference/heat-and-water/): indexed heat price clauses, CO₂ statements and the split wastewater fee |
 | **Customer** | `vertragd` contracts and online Vertragsschluss · `productd` catalogue · `accountingd` ledger · `outputd` documents · `portald` portal |
-| **Agents** | 11 of the 14 services expose an MCP server — **217 tools**; `agentd` is the governed consumer: 30 specialists on [agentplane](https://github.com/hupe1980/agentplane), with read-only grants checked against live MCP hints and authority levels at startup |
+| **Agents** | 11 of the 14 services expose an MCP server — **219 tools**; `agentd` is the governed consumer: 30 specialists on [agentplane](https://github.com/hupe1980/agentplane), with read-only grants checked against live MCP hints and authority levels at startup |
 | **Validator** | [Validate EDIFACT locally](https://hupe1980.github.io/mako/validator/) from text or a gzip file. Look up [Antwortcodes](https://hupe1980.github.io/mako/validator/codes/), calculate [Fristen](https://hupe1980.github.io/mako/validator/fristen/), verify [identifiers](https://hupe1980.github.io/mako/validator/ids/) or use the [energy calculators](https://hupe1980.github.io/mako/tools/). |
 | **Desk** | [`desk/`](desk/) — one inbox per Rolle, resumable Anmeldungen worklists, shareable Klärfälle and Freigaben linked to their exact processes ([guide](https://hupe1980.github.io/mako/docs/guide/desk/)) |
-| **Testing** | [`makotest`](makotest/) — Python toolkit on the same Rust core, with answering counterparties, a `pytest` plugin and offline capture reconciliation and a Strom NB rehearsal through makod’s local capture store · [`mako-conformance`](tools/mako-conformance/) — checks a replacement for vertragd and exports a scoped acceptance verdict with missing evidence ([guide](https://hupe1980.github.io/mako/docs/guide/replace-a-service/)) |
+| **Testing** | [`makotest`](makotest/) — Python toolkit on the same Rust core: answering counterparties, a `pytest` plugin, offline capture reconciliation and a Strom NB rehearsal · [`mako-conformance`](tools/mako-conformance/) — checks a replacement for vertragd and reports its verdict with the missing evidence ([guide](https://hupe1980.github.io/mako/docs/guide/replace-a-service/)) |
 
 ## Quick start
 
@@ -57,11 +57,14 @@ and disputed Gas network invoice. Ctrl-C preserves the data. `just dev-down` rem
 
 Follow [Getting Started](https://hupe1980.github.io/mako/docs/guide/getting-started/) to open the Desk and inspect a case.
 
-- **Restore a supplier close.** Run `just recovery-drill` to recover an invoice and its credit, then verify whether a pending delivery can resume. [Recovery guide](https://hupe1980.github.io/mako/docs/reference/recovery/)
-- **Check a held supplier switch.** Open the approved Freigabe for command handoff and its Klärfall for the applicant’s and incumbent’s receipt evidence. [Operator guide](https://hupe1980.github.io/mako/docs/services/processd/#approved-strom-notices)
-- **Answer an iMS Vorabinformation.** When several announcements share a Messlokation, copy the matching entry from `open_references` into `market_reference`. Only the wMSB answers. [Operator guide](https://hupe1980.github.io/mako/docs/services/makod/#answer-an-ims-vorabinformation)
-- **Check a German electricity schedule.** Run `makod fahrplan` to verify a nomination and render an offline ESS 2.3 schedule. [Fahrplan guide](https://hupe1980.github.io/mako/docs/reference/schedules/)
-- **Review a shadow cohort.** Rehearse a captured Anmeldung offline, inspect unassessed messages and record an NB decision in the Desk. [Operator guide](https://hupe1980.github.io/mako/docs/services/processd/#isolated-shadow-review)
+Then try one of these:
+
+| Task | Guide |
+|---|---|
+| Answer a supplier switch and follow both receipts | [processd](https://hupe1980.github.io/mako/docs/services/processd/#approved-strom-notices) |
+| Rehearse a captured Anmeldung without sending anything | [Isolated shadow review](https://hupe1980.github.io/mako/docs/services/processd/#isolated-shadow-review) |
+| Check and render an electricity schedule with `makod fahrplan` | [Schedules](https://hupe1980.github.io/mako/docs/reference/schedules/) |
+| Restore a backup and prove the result with `just recovery-drill` | [Recovery](https://hupe1980.github.io/mako/docs/reference/recovery/) |
 
 ## Architecture
 
@@ -168,7 +171,7 @@ The API and event catalogs list the HTTP operations and the schemas used by webh
 |---|---|---|---|
 | [`makod`](services/makod/) | `:8080` · `:4080` · `:8090` | All | Protocol daemon — 85 workflows over 494 Prüfidentifikatoren, AS4 · REST · iMS |
 | [`marktd`](services/marktd/) | `:8180` | All | Market data hub — MaLo/MeLo, Versorgungsstatus, registries, Zuordnungsermächtigungen, Referenzreihen, CloudEvents fan-out |
-| [`processd`](services/processd/) | `:8580` | NB · LF · MSB | Answers the Entscheidungsbäume and escalates what it cannot decide; process KPIs, Fristen, the § 7a Abs. 5 EnWG report, the Sperrauftrag queue |
+| [`processd`](services/processd/) | `:8580` | NB · LF · MSB | Answers the Entscheidungsbäume and escalates what it cannot decide; process KPIs, Fristen, the § 7a Abs. 5 EnWG report, the Sperrauftrag queue, Feldaufträge for any workforce tool |
 | [`edmd`](services/edmd/) | `:8380` | All | Energy data management — MSCONS, Zählerstandsgang, quality scoring, Ablesesteuerung, tiered store · 19 MCP tools |
 | [`vertragd`](services/vertragd/) | `:9780` | LF · MSB | Contracts and customers — online Vertragsschluss with its Bestellnachweis, Widerruf, every contract with a Kunde on one side · 22 MCP tools |
 | [`productd`](services/productd/) | `:9080` | LF | Product catalogue — 14 categories (13 billable kinds and Bundle), Endkunden-Angebote, EPEX and BEHG price series · 16 MCP tools |

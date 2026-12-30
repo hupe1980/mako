@@ -43,7 +43,7 @@
 // UENB — see the note at the bottom on why there is no job-function axis.
 
 // ── Reads and previews ────────────────────────────────────────────────────────
-// Any authenticated caller in the tenant may see which layouts exist and render
+// Any role in the tenant may see which layouts exist and render
 // a candidate against the specimen. A preview writes nothing, moves nothing and
 // renders no customer's data — it renders mako's own specimen — so it is a read
 // with a CPU cost, not a decision.
@@ -57,7 +57,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── Publishing, rolling out and rendering ─────────────────────────────────────
@@ -107,7 +108,8 @@ permit(
     action == Action::"read-document",
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── The failed-delivery work list ─────────────────────────────────────────────

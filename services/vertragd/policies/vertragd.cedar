@@ -59,7 +59,7 @@
 //   "stornieren-vertrag"           — POST /api/v1/vertraege/{id}/stornieren and
 //                                    …/kuendigung-vorversorger/zurueckziehen
 //                                    (LF and ADMIN only)
-//   "tarifwechsel-vertrag"         — POST /api/v1/vertraege/{id}/tarifwechsel
+//   "tarifwechsel-vertrag"         — POST /api/v1/vertraege/{id}/tarifwechsel[/angebot]
 //   "write-preisgarantie"          — PUT  /api/v1/vertraege/{id}/preisgarantie
 //   "write-netzentgeltmodule"      — POST /api/v1/malo/{id}/sect14a (§ 14a EnWG module state)
 //

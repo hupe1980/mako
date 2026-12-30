@@ -249,6 +249,7 @@ pub async fn post_sammelrechnung(
                 rated_charges: &site.rated_charges,
                 tenant: &cfg.tenant,
                 malo_id: &site.malo_id,
+                vertrags_nr: site.invoice.context.contract_id.as_deref(),
                 lf_mp_id: &req.lf_mp_id,
                 product_code: &site.product_code,
                 category: &site.category,

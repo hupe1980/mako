@@ -57,6 +57,7 @@ use std::sync::Arc;
 
 use mako_as4::bdew_action_from_str;
 use mako_engine::builder::As4Sender;
+use mako_engine::dead_letter::DeadLetterReason;
 use mako_engine::error::EngineError;
 use mako_engine::metrics::EngineMetrics;
 use mako_engine::outbox::OutboxMessage;
@@ -358,21 +359,18 @@ pub struct BdewAs4Sender {
     /// §20b Netzzugangsplattform requests must never travel over AS4 — they
     /// route here when wired (see [`crate::netzzugang`]).
     netzzugang_sender: Option<Arc<crate::netzzugang::NetzzugangSender>>,
-    /// Loopback hops seen per `conversation_id`, for the runaway guard.
+    /// How many in-process deliveries in a row led to each message, for the
+    /// runaway guard.
     ///
-    /// A combined-role deployment delivers self-addressed messages in-process:
-    /// render → parse → dispatch → the workflow may emit another outbox message.
-    /// If that message is self-addressed too, the cycle repeats — and nothing
-    /// else bounds it. The outbox retry budget does not: a successful loopback
-    /// *acknowledges*, and the message the workflow emits is a fresh entry with
-    /// `attempt_count` 0. An unbounded cycle would spin the outbox worker and
-    /// grow the event store without limit.
+    /// A combined-role deployment delivers self-addressed messages in-process,
+    /// and the receiving workflow may queue another one. Nothing else bounds a
+    /// cycle of these: a successful delivery acknowledges, so each message is a
+    /// fresh outbox entry whose retry window never applies.
     ///
-    /// A cycle stays inside one conversation, so counting hops per
-    /// `conversation_id` bounds it. In-memory and per-process: a restart resets
-    /// the counter, which is the right trade for a runaway guard — it must never
-    /// be the reason a legitimate long conversation stalls.
-    loopback_hops: Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>>,
+    /// Counted along the chain of causes ([`As4Evidence::local_cause`]), not per
+    /// conversation or attempt: a retried message keeps its number. In memory —
+    /// a restart begins the count again, which bounds a cycle all the same.
+    loopback_hops: Arc<std::sync::Mutex<LoopbackHops>>,
 }
 
 /// The refusal text of a pre-send or loopback gate.
@@ -397,35 +395,35 @@ fn gate_refusal(
     }
 }
 
-/// Count one loopback hop for `conversation_id`.
+type LoopbackHops = std::collections::HashMap<mako_engine::ids::OutboxMessageId, u32>;
+
+/// Count the in-process deliveries that lead up to `message`, itself included.
 ///
-/// `Ok(n)` when the hop is within budget, `Err(n)` when it exceeds
-/// [`MAX_LOOPBACK_HOPS`] and the delivery must be dead-lettered to break the
-/// cycle. Split out of the send path so the budget is testable without an AS4
-/// stack — the counting is the part that has to be right.
+/// `Err(n)` when the chain exceeds [`MAX_LOOPBACK_HOPS`] and the message must be
+/// dead-lettered to break the cycle.
 fn record_loopback_hop(
-    hops: &std::sync::Mutex<std::collections::HashMap<String, u32>>,
-    conversation_id: &str,
+    hops: &std::sync::Mutex<LoopbackHops>,
+    message: mako_engine::ids::OutboxMessageId,
+    cause: Option<mako_engine::ids::OutboxMessageId>,
 ) -> Result<u32, u32> {
     let mut guard = hops
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Nothing signals that a conversation has ended, so the map only grows.
-    // Drop every counter once it gets large: that is the same trade a restart
-    // makes, and a real cycle re-trips the budget within MAX_LOOPBACK_HOPS hops.
-    if guard.len() >= MAX_TRACKED_CONVERSATIONS && !guard.contains_key(conversation_id) {
+    let hop = cause.and_then(|c| guard.get(&c).copied()).unwrap_or(0) + 1;
+    // Nothing signals that a chain has ended, so the map only grows. Dropping it
+    // is the trade a restart makes: a real cycle re-trips the budget.
+    if guard.len() >= MAX_TRACKED_MESSAGES && !guard.contains_key(&message) {
         guard.clear();
     }
-    let seen = guard.entry(conversation_id.to_owned()).or_insert(0);
-    *seen += 1;
-    if *seen > MAX_LOOPBACK_HOPS {
-        Err(*seen)
+    guard.insert(message, hop);
+    if hop > MAX_LOOPBACK_HOPS {
+        Err(hop)
     } else {
-        Ok(*seen)
+        Ok(hop)
     }
 }
 
-/// Maximum in-process loopback deliveries per conversation.
+/// Maximum in-process deliveries in one chain of causes.
 ///
 /// Real combined-role exchanges are short: an NB→MSB Anfrage and its answer is
 /// two hops, and the longest modelled chain (Geräteübernahme with a
@@ -433,8 +431,8 @@ fn record_loopback_hop(
 /// catching a cycle long before it costs anything.
 const MAX_LOOPBACK_HOPS: u32 = 32;
 
-/// Conversations the runaway guard tracks at once.
-const MAX_TRACKED_CONVERSATIONS: usize = 10_000;
+/// Messages the runaway guard tracks at once.
+const MAX_TRACKED_MESSAGES: usize = 10_000;
 
 impl BdewAs4Sender {
     /// A sender over `clients`, keeping receipt evidence in `evidence`.
@@ -491,7 +489,6 @@ impl As4Sender for BdewAs4Sender {
         let message_type = msg.message_type.clone();
         let recipient = msg.recipient.clone();
         let message_id_str = msg.message_id.to_string();
-        let conversation_id = msg.conversation_id.to_string();
         let mp_id_registry: Arc<MpIdRegistry> = Arc::clone(&self.mp_id_registry);
         let platform = Arc::clone(&self.platform);
         let netzzugang_sender = self.netzzugang_sender.clone();
@@ -569,28 +566,18 @@ impl As4Sender for BdewAs4Sender {
             }
             if own_recipient && !signed_confirmation {
                 if let Some(ref loopback_state) = loopback {
-                    // Runaway guard — see `loopback_hops`. Dead-letter rather
-                    // than retry: a cycle is a workflow defect, and retrying it
-                    // is what the guard exists to stop.
-                    if let Err(seen) = record_loopback_hop(&loopback_hops, &conversation_id) {
-                        {
-                            tracing::error!(
-                                message_id      = %message_id_str,
-                                message_type    = %message_type,
-                                conversation_id = %conversation_id,
-                                hops            = seen,
-                                "BdewAs4Sender loopback: conversation exceeded \
-                                 MAX_LOOPBACK_HOPS — dead-lettering to break the cycle",
-                            );
-                            return Err(EngineError::Transport {
-                                endpoint: "loopback".into(),
-                                message: format!(
-                                    "loopback cycle: conversation {conversation_id} exceeded \
-                                     {MAX_LOOPBACK_HOPS} in-process hops — a workflow is \
-                                     answering its own self-addressed message"
-                                ),
-                            });
-                        }
+                    // Runaway guard — see `loopback_hops`. `Serialization` is
+                    // the permanent class: the outbox worker dead-letters it
+                    // instead of retrying what the guard exists to stop.
+                    let cause = evidence.local_cause(&msg_owned).await?;
+                    if let Err(hops) =
+                        record_loopback_hop(&loopback_hops, msg_owned.message_id, cause)
+                    {
+                        return Err(EngineError::Serialization(format!(
+                            "loopback cycle: {message_id_str} ({message_type}) is in-process \
+                             delivery {hops} of one chain, more than {MAX_LOOPBACK_HOPS} — a \
+                             workflow is answering its own self-addressed message"
+                        )));
                     }
                     // ── In-process loopback delivery ──────────────────────────
                     let rendered = match edifact_renderer::render_to_wire_bytes(
@@ -760,20 +747,36 @@ impl As4Sender for BdewAs4Sender {
                             .await;
                     }
 
-                    let mut dispatched = 0usize;
-                    let mut unrouted_pids: Vec<u32> = Vec::new();
+                    // Every message ends in a workflow or in a dead letter:
+                    // acknowledging one that did neither would erase it.
+                    let mut settled = 0usize;
                     for (index, member) in interchange.messages.into_iter().enumerate() {
                         let parsed_msg = member.message;
                         if loopback_state.contrl_ack.is_some()
                             && crate::edifact_api::is_quittung(&parsed_msg)
                         {
-                            dispatched += 1;
+                            settled += 1;
                             continue;
                         }
-                        let pid_opt = crate::edifact_api::routing_pid(&parsed_msg)
-                            .map(mako_engine::ids::Pid::as_u32);
-                        let workflow_opt = pid_opt
-                            .and_then(|p| loopback_state.resolve_workflow(p, loopback_recipient));
+                        let pid_opt = crate::edifact_api::routing_pid(&parsed_msg);
+                        let workflow_opt = pid_opt.and_then(|p| {
+                            loopback_state.resolve_workflow(p.as_u32(), loopback_recipient)
+                        });
+                        let context = || {
+                            let mut context =
+                                mako_engine::dead_letter::AuditContext::from_interchange(
+                                    &rendered.sender_mp_id,
+                                    loopback_recipient,
+                                    &interchange.header.control_ref,
+                                )
+                                .with_message_type(message_type.as_ref())
+                                .with_message_ref(&message_id_str)
+                                .with_tenant_id(loopback_state.tenant_id.to_string());
+                            if let Some(pid) = pid_opt {
+                                context = context.with_pid(pid);
+                            }
+                            context
+                        };
 
                         match (pid_opt, workflow_opt, loopback_state.dispatcher.as_deref()) {
                             (Some(pid_val), Some(wf_name), Some(dispatcher)) => {
@@ -781,7 +784,7 @@ impl As4Sender for BdewAs4Sender {
                                     .dispatch_with_receipt(
                                         &parsed_msg,
                                         wf_name,
-                                        pid_val,
+                                        pid_val.as_u32(),
                                         received_at,
                                         Some(crate::ingest_dispatcher::IngestReceipt::Local(
                                             &format!("{receipt}:{index}"),
@@ -790,32 +793,63 @@ impl As4Sender for BdewAs4Sender {
                                     .await
                                 {
                                     Ok(outcome) => {
+                                        if let Some((workflow, reason)) = outcome.coverage_gap() {
+                                            loopback_state
+                                                .dl_sink
+                                                .reject(&DeadLetterReason::NotDispatchable {
+                                                    workflow_name: workflow.to_owned(),
+                                                    reason: reason.to_owned(),
+                                                    context: context(),
+                                                })
+                                                .await?;
+                                        }
                                         tracing::info!(
                                             message_id   = %message_id_str,
                                             message_type = %message_type,
-                                            pid          = pid_val,
+                                            pid          = %pid_val,
                                             workflow     = %wf_name,
                                             outcome      = ?outcome,
-                                            "BdewAs4Sender loopback: in-process delivery succeeded",
+                                            "BdewAs4Sender loopback: in-process delivery settled",
                                         );
-                                        dispatched += 1;
+                                        settled += 1;
                                     }
-                                    Err(e) => {
+                                    Err(e) if e.is_transient() || e.is_version_conflict() => {
                                         tracing::warn!(
                                             message_id = %message_id_str,
                                             workflow   = %wf_name,
                                             error      = %e,
-                                            "BdewAs4Sender loopback: dispatch failed",
+                                            "BdewAs4Sender loopback: dispatch failed; will retry",
                                         );
                                         return Err(e);
                                     }
+                                    // The receiving workflow refused it, as it
+                                    // would refuse the same message off the wire.
+                                    Err(e) => {
+                                        crate::edifact_api::dead_letter_dispatch_failure(
+                                            loopback_state.dl_sink.as_ref(),
+                                            context(),
+                                            wf_name,
+                                            &e,
+                                        )
+                                        .await?;
+                                        settled += 1;
+                                    }
                                 }
                             }
-                            // PID carries no workflow on this side — e.g. ORDERS
-                            // 17116 (Anfrage Sperrung, NB → MSB) in a build with
-                            // no MSB-side workflow registered. Recorded and
-                            // reported once after the loop rather than ending it.
-                            (Some(pid_val), None, _) => unrouted_pids.push(pid_val),
+                            // Addressed to a role this deployment does not host.
+                            // No retry changes that, so it goes to the
+                            // operator, who continues the exchange through the
+                            // command API.
+                            (Some(pid), None, _) => {
+                                loopback_state
+                                    .dl_sink
+                                    .reject(&DeadLetterReason::UnknownPid {
+                                        pid,
+                                        context: context(),
+                                    })
+                                    .await?;
+                                settled += 1;
+                            }
                             (Some(_), Some(_), None) | (None, _, _) => {
                                 return Err(EngineError::Serialization(format!(
                                     "loopback: no dispatcher wired, or no Prüfidentifikator \
@@ -827,41 +861,14 @@ impl As4Sender for BdewAs4Sender {
                         }
                     }
 
-                    if dispatched == 0 {
-                        if unrouted_pids.is_empty() {
-                            // Nothing dispatched and nothing even identified: the
-                            // interchange yielded no messages at all.
-                            // Acknowledging here would retire an outbox entry
-                            // that was never delivered anywhere.
-                            return Err(EngineError::Serialization(format!(
-                                "loopback: self-rendered interchange for {message_id_str} \
-                                 ({message_type}) produced no messages — nothing was \
-                                 delivered, so the outbox entry must not be acknowledged"
-                            )));
-                        }
-                        // Every message was addressed to a role this build does
-                        // not host. Acknowledge: retrying cannot change which
-                        // workflows are compiled in, and the operator completes
-                        // the exchange through the ERP command API.
-                        tracing::warn!(
-                            message_id   = %message_id_str,
-                            message_type = %message_type,
-                            pids         = ?unrouted_pids,
-                            own_mp_ids   = ?mp_id_registry.own_mp_ids().collect::<Vec<_>>(),
-                            "BdewAs4Sender loopback: no PID in this interchange has a \
-                             workflow on this side; no counterpart role is registered. \
-                             Use the ERP command API (e.g. gpke.sperrung.bestaetigen) \
-                             to continue the exchange",
-                        );
-                    } else if !unrouted_pids.is_empty() {
-                        tracing::warn!(
-                            message_id   = %message_id_str,
-                            message_type = %message_type,
-                            dispatched,
-                            unrouted     = ?unrouted_pids,
-                            "BdewAs4Sender loopback: interchange partially dispatched — \
-                             these PIDs have no workflow on this side",
-                        );
+                    if settled == 0 {
+                        // The interchange yielded no messages at all:
+                        // acknowledging would retire an entry that was
+                        // delivered nowhere.
+                        return Err(EngineError::Serialization(format!(
+                            "loopback: self-rendered interchange for {message_id_str} \
+                             ({message_type}) produced no messages"
+                        )));
                     }
                     return Ok(());
                 }
@@ -1180,71 +1187,52 @@ fn delivery_error(e: &asx::Error, recipient: &str, message_id: &str) -> EngineEr
 
 #[cfg(test)]
 mod loopback_guard_tests {
-    use super::{MAX_LOOPBACK_HOPS, MAX_TRACKED_CONVERSATIONS, record_loopback_hop};
-    use std::collections::HashMap;
+    use super::{LoopbackHops, MAX_LOOPBACK_HOPS, MAX_TRACKED_MESSAGES, record_loopback_hop};
+    use mako_engine::ids::OutboxMessageId;
     use std::sync::Mutex;
 
-    fn hops() -> Mutex<HashMap<String, u32>> {
-        Mutex::new(HashMap::new())
-    }
-
-    /// A real combined-role exchange is a handful of hops and must pass
-    /// untouched — the guard must never be why a legitimate conversation stalls.
+    /// A workflow answering its own self-addressed message: each delivery causes
+    /// the next, and the chain is cut once the budget is spent.
     #[test]
-    fn an_ordinary_conversation_stays_within_budget() {
-        let h = hops();
-        for expected in 1..=8 {
-            assert_eq!(record_loopback_hop(&h, "conv-1"), Ok(expected));
+    fn a_chain_of_causes_is_cut_at_the_budget() {
+        let hops = Mutex::new(LoopbackHops::new());
+        let mut cause = None;
+        for expected in 1..=MAX_LOOPBACK_HOPS {
+            let message = OutboxMessageId::new();
+            assert_eq!(record_loopback_hop(&hops, message, cause), Ok(expected));
+            cause = Some(message);
         }
-    }
-
-    /// The defect this guard exists to bound: a workflow answering its own
-    /// self-addressed message. Nothing else stops it — a successful loopback
-    /// *acknowledges*, so the message the workflow emits is a fresh outbox entry
-    /// with `attempt_count` 0 and the retry budget never applies.
-    #[test]
-    fn a_cycle_is_broken_once_the_budget_is_exhausted() {
-        let h = hops();
-        for _ in 0..MAX_LOOPBACK_HOPS {
-            assert!(record_loopback_hop(&h, "runaway").is_ok());
-        }
+        let over = OutboxMessageId::new();
         assert_eq!(
-            record_loopback_hop(&h, "runaway"),
-            Err(MAX_LOOPBACK_HOPS + 1),
-            "the hop after the budget must be refused"
+            record_loopback_hop(&hops, over, cause),
+            Err(MAX_LOOPBACK_HOPS + 1)
         );
-        // And it stays refused — the cycle cannot resume by trying again.
-        assert!(record_loopback_hop(&h, "runaway").is_err());
+        assert!(record_loopback_hop(&hops, over, cause).is_err());
     }
 
-    /// Conversations are counted independently: one runaway must not
-    /// dead-letter unrelated traffic.
+    /// A message the store keeps refusing is retried, not cycling.
     #[test]
-    fn conversations_do_not_share_a_budget() {
-        let h = hops();
+    fn retries_and_unrelated_messages_do_not_spend_the_budget() {
+        let hops = Mutex::new(LoopbackHops::new());
+        let message = OutboxMessageId::new();
         for _ in 0..=MAX_LOOPBACK_HOPS {
-            let _ = record_loopback_hop(&h, "runaway");
+            assert_eq!(record_loopback_hop(&hops, message, None), Ok(1));
+            assert_eq!(
+                record_loopback_hop(&hops, OutboxMessageId::new(), None),
+                Ok(1)
+            );
         }
-        assert!(record_loopback_hop(&h, "runaway").is_err());
-        assert_eq!(
-            record_loopback_hop(&h, "healthy"),
-            Ok(1),
-            "an unrelated conversation must be unaffected"
-        );
     }
 
-    /// The counter map has no expiry, so it must not grow with every
-    /// conversation the node ever sees.
+    /// The map has no expiry, so it must not grow with every message the node
+    /// ever delivers to itself.
     #[test]
     fn the_counter_map_stays_bounded() {
-        let h = hops();
-        for i in 0..=MAX_TRACKED_CONVERSATIONS {
-            let _ = record_loopback_hop(&h, &format!("conv-{i}"));
+        let hops = Mutex::new(LoopbackHops::new());
+        for _ in 0..=MAX_TRACKED_MESSAGES {
+            let _ = record_loopback_hop(&hops, OutboxMessageId::new(), None);
         }
-        assert!(
-            h.lock().expect("not poisoned").len() <= MAX_TRACKED_CONVERSATIONS,
-            "the loopback-hop map must be bounded"
-        );
+        assert!(hops.lock().expect("not poisoned").len() <= MAX_TRACKED_MESSAGES);
     }
 }
 

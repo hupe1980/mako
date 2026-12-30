@@ -42,6 +42,32 @@ pub struct GutschriftHeader {
     pub aussteller: Option<String>,
     /// Identifier of the Anlagenbetreiber, who receives it.
     pub empfaenger: Option<String>,
+    /// MaStR-Nummer of the plant, stated as the `mako:mastr_nummer`
+    /// ZusatzAttribut. Owed on every document from [`MASTR_NUMMER_PFLICHT_AB`].
+    pub mastr_nummer: Option<String>,
+}
+
+/// The first Rechnungsdatum on which a Gutschrift must state the plant's
+/// MaStR-Nummer, for a plant commissioned before it too.
+///
+/// § 26 Abs. 3 EEG 2027: „Die Endabrechnung und Abrechnungen zu Abschlägen
+/// müssen die Nummer der Anlage nach § 8 Absatz 2 der
+/// Marktstammdatenregisterverordnung enthalten" (BGBl. 2026 I Nr. 426, p. 15);
+/// § 100 Abs. 7 (p. 45) applies it to existing plants for documents „nach dem
+/// 31. Dezember 2026".
+pub const MASTR_NUMMER_PFLICHT_AB: Date = time::macros::date!(2027 - 01 - 01);
+
+impl GutschriftHeader {
+    /// Whether the document owes a MaStR-Nummer it does not state.
+    #[must_use]
+    pub fn mastr_nummer_fehlt(&self) -> bool {
+        self.mastr_nummer
+            .as_deref()
+            .is_none_or(|n| n.trim().is_empty())
+            && self
+                .rechnungsdatum
+                .is_some_and(|d| d >= MASTR_NUMMER_PFLICHT_AB)
+    }
 }
 
 /// Why a Gutschrift cannot be assembled.
@@ -184,6 +210,21 @@ fn document_to_rechnung(
     }
     rechnung.rechnungsersteller = header.aussteller.as_deref().map(party);
     rechnung.rechnungsempfaenger = header.empfaenger.as_deref().map(party);
+    if let Some(nummer) = header
+        .mastr_nummer
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        rechnung
+            .zusatz_attribute
+            .get_or_insert_with(Vec::new)
+            .push(bo::ZusatzAttribut {
+                name: Some("mako:mastr_nummer".to_owned()),
+                wert: Some(nummer.into()),
+                ..Default::default()
+            });
+    }
     Ok(rechnung)
 }
 
@@ -290,6 +331,7 @@ mod tests {
             faelligkeitsdatum: Some(date!(2026 - 08 - 15)),
             aussteller: Some("9904234560001".into()), // NB MP-ID (issues the Gutschrift)
             empfaenger: Some("DE00012345678".into()), // Anlagenbetreiber
+            mastr_nummer: Some("SEE912345678901".into()),
         }
     }
 
@@ -316,6 +358,30 @@ mod tests {
             settlement_to_gutschrift(&feed_in_output(), VatStatus::Regelbesteuerung, &broken),
             Err(GutschriftError::PeriodReversed { .. })
         ));
+    }
+
+    /// § 26 Abs. 3 EEG 2027 — the document states the plant's MaStR-Nummer, and
+    /// one dated from 2027 without it is recognised as incomplete.
+    #[test]
+    fn the_gutschrift_states_the_mastr_nummer() {
+        let r = settlement_to_gutschrift(&feed_in_output(), VatStatus::Regelbesteuerung, &header())
+            .unwrap();
+        let attribute = r.zusatz_attribute.expect("attributes");
+        assert!(
+            attribute
+                .iter()
+                .any(|a| a.name.as_deref() == Some("mako:mastr_nummer")
+                    && a.wert == Some("SEE912345678901".into()))
+        );
+
+        let ohne = |rechnungsdatum| GutschriftHeader {
+            mastr_nummer: None,
+            rechnungsdatum: Some(rechnungsdatum),
+            ..header()
+        };
+        assert!(!ohne(date!(2026 - 12 - 31)).mastr_nummer_fehlt());
+        assert!(ohne(date!(2027 - 01 - 01)).mastr_nummer_fehlt());
+        assert!(!header().mastr_nummer_fehlt());
     }
 
     #[test]

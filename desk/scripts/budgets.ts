@@ -174,12 +174,12 @@ async function zuruecknehmen(page: Page) {
 
 async function zuFreigabe(page: Page, base: string) {
   await page.goto(`${base}freigaben?id=q-1`);
-  await page.getByRole("heading", { name: /verbundenen Lieferanten/ }).waitFor();
+  await page.getByRole("heading", { name: /gehört zum eigenen Unternehmen/ }).waitFor();
 }
 
 async function paletteAufFreigabe(page: Page, base: string) {
   await page.goto(`${base}heute`);
-  await page.getByRole("button", { name: /verbundenen Lieferanten/ }).waitFor();
+  await page.getByRole("button", { name: /gehört zum eigenen Unternehmen/ }).waitFor();
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("q-1");
   await page.getByRole("menuitem", { name: /Freigabe/ }).waitFor();

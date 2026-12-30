@@ -5,10 +5,10 @@
 // Mustermann in Köln — never a real customer's data. The operator edits them
 // before a run; the verdict is makod's.
 
-import type { Katalog } from "../i18n";
+import type { EINRICHTUNG } from "../i18n/ansichten/einrichtung";
 
-/** A rehearsable command — each one the catalogue names. */
-export type ProbeCommand = keyof Katalog["einrichtung"]["probe"]["arten"];
+/** A rehearsable command — each one its words name. */
+export type ProbeCommand = keyof (typeof EINRICHTUNG)["de"]["probe"]["arten"];
 
 export interface ProbeArt {
   /** The command makod rehearses. */

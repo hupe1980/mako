@@ -204,6 +204,9 @@ pub struct Signal {
     pub operator_window_ends_at: Option<OffsetDateTime>,
 }
 
+/// The `ursache_liste` of an APERAK's `ERC` DE 9321 code.
+const ERC: &str = "ERC";
+
 /// Whether a completion event reports a refusal of mako's request: its
 /// `outcome` says so where the workflow states one, and otherwise the
 /// Antwortcode's cluster in its Codeliste does (makod stamps the code from the
@@ -264,7 +267,7 @@ pub fn signal_of(event: &serde_json::Value) -> Option<Signal> {
                 process_id,
                 pid,
                 ursache_code: code.to_owned(),
-                ursache_liste: "ERC".to_owned(),
+                ursache_liste: ERC.to_owned(),
                 aktion,
                 hinweis,
                 operator_window_ends_at: None,
@@ -566,10 +569,21 @@ pub fn waehle_befehl(
 /// `marktrolle`: the dispatched command's own authority, beyond the right to
 /// dispatch a case at all. A Freigabe that names no role is decided by any
 /// market role the queue admits.
+///
+/// makod registers commands under EDIFACT sub-qualifiers (`GNB`, `LFG`), which
+/// are no Rollenmodell roles: whoever holds the role answers for each of them.
 #[must_use]
 pub fn darf_senden(rollen: &[String], marktrolle: Option<&str>) -> bool {
     match marktrolle.filter(|r| !r.is_empty()) {
-        Some(rolle) => rollen.iter().any(|r| r.eq_ignore_ascii_case(rolle)),
+        Some(rolle) => {
+            let rolle = match rolle.to_ascii_uppercase().as_str() {
+                "GNB" | "ANB" | "VNB" => "NB",
+                "LFG" | "LFN" | "LFA" => "LF",
+                "GMSB" | "NMSB" | "AMSB" => "MSB",
+                _ => rolle,
+            };
+            rollen.iter().any(|r| r.eq_ignore_ascii_case(rolle))
+        }
         None => rollen.iter().any(|r| {
             ["NB", "LF", "MSB"]
                 .iter()
@@ -607,11 +621,13 @@ pub struct Klaerfall {
     pub ursache_code: String,
     pub ursache_liste: String,
     /// The BDEW's own wording of the cause, where the list publishes one
-    /// (an Antwortcode in its Entscheidungsbaum); `None` otherwise — never a
-    /// paraphrase.
+    /// (an Antwortcode in its Entscheidungsbaum, an APERAK's `ERC` code in the
+    /// MIG); `None` otherwise — never a paraphrase.
     pub bedeutung: Option<&'static str>,
-    /// The tabulated action and what it says to do.
+    /// The tabulated action.
     pub aktion: Aktion,
+    /// What the table says to do, for a developer: the Desk words the step per
+    /// `ursache_code` in the operator's language.
     pub hinweis: String,
     /// The `mako_markt::commands` command that corrects the case and the ones
     /// a dispatch may send instead ([`korrektur`]); `None` where the case's
@@ -647,23 +663,100 @@ pub struct Klaerfall {
     pub closed_at: Option<OffsetDateTime>,
 }
 
+/// The wording the list `liste` publishes for `code`.
+fn bedeutung(liste: &str, code: &str) -> Option<&'static str> {
+    if liste == ERC {
+        mako_engine::erc::ErcCode::new(code).bedeutung()
+    } else {
+        mako_pruefung::codes::lies(liste, code).map(|c| c.bedeutung)
+    }
+}
+
 /// Select the open inbox or the originating case of one process.
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema, utoipa::IntoParams)]
+#[serde(deny_unknown_fields, default)]
+#[into_params(parameter_in = Query)]
 pub struct ListKlaerfaelleParams {
     /// Only this process’s original operator-decision case, including after closure.
     #[schemars(with = "Option<String>")]
     pub originating_process_id: Option<uuid::Uuid>,
+    /// Only the cases this partner's signals opened (its MP-ID).
+    pub partner_mp_id: Option<String>,
+    /// Only the cases with this cause (`ursache_code`).
+    pub ursache_code: Option<String>,
     /// At most this many cases (default 50, at most 200).
     pub limit: Option<u32>,
+    /// The `weiter` of the previous page.
+    pub nach: Option<String>,
+}
+
+/// Where a page of cases ended: the last case's place in the order Frist
+/// (none last), `opened_at`, `id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CaseCursor {
+    due_at: Option<OffsetDateTime>,
+    opened_at: OffsetDateTime,
+    id: Uuid,
+}
+
+impl CaseCursor {
+    fn encode(&self) -> String {
+        format!(
+            "{}~{}~{}",
+            self.due_at
+                .map(|d| d.unix_timestamp_nanos().to_string())
+                .unwrap_or_default(),
+            self.opened_at.unix_timestamp_nanos(),
+            self.id
+        )
+    }
+
+    fn decode(s: &str) -> Option<Self> {
+        let at = |n: &str| OffsetDateTime::from_unix_timestamp_nanos(n.parse().ok()?).ok();
+        let mut parts = s.split('~');
+        let (due, opened, id) = (parts.next()?, parts.next()?, parts.next()?);
+        Some(Self {
+            due_at: if due.is_empty() { None } else { Some(at(due)?) },
+            opened_at: at(opened)?,
+            id: id.parse().ok()?,
+        })
+        .filter(|_| parts.next().is_none())
+    }
+}
+
+/// Why a page of cases was not listed.
+#[derive(Debug, thiserror::Error)]
+pub enum ListError {
+    /// `nach` is not a `weiter` this service wrote.
+    #[error("nach is not a weiter")]
+    Cursor,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// The open cases of one partner with one cause.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct Fallgruppe {
+    pub partner_mp_id: Option<String>,
+    pub ursache_code: String,
+    pub ursache_liste: String,
+    /// The BDEW's wording of the cause, where the list publishes one.
+    pub bedeutung: Option<&'static str>,
+    pub anzahl: i64,
 }
 
 /// What `list_klaerfaelle` returns.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Klaerfaelle {
-    pub count: usize,
-    /// At least `limit` cases matched.
-    pub saturated: bool,
     pub klaerfaelle: Vec<Klaerfall>,
+    /// How many cases the filter selects, on this page or not.
+    pub gesamt: i64,
+    /// The twenty largest groups of open cases by partner and cause, whatever
+    /// the filter; empty on a later page and for one process's case.
+    pub gruppen: Vec<Fallgruppe>,
+    /// Pass as `nach` for the next page; absent on the last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weiter: Option<String>,
 }
 
 /// One step taken on a case.
@@ -727,6 +820,16 @@ const CASE_COLUMNS: &str = "k.id, k.message_ref, k.partner_mp_id, k.process_id, 
 /// (`$a`).
 const ROLE_FILTER: &str = "(upper(p.mdm_role) = ANY($3) OR (p.mdm_role IS NULL AND $4))";
 
+/// The case list's rows and what narrows them, shared by its page and its count.
+const LIST_FROM: &str = "FROM klaerfaelle k
+           LEFT JOIN process_projections p
+                  ON p.process_id = k.process_id AND p.tenant = k.tenant";
+const LIST_FILTER: &str = "(($2::uuid IS NULL AND k.state = 'open')
+                 OR (k.process_id = $2 AND k.approval_id IS NOT NULL
+                     AND k.partner_mp_id IS NULL AND 'operator_decision' = ANY(k.origins)))
+            AND ($5::text IS NULL OR k.partner_mp_id = $5)
+            AND ($6::text IS NULL OR k.ursache_code = $6)";
+
 fn row_to_case(
     row: &sqlx::postgres::PgRow,
     entry: Option<&ApprovalQueueEntry>,
@@ -764,7 +867,7 @@ fn row_to_case(
         delivery_approval_id: entry.filter(|e| e.dispatch_due_at.is_some()).map(|e| e.id),
         origins,
         zustand,
-        bedeutung: mako_pruefung::codes::lies(&ursache_liste, &ursache_code).map(|c| c.bedeutung),
+        bedeutung: bedeutung(&ursache_liste, &ursache_code),
         ursache_code,
         ursache_liste,
         aktion: Aktion::parse(&aktion).ok_or_else(|| decode("aktion"))?,
@@ -799,46 +902,122 @@ fn rollen_und_admin(rollen: &[String]) -> (Vec<String>, bool) {
 ///
 /// # Errors
 ///
-/// A database failure, or a stored literal no variant spells.
+/// [`ListError::Cursor`] for a `nach` this service did not write; a database
+/// failure, or a stored literal no variant spells.
 pub async fn list(
     pool: &PgPool,
     tenant: &str,
     rollen: &[String],
-    originating_process_id: Option<Uuid>,
-    limit: i64,
+    params: &ListKlaerfaelleParams,
     now: OffsetDateTime,
-) -> Result<Klaerfaelle, sqlx::Error> {
+) -> Result<Klaerfaelle, ListError> {
+    fn stated(v: Option<&String>) -> Option<&str> {
+        v.map(|s| s.trim()).filter(|s| !s.is_empty())
+    }
     let (rollen, admin) = rollen_und_admin(rollen);
+    let limit = i64::from(params.limit.unwrap_or(50).clamp(1, 200));
+    let after = stated(params.nach.as_ref())
+        .map(|c| CaseCursor::decode(c).ok_or(ListError::Cursor))
+        .transpose()?;
+    let partner = stated(params.partner_mp_id.as_ref());
+    let ursache = stated(params.ursache_code.as_ref());
+    let gesamt: i64 = sqlx::query_scalar(mako_service::sql::dynamic(format!(
+        "SELECT count(*) {LIST_FROM}
+          WHERE k.tenant = $1 AND {ROLE_FILTER} AND {LIST_FILTER}"
+    )))
+    .bind(tenant)
+    .bind(params.originating_process_id)
+    .bind(&rollen)
+    .bind(admin)
+    .bind(partner)
+    .bind(ursache)
+    .fetch_one(pool)
+    .await?;
     let rows = sqlx::query(mako_service::sql::dynamic(format!(
-        "SELECT {CASE_COLUMNS}
+        "SELECT {CASE_COLUMNS} {LIST_FROM}
+          WHERE k.tenant = $1 AND {ROLE_FILTER} AND {LIST_FILTER}
+            AND ($7::uuid IS NULL
+                 OR (COALESCE(p.deadline_at, 'infinity'), k.opened_at, k.id)
+                    > (COALESCE($8::timestamptz, 'infinity'), $9::timestamptz, $7))
+          ORDER BY COALESCE(p.deadline_at, 'infinity'), k.opened_at, k.id
+          LIMIT $10"
+    )))
+    .bind(tenant)
+    .bind(params.originating_process_id)
+    .bind(&rollen)
+    .bind(admin)
+    .bind(partner)
+    .bind(ursache)
+    .bind(after.map(|c| c.id))
+    .bind(after.and_then(|c| c.due_at))
+    .bind(after.map(|c| c.opened_at))
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+    let page = usize::try_from(limit).unwrap_or(usize::MAX);
+    let more = rows.len() > page;
+    let mut klaerfaelle = Vec::with_capacity(rows.len().min(page));
+    for row in rows.iter().take(page) {
+        let entry = freigabe(pool, tenant, row.try_get("id")?).await?;
+        klaerfaelle.push(row_to_case(row, entry.as_ref(), now)?);
+    }
+    let weiter = klaerfaelle.last().filter(|_| more).map(|k| {
+        CaseCursor {
+            due_at: k.due_at,
+            opened_at: k.opened_at,
+            id: k.id,
+        }
+        .encode()
+    });
+    let gruppen = if after.is_none() && params.originating_process_id.is_none() {
+        gruppen(pool, tenant, &rollen, admin).await?
+    } else {
+        Vec::new()
+    };
+    Ok(Klaerfaelle {
+        klaerfaelle,
+        gesamt,
+        gruppen,
+        weiter,
+    })
+}
+
+/// The largest groups of open cases by partner and cause the caller may read.
+async fn gruppen(
+    pool: &PgPool,
+    tenant: &str,
+    rollen: &[String],
+    admin: bool,
+) -> Result<Vec<Fallgruppe>, sqlx::Error> {
+    sqlx::query(mako_service::sql::dynamic(format!(
+        "SELECT k.partner_mp_id, k.ursache_code, k.ursache_liste, count(*) AS anzahl
            FROM klaerfaelle k
            LEFT JOIN process_projections p
                   ON p.process_id = k.process_id AND p.tenant = k.tenant
-          WHERE k.tenant = $1 AND {ROLE_FILTER}
-            AND (($5::uuid IS NULL AND k.state = 'open')
-                 OR (k.process_id = $5 AND k.approval_id IS NOT NULL
-                     AND k.partner_mp_id IS NULL AND 'operator_decision' = ANY(k.origins)))
-          ORDER BY p.deadline_at ASC NULLS LAST, k.opened_at ASC, k.id
-          LIMIT $2"
+          WHERE k.tenant = $1 AND k.state = $2 AND {ROLE_FILTER}
+          GROUP BY k.partner_mp_id, k.ursache_code, k.ursache_liste
+          ORDER BY count(*) DESC, k.partner_mp_id, k.ursache_code
+          LIMIT 20"
     )))
     .bind(tenant)
-    .bind(limit)
-    .bind(&rollen)
+    .bind(Zustand::Open.as_str())
+    .bind(rollen)
     .bind(admin)
-    .bind(originating_process_id)
     .fetch_all(pool)
-    .await?;
-    let mut klaerfaelle = Vec::with_capacity(rows.len());
-    for row in rows {
-        let entry = freigabe(pool, tenant, row.try_get("id")?).await?;
-        klaerfaelle.push(row_to_case(&row, entry.as_ref(), now)?);
-    }
-    let saturated = i64::try_from(klaerfaelle.len()).unwrap_or(i64::MAX) >= limit;
-    Ok(Klaerfaelle {
-        count: klaerfaelle.len(),
-        saturated,
-        klaerfaelle,
+    .await?
+    .iter()
+    .map(|row| {
+        let ursache_code: String = row.try_get("ursache_code")?;
+        let ursache_liste: String = row.try_get("ursache_liste")?;
+        Ok(Fallgruppe {
+            partner_mp_id: row.try_get("partner_mp_id")?,
+            bedeutung: bedeutung(&ursache_liste, &ursache_code),
+            ursache_code,
+            ursache_liste,
+            anzahl: row.try_get("anzahl")?,
+        })
     })
+    .collect()
 }
 
 /// One case of `tenant` the caller may read, with its history; `None` when it
@@ -1471,7 +1650,7 @@ mod tests {
             Uuid::nil(),
             55_001,
             Some("51238696012".into()),
-            "test".into(),
+            crate::freigabe::ApprovalReasonCode::AcceptHeld.into(),
             OffsetDateTime::UNIX_EPOCH,
             "t".into(),
             "rule",
@@ -1605,7 +1784,14 @@ mod tests {
         let lf = vec!["LF".to_owned()];
         let admin = vec!["ADMIN".to_owned()];
         assert!(!darf_senden(&lf, Some("NB")), "an LF sends no NB answer");
-        assert!(darf_senden(&["nb".to_owned()], Some("NB")));
+        let nb = vec!["nb".to_owned()];
+        assert!(darf_senden(&nb, Some("NB")));
+        assert!(
+            darf_senden(&nb, Some("GNB")),
+            "the NB answers its Gas cases"
+        );
+        assert!(darf_senden(&lf, Some("LFG")));
+        assert!(!darf_senden(&lf, Some("GNB")));
         assert!(!darf_senden(&admin, None), "ADMIN is no market role");
         assert!(darf_senden(&lf, None));
     }

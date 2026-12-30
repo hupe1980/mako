@@ -39,8 +39,7 @@ assert!(mako_events::all().contains(&markt::VERSORGUNG_GAP_DETECTED));
 
 - Lowercase reverse-DNS, `de.<context>.<noun>.<participle>`; a multi-word
   segment joins with `-`, never `_`. German domain nouns keep their spelling.
-- A constant no service in this workspace emits carries a `⚠ phantom:` doc
-  note saying why, and a test demands the note. It is about emission only.
+- A type no service of this workspace emits is not declared; a test refuses it.
 - Adding an event: the `pub const` with a doc comment naming emitter and
   consumers, an entry in `all()`, then the emission in the owning service.
 

@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-/// Error type for [`crate::obs::repository::ProcessProjectionRepository`] operations.
+/// Error type for [`crate::obs::pg::PgProcessProjectionRepository`] operations.
 #[derive(Debug, Error)]
 pub enum ObsError {
     #[error("PID must be an integer between 0 and 2147483647")]

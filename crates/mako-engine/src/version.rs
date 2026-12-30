@@ -7,7 +7,7 @@
 //!
 //! A [`WorkflowId`] permanently identifies the combination of workflow name and
 //! format version under which a process was started. Events carry this ID so
-//! replay and migration tooling can route to the correct logic.
+//! replay can route to the correct logic.
 
 use std::fmt;
 

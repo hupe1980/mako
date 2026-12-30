@@ -4,12 +4,14 @@ import { useRolle } from "../app/rollen";
 import { type Antwort, lesen, RestAbgelehnt } from "../data/api/lesen";
 import { ServiceUnavailable } from "../data/mcp";
 import { Button } from "../design/Button";
+import { Eingabefeld } from "../design/Eingabe";
 import { Page } from "../design/Page";
 import { Notice, Panel } from "../design/Panel";
 import type { BusinessDate } from "../format/brands";
 import { formatCount } from "../format/count";
-import { formatBusinessDate } from "../format/date";
-import { useT } from "../i18n";
+import { formatBusinessDate, heuteBerlin, tageVerschoben } from "../format/date";
+import { useWorte } from "../i18n";
+import { FORMATWECHSEL } from "../i18n/ansichten/formatwechsel";
 
 const path = "/svc/makod/api/v1/format-candidates/{fv}/impact";
 const reasons = [
@@ -22,7 +24,7 @@ const reasons = [
 ] as const;
 
 export function ImpactReport({ data }: { data: Antwort<typeof path> }) {
-  const t = useT().formatImpact;
+  const t = useWorte(FORMATWECHSEL);
   type Finding = (typeof data.refusals)[number];
   const messages = new Map<string, [Finding, ...Finding[]]>();
   for (const row of data.refusals) {
@@ -165,10 +167,20 @@ export function ImpactReport({ data }: { data: Antwort<typeof path> }) {
   );
 }
 
+/** The next 1 April or 1 October: when a format release usually takes effect. */
+function naechsterStichtag(): string {
+  const heute = heuteBerlin();
+  const jahr = heute.slice(0, 4);
+  return (
+    [`${jahr}-04-01`, `${jahr}-10-01`].find((stichtag) => stichtag > heute) ??
+    `${tageVerschoben(heute, 365).slice(0, 4)}-04-01`
+  );
+}
+
 export function FormatImpactView() {
-  const t = useT().formatImpact;
+  const t = useWorte(FORMATWECHSEL);
   const { rolle } = useRolle();
-  const [input, setInput] = useState("");
+  const [tag, setTag] = useState(naechsterStichtag);
   const [fv, setFv] = useState("");
   const q = useQuery({
     queryKey: [rolle, "makod", "format-impact", fv],
@@ -183,27 +195,13 @@ export function FormatImpactView() {
         className="flex flex-wrap items-end gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          const next = input.trim();
+          const next = `fv${tag.replaceAll("-", "")}`;
           if (next === fv) void q.refetch();
           else setFv(next);
         }}
       >
-        <label className="flex flex-col gap-1 text-callout text-text-2">
-          {t.candidate}
-          <input
-            required
-            value={input}
-            placeholder={t.example}
-            onChange={(e) => setInput(e.target.value)}
-            className="h-9 rounded-control border border-separator bg-surface px-3 text-body text-text placeholder:text-text-2"
-          />
-        </label>
-        <Button
-          type="submit"
-          variant="primary"
-          className="h-9"
-          isDisabled={!input.trim() || q.isFetching}
-        >
+        <Eingabefeld label={t.candidate} type="date" value={tag} onChange={setTag} breite="kurz" />
+        <Button type="submit" variant="primary" className="h-9" isDisabled={!tag || q.isFetching}>
           {t.compare}
         </Button>
       </form>

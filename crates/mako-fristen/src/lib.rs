@@ -13,6 +13,7 @@
 //! | *When is the 4th Werktag after this instant?* | [`add_werktage`], [`deadline_at_werktage`], [`end_of_werktag_after`], [`next_werktag_at`] |
 //! | *Which window does PID 55001 carry?* | [`antwort`] |
 //! | *Which messages does receiving it oblige me to send?* | [`meldung`] |
+//! | *What does a Netzbetreiber owe on a Netzanschlussbegehren, and by when?* | [`netzanschluss`] — § 17d EnWG, §§ 8 and 8b EEG |
 //! | *When must the CONTRL / APERAK go out?* | [`contrl_due_at`], [`aperak_strom_due_at`], [`aperak_gas_folgeprozess_due_at`], [`aperak_gas_initialprozess_due_at`] |
 //! | *By when is this invoice owed, and its credit paid out?* | [`vorlauf::abrechnung_faellig`], [`vorlauf::guthaben_faellig`] — § 40c Abs. 2 and 3 EnWG |
 //! | *May this invoice still go out other than as an E-Rechnung?* | [`e_rechnung`] — § 27 Abs. 38 UStG for paper, another electronic format and EDI |
@@ -91,6 +92,7 @@ pub mod e_rechnung;
 pub mod empfaengerland;
 pub mod ende;
 pub mod meldung;
+pub mod netzanschluss;
 mod tagesbeginn;
 pub mod vorlauf;
 

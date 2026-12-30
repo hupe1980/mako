@@ -661,7 +661,7 @@ pub struct SperrConfig {
     /// ERP webhook the `de.mako.sperr.*` CloudEvents are delivered to — the
     /// webhook endpoint `default`.
     ///
-    /// `sperr::events` enqueues all seven types into `event_outbox`
+    /// `sperr::events` enqueues every type into `event_outbox`
     /// transactionally, and the subscription module fans each out to this URL
     /// and to every endpoint registered at `/api/v1/webhooks/endpoints`.
     /// Without a URL and without a registered endpoint the Sperrung,

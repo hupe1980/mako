@@ -34,6 +34,48 @@ export type CaseReceipts =
       status: "unavailable";
       parties: ReceiptParties;
     };
+/**
+ * Why an entry needs a person, as a stable code. The sentence a person
+ * reads is the reader's own: the Desk holds one per code and language.
+ */
+export type ApprovalReasonCode =
+  | "accept_held"
+  | "refusal_held"
+  | "affiliate_held"
+  | "self_supplier_held"
+  | "fallback_supply_held"
+  | "answer_fact_missing"
+  | "device_master_data_required"
+  | "check_undecided"
+  | "inquiry_repeated"
+  | "inquiry_unexpected"
+  | "quote_requested"
+  | "application_receipt_order_unresolved"
+  | "tranche_allocation_missing"
+  | "tranche_assignment_unresolved"
+  | "tranche_percentage_unresolved"
+  | "tranche_inquiry_ambiguous"
+  | "tranche_notice_roster"
+  | "tranche_competing_registration"
+  | "supplier_assignment_ambiguous"
+  | "supplier_end_unresolved"
+  | "assignment_end_missing"
+  | "default_operator_choice"
+  | "process_date_missing"
+  | "meter_location_missing"
+  | "assignment_revocation"
+  | "notice_period_missing"
+  | "no_check_rule"
+  | "order_mode_missing"
+  | "binding_period_missing"
+  | "product_unknown"
+  | "device_capability_unknown"
+  | "product_offer_unrecorded"
+  | "product_optional"
+  | "operator_assignment_unknown"
+  | "end_date_missing"
+  | "subscription_start_unknown"
+  | "value_offer_due";
 export type QueueStatus = "Pending" | "Approved" | "Rejected" | "Expired";
 /**
  * The first market command in an approved pair still awaiting acknowledgement.
@@ -50,6 +92,19 @@ export type NextAction =
   | "continue_with_confirmation"
   | "review_receipt_and_expiry";
 export type EvidenceKind = "request" | "receipt" | "expiry";
+/**
+ * The kind of work; [`crate::feld::ergebnis::arten`] holds what each asks for.
+ */
+export type Art = "zaehlereinbau" | "zaehlerwechsel" | "imsys_einbau" | "inbetriebsetzung" | "technikaenderung";
+/**
+ * The Marktrolle whose work this is. Only its callers see the order.
+ */
+export type Rolle = "NB" | "MSB";
+export type Sparte = "STROM" | "GAS";
+/**
+ * Where the order stands.
+ */
+export type Status = "angelegt" | "vergeben" | "terminiert" | "erledigt" | "gescheitert" | "storniert";
 /**
  * What the decision route says about a rehearsed decision.
  */
@@ -364,10 +419,7 @@ export interface ProcessdTools {
        * The Marktrolle the answer is dispatched under (`NB`, `LF`, `MSB`).
        */
       marktrolle: string | null;
-      /**
-       * Why the entry needs a person, with the Antwortfrist it runs against.
-       */
-      grund: string;
+      grund: ApprovalReason;
       /**
        * Original application and NB roster requiring manual market clarification.
        */
@@ -515,6 +567,52 @@ export interface ProcessdTools {
       definitionen: Definition[];
     };
   };
+  list_feldauftraege: {
+    input: {
+      /**
+       * `true`: open orders, `false`: closed ones
+       */
+      offen?: boolean;
+      /**
+       * Orders that wait for this step
+       */
+      schritt?: "planen" | "besuch" | "melden" | "klaeren";
+      /**
+       * `true`: only orders that wait for a person here — every step but `besuch`
+       */
+      zu_tun?: boolean;
+      /**
+       * Only one of the caller's Marktrollen
+       */
+      rolle?: "NB" | "MSB";
+      /**
+       * One kind of work
+       */
+      art?: "zaehlereinbau" | "zaehlerwechsel" | "imsys_einbau" | "inbetriebsetzung" | "technikaenderung";
+      /**
+       * The order that carries this reference of the workforce tool
+       */
+      external_ref?: string;
+      /**
+       * One MaLo-ID or MeLo-ID
+       */
+      lokation?: string;
+      /**
+       * 1–1000; 100 when absent
+       */
+      limit?: number;
+    };
+    /**
+     * A page of orders.
+     */
+    output: {
+      auftraege: Feldauftrag[];
+      /**
+       * More orders match than the page holds.
+       */
+      saturated: boolean;
+    };
+  };
   list_klaerfaelle: {
     input: {
       /**
@@ -522,17 +620,37 @@ export interface ProcessdTools {
        */
       originating_process_id?: string | null;
       /**
+       * Only the cases this partner's signals opened (its MP-ID).
+       */
+      partner_mp_id?: string | null;
+      /**
+       * Only the cases with this cause (`ursache_code`).
+       */
+      ursache_code?: string | null;
+      /**
        * At most this many cases (default 50, at most 200).
        */
       limit?: number | null;
+      /**
+       * The `weiter` of the previous page.
+       */
+      nach?: string | null;
     };
     output: {
-      count: number;
-      /**
-       * At least `limit` cases matched.
-       */
-      saturated: boolean;
       klaerfaelle: Klaerfall[];
+      /**
+       * How many cases the filter selects, on this page or not.
+       */
+      gesamt: number;
+      /**
+       * The twenty largest groups of open cases by partner and cause, whatever
+       * the filter; empty on a later page and for one process's case.
+       */
+      gruppen: Fallgruppe[];
+      /**
+       * Pass as `nach` for the next page; absent on the last.
+       */
+      weiter?: string | null;
     };
   };
   list_open_processes: {
@@ -594,10 +712,6 @@ export interface ProcessdTools {
        */
       status?: string | null;
       /**
-       * At most this many entries (default 50, at most 200).
-       */
-      limit?: number | null;
-      /**
        * Only the entries answered under this Marktrolle (`NB`, `LF`, `MSB`);
        * every role's when absent.
        */
@@ -608,10 +722,21 @@ export interface ProcessdTools {
        */
       process_id?: string | null;
       /**
-       * Skip this many entries first — the next page starts at the previous
-       * `offset` plus its `count` (default 0).
+       * Only the entries on this Marktlokation (the location for an ESA order).
        */
-      offset?: number | null;
+      malo_id?: string | null;
+      /**
+       * Only the entries answering this Prüfidentifikator.
+       */
+      pid?: number | null;
+      /**
+       * At most this many entries (default 50, at most 200).
+       */
+      limit?: number | null;
+      /**
+       * The `weiter` of the previous page.
+       */
+      nach?: string | null;
     };
     output: {
       /**
@@ -619,13 +744,13 @@ export interface ProcessdTools {
        */
       freigaben: Freigabe[];
       /**
-       * How many entries `freigaben` holds.
+       * How many entries the filter selects, on this page or not.
        */
-      count: number;
+      gesamt: number;
       /**
-       * At least `limit` entries matched: more may be waiting than were listed.
+       * Pass as `nach` for the next page; absent on the last.
        */
-      saturated: boolean;
+      weiter?: string | null;
     };
   };
   list_processes_by_family: {
@@ -733,7 +858,8 @@ export interface ProcessdTools {
          */
         id: string;
         /**
-         * The last attempt's failure.
+         * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+         * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
          */
         last_error?: string | null;
         /**
@@ -1080,14 +1206,18 @@ export interface Klaerfall {
   ursache_liste: string;
   /**
    * The BDEW's own wording of the cause, where the list publishes one
-   * (an Antwortcode in its Entscheidungsbaum); `None` otherwise — never a
-   * paraphrase.
+   * (an Antwortcode in its Entscheidungsbaum, an APERAK's `ERC` code in the
+   * MIG); `None` otherwise — never a paraphrase.
    */
   bedeutung: string | null;
   /**
-   * The tabulated action and what it says to do.
+   * The tabulated action.
    */
   aktion: "retry_with_correction" | "escalate_to_operator" | "abort_process" | "wait_and_retry";
+  /**
+   * What the table says to do, for a developer: the Desk words the step per
+   * `ursache_code` in the operator's language.
+   */
   hinweis: string;
   /**
    * The `mako_markt::commands` command that corrects the case and the ones
@@ -1321,6 +1451,23 @@ export interface EingriffAnteile {
   person: number;
 }
 /**
+ * Why the entry needs a person. The Frist it runs against is `expires_at`.
+ */
+export interface ApprovalReason {
+  code: ApprovalReasonCode;
+  /**
+   * The values the code's sentence names (`ebd`, `product`, `device`, …).
+   */
+  params: {
+    [k: string]: string | undefined;
+  };
+  /**
+   * What the check found, in the service's own words: for „Details", never
+   * the headline.
+   */
+  finding?: string | null;
+}
+/**
  * The dated evidence for the GPKE Geschäftsvorfall 3 Information.
  */
 export interface TrancheReview {
@@ -1473,6 +1620,154 @@ export interface CounterpartySummary {
   ablehnungen: number;
 }
 /**
+ * One order as it stands: what every route answers with, and the `data` of
+ * every `de.mako.feld.*` event.
+ */
+export interface Feldauftrag {
+  /**
+   * When the order was done, failed or was withdrawn.
+   */
+  abgeschlossen_at?: Instant | null;
+  art: Art;
+  /**
+   * The document number of the partner's order.
+   */
+  auftragsreferenz?: string | null;
+  /**
+   * What is to be done, in the words of whoever ordered it.
+   */
+  beschreibung?: string | null;
+  /**
+   * The day of the visit the result rests on.
+   */
+  besuch_am?: BusinessDate | null;
+  created_at: Instant;
+  einsatzort: Einsatzort;
+  /**
+   * The result as it was posted. `null` on an order closed at makod directly.
+   */
+  ergebnis?: {
+    [k: string]: unknown | undefined;
+  };
+  /**
+   * A result that came in after the withdrawal. The work happened or was
+   * tried all the same; a person resolves it.
+   */
+  ergebnis_nach_storno?: {
+    [k: string]: unknown | undefined;
+  };
+  /**
+   * The workforce tool's own reference, unique per tenant.
+   */
+  external_ref?: string | null;
+  fenster: Fenster;
+  id: string;
+  /**
+   * Where the report to the ordering market partner stands.
+   */
+  meldung: "keine" | "offen" | "unterwegs" | "zugestellt" | "abgewiesen";
+  /**
+   * Why makod refused the report.
+   */
+  meldung_fehler?: string | null;
+  /**
+   * Who ordered the work in the market.
+   */
+  partner_mp_id?: string | null;
+  /**
+   * The makod process of a market order.
+   */
+  process_id?: string | null;
+  /**
+   * The Produkt-Codes of a market order.
+   */
+  produkte: Produkt[];
+  rolle: Rolle;
+  schritt?: null | ("planen" | "besuch" | "melden" | "klaeren");
+  /**
+   * Until when: the end of `letzter_arbeitstag` while the visit is not
+   * planned, the end of the appointment once it is.
+   */
+  schritt_faellig_at?: Instant | null;
+  sparte: Sparte;
+  status: Status;
+  /**
+   * Why the order was withdrawn.
+   */
+  storno_grund?: string | null;
+  termin?: null | Termin;
+}
+/**
+ * Where the work is.
+ */
+export interface Einsatzort {
+  /**
+   * ISO 3166-2:DE without `DE-` (`BY`). It decides the public holidays of
+   * the visit; without it a holiday of any Land counts.
+   */
+  bundesland?: string | null;
+  /**
+   * The meter that hangs there today.
+   */
+  geraetenummer?: string | null;
+  malo_id?: string | null;
+  melo_id?: string | null;
+  ort?: string | null;
+  plz?: string | null;
+  /**
+   * Street and number.
+   */
+  strasse?: string | null;
+  /**
+   * How to get in: whom to call, where the cabinet is.
+   */
+  zugang?: string | null;
+}
+/**
+ * The window and its last working day.
+ */
+export interface Fenster {
+  fruehestens_am?: BusinessDate | null;
+  /**
+   * The last Monday to Friday of the window that is no public holiday in
+   * the Land of the visit: plan by this day. `null` without a last day, or
+   * where the window holds no working day.
+   */
+  letzter_arbeitstag?: BusinessDate | null;
+  quelle?: string | null;
+  spaetestens_am?: BusinessDate | null;
+}
+/**
+ * A Produkt-Code of the order and what it asks for.
+ */
+export interface Produkt {
+  /**
+   * The wording of the Codeliste der Konfigurationen, where mako holds it.
+   */
+  bezeichnung?: string | null;
+  code: string;
+}
+/**
+ * The appointment with the customer.
+ */
+export interface Termin {
+  bis: Instant;
+  von: Instant;
+}
+/**
+ * The open cases of one partner with one cause.
+ */
+export interface Fallgruppe {
+  partner_mp_id: string | null;
+  ursache_code: string;
+  ursache_liste: string;
+  /**
+   * The BDEW's wording of the cause, where the list publishes one.
+   */
+  bedeutung: string | null;
+  anzahl: number;
+}
+/**
  * One open process with its Frist.
  */
 export interface ProcessRow {
@@ -1538,10 +1833,7 @@ export interface Freigabe {
    * The Marktrolle the answer is dispatched under (`NB`, `LF`, `MSB`).
    */
   marktrolle: string | null;
-  /**
-   * Why the entry needs a person, with the Antwortfrist it runs against.
-   */
-  grund: string;
+  grund: ApprovalReason1;
   /**
    * Original application and NB roster requiring manual market clarification.
    */
@@ -1630,6 +1922,23 @@ export interface Freigabe {
    * equal. `None` while pending and for a decision with no message.
    */
   gesendet_sha256: string | null;
+}
+/**
+ * Why the entry needs a person. The Frist it runs against is `expires_at`.
+ */
+export interface ApprovalReason1 {
+  code: ApprovalReasonCode;
+  /**
+   * The values the code's sentence names (`ebd`, `product`, `device`, …).
+   */
+  params: {
+    [k: string]: string | undefined;
+  };
+  /**
+   * What the check found, in the service's own words: for „Details", never
+   * the headline.
+   */
+  finding?: string | null;
 }
 /**
  * One projection, as every tool on this surface renders it.
@@ -1748,4 +2057,4 @@ export interface EntscheidungsGrund {
 export const processdUntyped = ["approve_queue_entry","assign_klaerfall","dispatch_klaerfall","get_decision","get_parity_report","get_policy","get_sperr_order","get_sperr_stats","get_stp_breakdown_by_erc","list_affiliate_decisions","list_decisions","list_due_orders","list_sperr_orders","reject_queue_entry","resolve_klaerfall"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"198d9ea5","get_kpi_report":"cd7ae04a","get_process":"a0248690","get_process_stp_rate":"470b1163","get_queue_entry":"d4416ae1","get_stp_rate":"86563b7b","get_switch_briefing":"1c082423","list_counterparties":"091d6f0a","list_klaerfaelle":"aeac18b0","list_open_processes":"3ea1eb3a","list_overdue_processes":"06081edd","list_pending_approvals":"66ad554a","list_processes_by_family":"673cede1","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","rehearse_decision":"f1d053e1"};
+export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"97b2e533","get_kpi_report":"cd7ae04a","get_process":"a0248690","get_process_stp_rate":"470b1163","get_queue_entry":"6a12dee1","get_stp_rate":"86563b7b","get_switch_briefing":"1c082423","list_counterparties":"091d6f0a","list_feldauftraege":"6f50650a","list_klaerfaelle":"50fdd0cf","list_open_processes":"3ea1eb3a","list_overdue_processes":"06081edd","list_pending_approvals":"b8551bec","list_processes_by_family":"673cede1","list_webhook_deliveries":"8eb9690d","list_webhook_endpoints":"834d761c","rehearse_decision":"f1d053e1"};

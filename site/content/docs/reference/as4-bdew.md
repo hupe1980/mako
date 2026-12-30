@@ -113,16 +113,16 @@ certificate a partner checks is the one issued to the MP-ID it reads in
 Every party loads its TLS key pair, a party that only receives included:
 `tls_cert_pem_file` / `tls_key_pem_file` become the party's
 `LocalParty::tls_identity`, an EC key, and `asx`'s built-in client (OpenSSL)
-presents it on every connection to a partner MSH. BDEW AS4-Profil 1.2
-Kap. 2.2.6.1 (S. 10) states „Client-Authentifizierung ist ERFORDERLICH.", and the
-TLS certificate is the third of the Zertifikatstripel (Regelungen zum
-Übertragungsweg für AS4 2.6 Kap. 1.3, S. 3), so a `[party.as4]` without the pair
-stops the boot naming both. The client trusts the SM-PKI root alone, checks the
-server chain against the CRLs before it writes a request, and names the
-partner's host by Server Name Indication, which Kap. 3 (S. 5) requires — so a
-partner address is a DNS name, never an IP address. A TLS refusal — an unknown
-CA, a host the certificate does not name, a revoked server certificate — is a
-transport error with nothing written: the outbox retries the same message.
+presents it to every partner MSH. BDEW AS4-Profil 1.2 Kap. 2.2.6.1 (S. 10) states
+„Client-Authentifizierung ist ERFORDERLICH.", and the TLS certificate is the
+third of the Zertifikatstripel (Regelungen zum Übertragungsweg für AS4 2.6
+Kap. 1.3, S. 3), so a `[party.as4]` without the pair stops the boot naming both.
+
+The client trusts the SM-PKI root alone, checks the server chain against the CRLs
+before it writes a request, and names the partner's host by Server Name
+Indication (Kap. 3, S. 5), so a partner address is a DNS name, never an IP
+address. A TLS refusal is a transport error with nothing written: the outbox
+retries the same message.
 
 `asx` owns no listener. Inbound, `--as4-addr` binds a plain HTTP listener, and
 the server side of mutual TLS belongs to the terminator in front of it. BDEW

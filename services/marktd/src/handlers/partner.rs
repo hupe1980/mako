@@ -247,8 +247,6 @@ pub async fn put_partner(
             .into_response();
     }
 
-    let is_lf = record.marktrolle == Some(rubo4e::current::Marktrolle::Lf);
-
     // The partner and its CloudEvent commit together.
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
@@ -273,16 +271,6 @@ pub async fn put_partner(
                         .context(format!("partner: durable enqueue for partner {mp_id_text}")),
                 )
                 .into_response();
-            }
-            if is_lf
-                && let Err(e) = crate::pg::PgPriCatRepository::queue_for_supplier_tx(
-                    &mut tx,
-                    &state.tenant,
-                    &mp_id_text,
-                )
-                .await
-            {
-                return ApiError::internal(e).into_response();
             }
             if let Err(e) = tx.commit().await {
                 return ApiError::internal(

@@ -109,6 +109,7 @@ fn heat_and_water_price_keys_survive_the_gate() {
         ("WAERME", "waerme_leistungspreis_eur_per_kw_year"),
         ("WAERME", "waerme_co2_kosten_ct_per_kwh"),
         ("WAERME", "waerme_co2_emission_g_per_kwh"),
+        ("WAERME", "waerme_ets_anteil_pct"),
         ("WAERME", "waerme_erneuerbar_anteil_pct"),
         ("WASSER", "wasser_grundpreis_eur_per_month"),
         ("WASSER", "wasser_mengenpreis_eur_per_m3"),

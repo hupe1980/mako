@@ -553,13 +553,14 @@ impl BillingProvider for ElectricityProvider {
             &product.stromsteuer_tarif,
             kwh,
             ctx.period.from().year(),
-            rates.effective_stromsteuer(product.stromsteuer_ct_per_kwh_override)?,
+            rates.effective_stromsteuer()?,
             &["strom"],
         )?);
         // A Steuerentlastung leaves the levy where it is and tells the customer
         // what to file — see `crate::steuer`.
         positions.extend(entlastungs_hinweise(
             &product.steuerentlastungen,
+            ctx.period.from().year(),
             &positions,
         )?);
 
@@ -711,20 +712,17 @@ impl ElectricityProvider {
             }
             // Stromsteuer on grid consumption only: the self-consumed share is
             // not supplied.
-            let st_rate = rates.effective_stromsteuer(product.stromsteuer_ct_per_kwh_override)?;
-            if st_rate > Decimal::ZERO {
-                positions.push(
-                    levy_position(
-                        "Stromsteuer (Netzbezug)",
-                        grid_kwh,
-                        "kWh",
-                        st_rate,
-                        crate::rates::stromsteuer_rechtsgrundlage(ctx.period.from().year()),
-                        "stromsteuer",
-                    )?
-                    .with_tag("strom"),
-                );
+            let mut levy = stromsteuer_positions(
+                &product.stromsteuer_tarif,
+                grid_kwh,
+                ctx.period.from().year(),
+                rates.effective_stromsteuer()?,
+                &["strom"],
+            )?;
+            for position in &mut levy {
+                position.description.push_str(" (Netzbezug)");
             }
+            positions.extend(levy);
         }
 
         // Informational: self-consumption and energy balance
@@ -1587,7 +1585,12 @@ impl BillingProvider for GasProvider {
                     crate::rates::erdgas_emissionsfaktor_kg_per_kwh(ctx.period_from().year())
                 {
                     positions.extend(crate::position::co2kostaufg_disclosures(
-                        kwh_hs, "kWh_Hs", faktor, "gas", ctx,
+                        kwh_hs,
+                        "kWh_Hs",
+                        faktor,
+                        Decimal::ZERO,
+                        "gas",
+                        ctx,
                     )?);
                 }
             }
@@ -1703,7 +1706,11 @@ impl BillingProvider for GasProvider {
 
         // A Steuerentlastung leaves the levy where it is and tells the customer
         // what to file — see `crate::steuer`.
-        let hinweise = entlastungs_hinweise(&product.steuerentlastungen, &positions)?;
+        let hinweise = entlastungs_hinweise(
+            &product.steuerentlastungen,
+            ctx.period.from().year(),
+            &positions,
+        )?;
         positions.extend(hinweise);
         positions.extend(preisgarantie_position(ctx, product.preisgarantie_bis));
 
@@ -1899,7 +1906,8 @@ impl BillingProvider for HeatProvider {
             );
         }
         // § 3 CO2KostAufG — the statement that accompanies the cost, with the
-        // § 4 Abs. 1 price of the delivery year.
+        // § 4 Abs. 1 price of the delivery year and, for the share from EU ETS 1
+        // plants, the § 3 Abs. 4 Nr. 4 b price of the year of issue.
         //
         // The product states the Emissionsfaktor in g/kWh, which is how heat
         // networks publish it; Nr. 3 asks for kg CO₂/kWh, so it is converted
@@ -1908,10 +1916,20 @@ impl BillingProvider for HeatProvider {
         // Emitted even where the cost is zero: a fully renewable network still
         // owes its customers the statement.
         if let Some(g_per_kwh) = product.waerme_co2_emission_g_per_kwh {
+            let ets_anteil_pct = product.waerme_ets_anteil_pct.ok_or_else(|| {
+                crate::EngineError::RateRefused(crate::rates::RateRefusal::new(
+                    "CO2KostAufG",
+                    ctx.period_from().year(),
+                    "waerme_co2_emission_g_per_kwh ohne waerme_ets_anteil_pct: § 3 Abs. 4 \
+                     Nr. 4 b CO2KostAufG bewertet den Wärmeanteil aus EU-ETS-Anlagen mit \
+                     einem eigenen Preis; ohne solche Anlagen 0 angeben",
+                ))
+            })?;
             positions.extend(crate::position::co2kostaufg_disclosures(
                 meter.kwh_waerme,
                 "kWh_th",
                 g_per_kwh / dec!(1000),
+                ets_anteil_pct,
                 "waerme",
                 ctx,
             )?);
@@ -2310,7 +2328,7 @@ impl SolarProvider {
                 &["solar"],
             )?,
         ];
-        let levy = ctx.regulatory_rates.effective_stromsteuer(None)?;
+        let levy = ctx.regulatory_rates.effective_stromsteuer()?;
         lines.extend(stromsteuer_positions(
             &p.stromsteuer_tarif,
             pv,
@@ -2484,7 +2502,7 @@ impl BillingProvider for SolarProvider {
                     &product.stromsteuer_tarif,
                     pv_kwh,
                     ctx.period.from().year(),
-                    ctx.regulatory_rates.effective_stromsteuer(None)?,
+                    ctx.regulatory_rates.effective_stromsteuer()?,
                     &["solar", "ggv_pv"],
                 )?);
             }
@@ -2512,7 +2530,7 @@ impl BillingProvider for SolarProvider {
                     );
                 }
                 // Stromsteuer on grid portion
-                let st_rate = ctx.regulatory_rates.effective_stromsteuer(None)?;
+                let st_rate = ctx.regulatory_rates.effective_stromsteuer()?;
                 if st_rate > Decimal::ZERO {
                     positions.push(
                         levy_position(
@@ -2608,7 +2626,7 @@ impl BillingProvider for SolarProvider {
             &product.stromsteuer_tarif,
             kwh,
             ctx.period.from().year(),
-            ctx.regulatory_rates.effective_stromsteuer(None)?,
+            ctx.regulatory_rates.effective_stromsteuer()?,
             &["solar"],
         )?);
         // ── Wire per-position applicable_tax_rate from product.mwst_rate_override ──
@@ -3621,7 +3639,7 @@ impl BillingProvider for DynamicElectricityProvider {
                 &product.stromsteuer_tarif,
                 total_kwh,
                 ctx.period.from().year(),
-                rates.effective_stromsteuer(product.stromsteuer_ct_per_kwh_override)?,
+                rates.effective_stromsteuer()?,
                 &["strom"],
             )?);
         }
@@ -3642,7 +3660,11 @@ impl BillingProvider for DynamicElectricityProvider {
         positions.extend(electricity_common_positions(ctx, product, &meter)?);
 
         // A Steuerentlastung leaves the levy where it is — see `crate::steuer`.
-        let hinweise = entlastungs_hinweise(&product.steuerentlastungen, &positions)?;
+        let hinweise = entlastungs_hinweise(
+            &product.steuerentlastungen,
+            ctx.period.from().year(),
+            &positions,
+        )?;
         positions.extend(hinweise);
 
         // ── Wire per-position applicable_tax_rate from product.mwst_rate_override ──
@@ -4298,21 +4320,23 @@ fn energiesteuer_positions(
 }
 
 /// One informational note per [`Steuerentlastung`](crate::steuer::Steuerentlastung),
-/// quantifying the levy it may be claimed against.
+/// quantifying the levy it may be claimed against, for the reliefs `jahr` grants.
 ///
 /// Never an amount: an Entlastung is the customer's filing, and the supply on
 /// this invoice was taxed in full. The note exists because the customer cannot
 /// file without knowing the figure.
 fn entlastungs_hinweise(
     entlastungen: &[crate::steuer::Steuerentlastung],
+    jahr: i32,
     prior: &[BillingPosition],
 ) -> Result<Vec<BillingPosition>, EngineError> {
     entlastungen
         .iter()
-        .map(|e| {
+        .filter_map(|e| Some((e, e.hinweis(jahr)?)))
+        .map(|(e, hinweis)| {
             let levied = BillingPosition::total_by_tag(prior, e.levy_tag())?;
             Ok(BillingPosition {
-                description: format!("{} (ausgewiesen: {levied:.2} EUR)", e.hinweis()),
+                description: format!("{hinweis} (ausgewiesen: {levied:.2} EUR)"),
                 legal_basis: Some(e.citation().to_owned()),
                 quantity: Decimal::ZERO,
                 unit: String::new(),
@@ -4407,6 +4431,51 @@ fn build_block_tariff_positions(
         positions.push(pos);
     }
     Ok(positions)
+}
+
+// ── NetzentgeltzuschussProvider ───────────────────────────────────────────────
+
+/// The § 118 Abs. 5b Satz 3 EnWG notice of an electricity invoice.
+///
+/// „Stromlieferanten sind für die Kalenderjahre 2027 bis einschließlich 2029
+/// jeweils verpflichtet, die von ihnen belieferten Letztverbraucher mit der
+/// Rechnung für das jeweilige Kalenderjahr auf den Zuschuss nach § 24d sowie auf
+/// die Veröffentlichung des Betreibers von Elektrizitätsverteilernetzen nach
+/// Satz 2 hinzuweisen." (BGBl. 2026 I Nr. 362, Art. 1 Nr. 3, p. 2)
+///
+/// One zero-amount [`PositionCategory::Info`] position per calendar year the
+/// period touches. The duty is a Stromlieferant's, so the gas and heat engines
+/// carry no such provider.
+pub struct NetzentgeltzuschussProvider;
+
+impl BillingProvider for NetzentgeltzuschussProvider {
+    fn bill(
+        &self,
+        ctx: &BillingContext,
+        _quantities: &Quantities,
+        _prior: &[BillingPosition],
+    ) -> Result<Vec<BillingPosition>, EngineError> {
+        Ok((ctx.period_from().year()..=ctx.period_to().year())
+            .filter(|jahr| (2027..=2029).contains(jahr))
+            .map(|jahr| BillingPosition {
+                description: format!(
+                    "Hinweis: Der Bund beteiligt sich im Kalenderjahr {jahr} mit einem Zuschuss \
+                     nach § 24d EnWG an den Kosten der Übertragungsnetze. Der örtliche \
+                     Stromnetzbetreiber veröffentlicht auf seiner Internetseite für typisierte \
+                     Abnahmefälle das Netzentgelt mit und ohne diesen Zuschuss."
+                ),
+                legal_basis: Some("§ 118 Abs. 5b Satz 3 EnWG".to_owned()),
+                quantity: Decimal::ZERO,
+                unit: String::new(),
+                unit_price_eur: Decimal::ZERO,
+                net_eur: Decimal::ZERO,
+                category: PositionCategory::Info,
+                tags: vec!["netzentgeltzuschuss".to_owned()],
+                applicable_tax_rate: None,
+                trace: crate::position::PositionTrace::default(),
+            })
+            .collect())
+    }
 }
 
 // ── EnergyShareProvider ───────────────────────────────────────────────────────

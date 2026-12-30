@@ -112,6 +112,8 @@ grep -E 'test result: FAILED|recipe .* failed' ci.log
 ```
 
 `just ci` is the whole suite plus every guard; nothing is done until it passes.
+`just doctor --gate`, its first step, names a missing cargo-deny, cargo-machete,
+cargo-hack, Python, Node or Poppler before the compile starts.
 Four traps, each of which has produced a false green or a stalled run:
 
 - **Never pipe `just ci` through `tail` or `grep` for the verdict** — the pipe

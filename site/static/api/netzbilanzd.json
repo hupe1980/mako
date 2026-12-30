@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/api/v1/billing/audit": {
@@ -1374,7 +1374,7 @@
           "mabis"
         ],
         "summary": "`POST /api/v1/mabis/datenstatus`",
-        "description": "Record the Datenstatus the BIKO assigned to a submitted version, as received\nvia IFTSTA (SG7 STS+Z04, PID 21003 to NB/ÜNB or 21004 to BKV/NB).\n\nThe Datenstatus is assigned exclusively by the BIKO (BK6-24-174 Anlage 3\nKap. 3.8.3), so this route only records what arrived — it never derives one.",
+        "description": "Record the Datenstatus the BIKO assigned to a submitted version, as received\nvia IFTSTA (SG7 STS+Z04, PID 21003). It belongs to one series, not to the run.\n\nThe Datenstatus is assigned exclusively by the BIKO (BK6-24-174 Anlage 3\nKap. 3.8.3), so this route only records what arrived — it never derives one.",
         "operationId": "post_datenstatus",
         "requestBody": {
           "description": "`DatenstatusRequest`: the BIKO's Datenstatus",
@@ -1404,8 +1404,18 @@
               }
             }
           },
+          "404": {
+            "description": "No such series was filed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Unknown Datenstatus",
+            "description": "Unknown Datenstatus, or `datenstatus_of_the_other_lauf`",
             "content": {
               "application/json": {
                 "schema": {
@@ -1423,7 +1433,7 @@
           "mabis"
         ],
         "summary": "`GET /api/v1/mabis/korrekturbedarf`",
-        "description": "Negative Prüfmitteilungen with no correcting submission yet — open\nobligations under Kap. 9.8.1, not history.",
+        "description": "Negative Prüfmitteilungen with no correcting submission yet, one entry per\nobjection and series (Kap. 10.10.2) — open work, not history.",
         "operationId": "list_korrekturbedarf",
         "responses": {
           "200": {
@@ -1458,7 +1468,7 @@
           "mabis"
         ],
         "summary": "`POST /api/v1/mabis/pruefmitteilung`",
-        "description": "Record an inbound Prüfmitteilung (IFTSTA PID 21000/21001).\n\nA negative one signals Korrekturbedarf (Kap. 9.8.1) and is answered by a\ncorrected Summenzeitreihe under a higher version, which the operator\ntriggers via `POST /api/v1/mabis/sync` with `corrects_run_id`.",
+        "description": "Record a Prüfmitteilung to a BK-SZR, forwarded by the BIKO (IFTSTA PID 21003).\n\nA negative one signals Korrekturbedarf for its series (Kap. 10.10.2) and is\nanswered by a corrected version of that series alone, which the operator\ntriggers via `POST /api/v1/mabis/sync` with `corrects_run_id`.",
         "operationId": "post_pruefmitteilung",
         "requestBody": {
           "description": "`PruefmitteilungRequest`: the BIKO's Prüfmitteilung",
@@ -1480,6 +1490,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such series was filed",
             "content": {
               "application/json": {
                 "schema": {
@@ -1551,7 +1571,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The run and what went out per Bilanzierungsgebiet",
+            "description": "The run and what went out per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp",
             "content": {
               "application/json": {
                 "schema": {}
@@ -1630,7 +1650,17 @@
             }
           },
           "409": {
-            "description": "The run has not failed",
+            "description": "`run_filed`, `run_under_way`, or nothing of it is left to file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The month takes no version any more",
             "content": {
               "application/json": {
                 "schema": {
@@ -1648,7 +1678,7 @@
           "mabis"
         ],
         "summary": "`POST /api/v1/mabis/sync` — trigger a manual aggregation run.",
-        "description": "The version is assigned by the service, not the caller: BK6-24-174 Anlage 3\nKap. 3.8.2 requires it to ascend, and the settlement phase follows from where\nthe submission date falls in the Werktag calendar.\n\nRequest body:\n```json\n{\n  \"period_from\": \"2026-06-01\",   // optional — default: previous calendar month\n  \"period_to\": \"2026-06-30\",     // optional\n  \"corrects_run_id\": \"…\",        // optional — the run this one corrects\n  \"as_of\": \"2026-07-15T08:00:00Z\" // optional — readings as they stood then\n}\n```\n\nAn unknown key, or a value that does not parse, is a 422 — see\n[`SyncRequest`].",
+        "description": "The version is assigned by the service, not the caller: BK6-24-174 Anlage 3\nKap. 3.8.2 requires it to ascend, and the settlement phase follows from where\nthe submission date falls in the Werktag calendar.\n\nRequest body:\n```json\n{\n  \"period_from\": \"2026-06-01\",   // optional — default: previous calendar month\n  \"period_to\": \"2026-06-30\",     // optional\n  \"corrects_run_id\": \"…\",        // optional — the run this one corrects\n  \"series_ids\": [\"…\"],           // optional — which of its series\n  \"as_of\": \"2026-07-15T08:00:00Z\" // optional — readings as they stood then\n}\n```\n\nAn unknown key, or a value that does not parse, is a 422 — see\n[`SyncRequest`].",
         "operationId": "trigger_sync",
         "requestBody": {
           "description": "`SyncRequest`: the Bilanzierungsmonat, and the run it corrects",
@@ -1678,8 +1708,18 @@
               }
             }
           },
+          "404": {
+            "description": "`corrects_run_id` names no run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "409": {
-            "description": "A run for the period is in flight",
+            "description": "`month_filed`, `run_under_way`, or nothing of the run is open for correction",
             "content": {
               "application/json": {
                 "schema": {
@@ -1689,7 +1729,7 @@
             }
           },
           "422": {
-            "description": "The period is refused",
+            "description": "The period or the series are refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -3341,7 +3381,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "webhook_signature": []
+          }
+        ]
       }
     }
   },
@@ -3601,7 +3646,7 @@
               "string",
               "null"
             ],
-            "description": "The last attempt's failure."
+            "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
           },
           "last_status": {
             "type": [
@@ -3639,6 +3684,19 @@
             "description": "`pending`, `delivered` or `dead_lettered`."
           }
         }
+      },
+      "DeliveryError": {
+        "type": "string",
+        "description": "Why an attempt did not deliver, as the endpoint's owner sees it.\n\nA code and never the client's error text: that names what a host name\nresolves to inside the deployment's network, and an endpoint's owner may be\na sales partner. The text is logged.",
+        "enum": [
+          "endpoint_not_allowed",
+          "connect_failed",
+          "timeout",
+          "request_failed",
+          "http_status",
+          "endpoint_gone",
+          "internal"
+        ]
       },
       "DeliveryFilter": {
         "type": "string",
@@ -4119,7 +4177,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The last attempt's failure."
+                  "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
                 },
                 "last_status": {
                   "type": [
@@ -4704,11 +4762,15 @@
             "description": "Whether the endpoint answered 2xx."
           },
           "error": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why it was not delivered."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryError",
+                "description": "Why it was not delivered."
+              }
+            ]
           },
           "latency_ms": {
             "type": [
@@ -4863,8 +4925,26 @@
           }
         }
       }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An access token of the issuer named in `[oidc]`, sent as `Authorization: Bearer <token>`. Its roles decide what it reaches."
+      },
+      "webhook_signature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "webhook-signature",
+        "description": "Standard Webhooks: `v1,<base64>` over `{webhook-id}.{webhook-timestamp}.{body}`, with the secret both sides hold."
+      }
     }
   },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
     {
       "name": "billing",

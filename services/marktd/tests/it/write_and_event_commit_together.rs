@@ -283,53 +283,6 @@ async fn a_partner_read_exposes_the_dated_sector_used_by_validation() {
 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn registering_a_supplier_queues_only_outstanding_current_price_sheets_of_this_tenant() {
-    let h = harness().await;
-    h.sql_tenant(
-        "INSERT INTO pricat_versions (tenant, nb_mp_id, valid_from, data, dispatch_done_at)
-         VALUES ($1, '9900357000004', '2026-01-01', '{}', now()),
-                ($1, '9900357000004', '2026-10-01', '{}', now()),
-                ($1, '9900001000002', '2026-10-01', '{}', now()),
-                ($1, '9900001000003', '2026-10-01', '{}', now()),
-                ('other', '9900357000004', '2026-10-01', '{}', now())",
-    )
-    .await;
-    h.sql("INSERT INTO pricat_dispatch_log (pricat_version_id, tenant, nb_mp_id, lf_mp_id)
-           SELECT id, tenant, nb_mp_id, '9911111111111' FROM pricat_versions WHERE nb_mp_id = '9900001000003'").await;
-    let url = format!("{}/api/v1/partners/9911111111111", h.base);
-    let put = || {
-        h.http
-            .put(&url)
-            .json(&serde_json::json!({"marktrolle": "LF"}))
-            .send()
-    };
-    let (a, b) = tokio::join!(put(), put());
-    let mut versions = Vec::new();
-    for response in [a, b] {
-        let body = response
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap();
-        versions.push(body["version"].as_i64().unwrap());
-    }
-    versions.sort_unstable();
-    assert_eq!(versions, [1, 2]);
-    let queued: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT tenant, nb_mp_id, valid_from::text FROM pricat_versions
-         WHERE dispatch_queued_at IS NOT NULL AND dispatch_done_at IS NULL ORDER BY nb_mp_id",
-    )
-    .fetch_all(&h.pool)
-    .await
-    .unwrap();
-    let row = |nb: &str| (TENANT.to_owned(), nb.to_owned(), "2026-10-01".to_owned());
-    assert_eq!(queued, [row("9900001000002"), row(NB)]);
-}
-
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_nb_contract_put_rolls_back_without_its_event() {
     let h = harness().await;
     h.sql("INSERT INTO malo (malo_id, sparte, data) VALUES ('51238696012', 'STROM', '{}')")
@@ -913,4 +866,56 @@ async fn each_source_can_publish_its_own_event_id_once() {
     statuses.sort();
     assert_eq!(statuses, [202, 409]);
     assert_eq!(h.events(mako_events::mako::MESSAGE_SENT).await, 3);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_netzanschlussbegehren_and_its_answer_roll_back_without_their_event() {
+    let h = harness().await;
+    let heute = mako_fristen::heute().to_string();
+    let begehren = serde_json::json!({
+        "nb_mp_id": NB,
+        "referenz": "P-1",
+        "eingang_am": heute,
+        "anlagenart": "solar",
+        "leistung_gesamt_kw": "250",
+        "bestehender_anschluss": true
+    });
+    let route = "/api/v1/netzanschluss/begehren";
+    h.send_losing_the_event(reqwest::Method::POST, route, Some(begehren.clone()))
+        .await;
+    assert_eq!(
+        h.scalar("SELECT id::text FROM netzanschlussbegehren").await,
+        None,
+        "the Begehren must not commit without its event"
+    );
+
+    let resp = h
+        .http
+        .post(format!("{}{route}", h.base))
+        .json(&begehren)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201, "{}", resp.text().await.unwrap());
+    let id = h
+        .scalar("SELECT id::text FROM netzanschlussbegehren")
+        .await
+        .unwrap();
+    h.send_losing_the_event(
+        reqwest::Method::POST,
+        &format!("{route}/{id}/antworten"),
+        Some(serde_json::json!({
+            "pflicht": "zeitplan", "uebermittelt_am": heute, "dokument": "dms:1"
+        })),
+    )
+    .await;
+    assert_eq!(
+        h.scalar(
+            "SELECT uebermittelt_am::text FROM netzanschluss_pflichten WHERE pflicht = 'zeitplan'"
+        )
+        .await,
+        None,
+        "the answer must not commit without its event"
+    );
 }

@@ -27,8 +27,8 @@ async function open(answer: () => Response) {
       </RolleProvider>
     </QueryClientProvider>,
   );
-  fireEvent.change(await screen.findByLabelText("Konsultationsfassung"), {
-    target: { value: "fv20270401" },
+  fireEvent.change(await screen.findByLabelText("Fassung gültig ab"), {
+    target: { value: "2027-04-01" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Vergleichen" }));
 }

@@ -39,14 +39,11 @@ pub enum ExpectedVersion {
     /// accepts any write regardless of concurrent modifications, which can
     /// produce duplicate or interleaved events in a stream.
     ///
-    /// Legitimate uses: [`MigrationRunner`] (bulk admin rewrites),
-    /// snapshot-accelerated store internals, and test scaffolding where the
-    /// caller owns all write access by construction.
+    /// The one legitimate use is test scaffolding where the caller owns all
+    /// write access by construction.
     ///
     /// For normal workflow event appends always use [`ExpectedVersion::NoStream`]
     /// (first event) or [`ExpectedVersion::Exact`] (subsequent events).
-    ///
-    /// [`MigrationRunner`]: crate::migration::MigrationRunner
     Any,
 }
 
@@ -61,7 +58,7 @@ pub struct AppendResult {
     ///
     /// Each envelope has its `event_id`, `sequence_number`, `stream_id`, and
     /// `timestamp` stamped by the store. Callers use these for return values
-    /// and projection seeding without re-loading from storage.
+    /// without re-loading from storage.
     pub events: Vec<EventEnvelope>,
     /// The outbox entries enqueued in the same write, materialised against the
     /// stamped events (`causation_event_id` names the event that caused each).
@@ -108,8 +105,8 @@ pub trait EventStore: Send + Sync {
 
     /// Load events from `stream_id` starting after `from_sequence` (exclusive).
     ///
-    /// Useful for incremental projection catch-up: pass the projection's last
-    /// processed sequence number to load only new events.
+    /// Pass the last sequence number already folded — a snapshot's — to load only
+    /// newer events.
     ///
     /// Returns an empty `Vec` when no new events exist.
     ///
@@ -150,84 +147,22 @@ pub trait EventStore: Send + Sync {
     /// start with `"process/"` are returned (e.g. all process-instance
     /// streams). When `prefix` is `None`, all streams are returned.
     ///
-    /// This is the primary enumeration API for multi-stream projections: the
-    /// caller discovers all relevant streams, then passes the list to
-    /// [`crate::projection::ProjectionRunner::run_all_streams`] /
-    /// [`crate::projection::ProjectionRunner::catch_up_all_streams`].
+    /// Every process stream is `process/{tenant}/{process}`
+    /// ([`StreamId::for_process`]), so a prefix naming a domain (`"gpke/"`)
+    /// selects nothing.
     ///
     /// The returned order is unspecified. Stable ordering can be achieved by
     /// sorting the `Vec` before use if deterministic replay is required.
     ///
-    /// **Required.** There is no default implementation — a missing override
-    /// silently returns no streams, causing multi-stream projections (e.g.
-    /// MABIS billing aggregations) to process zero streams and return empty
-    /// read models with no error signal.
+    /// **Required.** There is no default implementation — an implementation
+    /// that forgot it would silently return no streams, and a caller such as makod's registry
+    /// reconciliation would repair nothing and report success.
     ///
     /// # Errors
     ///
     /// Returns [`EngineError::Store`] for underlying storage failures.
     #[must_use = "dropping a list_streams Result silently discards a store error"]
     async fn list_streams(&self, prefix: Option<&str>) -> Result<Vec<StreamId>, EngineError>;
-
-    /// Paginated stream enumeration — equivalent to `list_streams` but returns
-    /// at most `limit` entries starting after `cursor` (exclusive, UTF-8
-    /// stream-ID order).
-    ///
-    /// # Parameters
-    ///
-    /// - `prefix` — optional key prefix to restrict the scan (same semantics as
-    ///   `list_streams`).
-    /// - `cursor` — if `Some(s)`, resume after stream ID `s`; `None` starts
-    ///   from the beginning.
-    /// - `limit` — maximum number of stream IDs to return per page.  A return
-    ///   count strictly less than `limit` indicates the last page.
-    ///
-    /// # Page iteration pattern
-    ///
-    /// ```rust,ignore
-    /// let mut cursor: Option<StreamId> = None;
-    /// loop {
-    ///     let page = store.list_streams_page(Some("process/"), cursor.as_ref(), 100).await?;
-    ///     let done = page.len() < 100;
-    ///     for id in &page { /* process */ }
-    ///     cursor = page.into_iter().last();
-    ///     if done { break; }
-    /// }
-    /// ```
-    ///
-    /// # Default implementation
-    ///
-    /// Falls back to `list_streams` + in-memory slicing for stores that do not
-    /// provide a native cursor scan.
-    ///
-    /// # ⚠️ Override required for production stores
-    ///
-    /// This default loads **all** matching stream IDs into memory on every call,
-    /// making `list_streams_page` loops O(n²) in total stream count.  Any
-    /// production `EventStore` implementation (e.g. PostgreSQL, CockroachDB)
-    /// **must** override this method with an efficient cursor-based scan.  The
-    /// SlateDB store already provides such an override.  Failure to override
-    /// this method will cause projection catch-up to degrade silently under
-    /// deployments with > 10,000 active process streams.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EngineError::Store`] for underlying storage failures.
-    #[must_use = "dropping a list_streams_page Result silently discards a store error"]
-    async fn list_streams_page(
-        &self,
-        prefix: Option<&str>,
-        cursor: Option<&StreamId>,
-        limit: usize,
-    ) -> Result<Vec<StreamId>, EngineError> {
-        // Default: enumerate all + skip-after-cursor + take(limit).
-        let all = self.list_streams(prefix).await?;
-        let iter: Box<dyn Iterator<Item = StreamId>> = match cursor {
-            None => Box::new(all.into_iter()),
-            Some(c) => Box::new(all.into_iter().skip_while(move |id| id != c).skip(1)),
-        };
-        Ok(iter.take(limit).collect())
-    }
 
     /// Fold over events in `stream_id` starting after `from_sequence`
     /// (exclusive), accumulating state without materialising the full
@@ -290,15 +225,6 @@ impl<S: EventStore> EventStore for Arc<S> {
 
     async fn list_streams(&self, prefix: Option<&str>) -> Result<Vec<StreamId>, EngineError> {
         self.as_ref().list_streams(prefix).await
-    }
-
-    async fn list_streams_page(
-        &self,
-        prefix: Option<&str>,
-        cursor: Option<&StreamId>,
-        limit: usize,
-    ) -> Result<Vec<StreamId>, EngineError> {
-        self.as_ref().list_streams_page(prefix, cursor, limit).await
     }
 
     async fn fold_stream<T, F>(
@@ -789,35 +715,6 @@ impl EventStore for InMemoryEventStore {
             .cloned()
             .collect();
         Ok(ids)
-    }
-
-    /// Paginated stream enumeration for `InMemoryEventStore`.
-    ///
-    /// Collects all matching keys, sorts them for deterministic order, then
-    /// applies cursor + limit slicing.  O(n) — acceptable for test/dev stores.
-    async fn list_streams_page(
-        &self,
-        prefix: Option<&str>,
-        cursor: Option<&StreamId>,
-        limit: usize,
-    ) -> Result<Vec<StreamId>, EngineError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let inner = self.inner.read().await;
-        let mut ids: Vec<StreamId> = inner
-            .streams
-            .keys()
-            .filter(|id| prefix.is_none_or(|p| id.as_str().starts_with(p)))
-            .cloned()
-            .collect();
-        // Sort for deterministic pagination order (HashMap is unordered).
-        ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-        let iter: Box<dyn Iterator<Item = StreamId>> = match cursor {
-            None => Box::new(ids.into_iter()),
-            Some(c) => Box::new(ids.into_iter().skip_while(move |id| id != c).skip(1)),
-        };
-        Ok(iter.take(limit).collect())
     }
 
     /// Fold over events in `stream_id` starting after `from_sequence`

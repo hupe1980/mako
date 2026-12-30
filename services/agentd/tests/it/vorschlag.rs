@@ -34,8 +34,7 @@ impl ToolClient for Processd {
         Ok(match tool.tool.as_str() {
             "list_pending_approvals" => json!({
                 "freigaben": [{ "id": "e1" }, { "id": "e2" }],
-                "count": 2,
-                "saturated": false,
+                "gesamt": 2,
             }),
             "list_disputes" => json!({
                 "disputes": [{ "id": "d1" }],

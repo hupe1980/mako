@@ -626,6 +626,12 @@ pub struct WebdiensteConfig {
     /// Path form of [`Self::signing_cert_pem`].
     pub signing_cert_pem_file: Option<PathBuf>,
 
+    /// PEM file with the SM-PKI root and the Sub-CAs that issue EMT.API
+    /// signature certificates. The certificate that signed an inbound request
+    /// (`X-BDEW-CERT`) must be issued by one of them; required with
+    /// [`Self::addr`].
+    pub signer_ca_pem_file: Option<PathBuf>,
+
     /// DEV/TEST ONLY. Call the API-Webdienste without a client identity.
     ///
     /// The counterparty refuses the call rather than this daemon, which is the
@@ -650,9 +656,6 @@ pub struct EngineConfig {
     pub shutdown_timeout_secs: Option<u64>,
     /// Events between automatic workflow snapshots. Default: 100.
     pub snapshot_interval: Option<u64>,
-    /// Seconds between projection checkpoint writes; `0` disables the workers.
-    /// Default: 60.
-    pub projection_checkpoint_interval: Option<u64>,
     /// Deadline scheduler poll interval in seconds. Default: 30.
     pub deadline_poll_interval_secs: Option<u64>,
     /// Tokio worker threads. Defaults to the CPU count.

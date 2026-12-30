@@ -1,13 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  Button as AriaButton,
-  Input,
-  Label,
-  Radio,
-  RadioGroup,
-  TextArea,
-  TextField,
-} from "react-aria-components";
+import { Button as AriaButton, Input, Label, TextArea, TextField } from "react-aria-components";
 import {
   type Entscheidbar,
   perTaste,
@@ -23,6 +15,7 @@ import { buchungsart, ErneutGeparkt } from "../data/buchung";
 import type { GeparkteBuchung } from "../data/gen/accountingd";
 import { Abgelehnt, SchonErledigt } from "../data/rechnung";
 import { useVerweigert, Verweigert } from "../data/verweigert";
+import { Umschalter } from "../design/Auswahl";
 import { Gehalten } from "../design/Gehalten";
 import { Icon } from "../design/Icon";
 import { Notice, Panel } from "../design/Panel";
@@ -32,8 +25,6 @@ import { formatCent } from "../format/money";
 import { useT } from "../i18n";
 import { VorschlagKarte } from "./Fragen";
 
-const WAHL =
-  "flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-accent-fill data-[selected]:text-accent";
 const PRIMAER =
   "h-9 rounded-control bg-accent px-4 text-body font-semibold text-text-on-accent data-[disabled]:opacity-40";
 const FELD = "rounded-control border border-separator bg-surface px-3 py-2 text-body text-text";
@@ -271,20 +262,15 @@ export function GeparktEntscheiden({
               {k.prueft}
             </p>
           )}
-          <RadioGroup
-            aria-label={t.entscheidung.titel}
+          <Umschalter
+            label={t.entscheidung.titel}
             value={aktion}
-            onChange={(v) => waehlen(v as Aktion)}
-            orientation="horizontal"
-            className="flex gap-2"
-          >
-            <Radio value="buchen" className={WAHL}>
-              {k.neuBuchen}
-            </Radio>
-            <Radio value="verwerfen" className={WAHL}>
-              {k.verwerfen}
-            </Radio>
-          </RadioGroup>
+            onChange={waehlen}
+            wahl={[
+              { id: "buchen", text: k.neuBuchen },
+              { id: "verwerfen", text: k.verwerfen },
+            ]}
+          />
 
           {aktion === "buchen" && (
             <TextField

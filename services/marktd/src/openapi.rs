@@ -6,16 +6,16 @@ use utoipa::OpenApi;
 #[openapi(
     info(
         title = "marktd — Master Data Manager",
-        description = "REST API for the `marktd` master-data daemon (Marktlokation, Messlokation, Verträge, Partner, Webhooks, Process Correlation, VersorgungsStatus, PRICAT).",
+        description = "REST API for the `marktd` master-data daemon (Marktlokation, Messlokation, Verträge, Partner, Webhooks, VersorgungsStatus, PRICAT).",
     ),
     tags(
         (name = "malo", description = "Marktlokation (MaLo) management"),
         (name = "melo", description = "Messlokation (MeLo) management"),
         (name = "webhooks", description = "Webhook endpoints, deliveries, replay and the event feed"),
-        (name = "correlations", description = "Process correlation index"),
         (name = "partners", description = "Trading partner directory"),
         (name = "versorgung", description = "VersorgungsStatus per MaLo"),
-        (name = "pricat", description = "PRICAT 27003 version history and dispatch"),
+        (name = "pricat", description = "PRICAT 27003 version history"),
+        (name = "netzanschluss", description = "Netzanschlussbegehren and the answers owed on them (§ 17d EnWG, §§ 8, 8b EEG)"),
         (name = "netzzugang", description = "§20b EnWG Netzzugangsplattform request registry"),
         (name = "msb-rahmenvertraege", description = "MSB-Rahmenvertrag registry, both Sparten (§ 9 Abs. 1 Nr. 3 MsbG; Gas: GeLi Gas 3.0, KoV XV Anlage 8)"),
         (name = "health", description = "Health endpoints"),
@@ -28,7 +28,6 @@ use utoipa::OpenApi;
         crate::handlers::melo::MeloUpsertRequest,
         crate::handlers::melo::MeloResponse,
         crate::handlers::pricat::PriCatVersionSummary,
-        crate::handlers::pricat::DispatchLogEntry,
         crate::handlers::netzzugang::StatusBody,
         crate::pg::msb_rahmenvertrag::MsbRahmenvertrag,
         crate::pg::msb_rahmenvertrag::MsbRvUpsertRequest,
@@ -64,6 +63,7 @@ pub fn documented(
             handlers::bilanzierung::put_bilanzierung
         ))
         .routes(routes!(handlers::bilanzierung::get_bilanzierung_history))
+        .routes(routes!(handlers::bilanzierung::list_bilanzierungen))
         .routes(routes!(
             handlers::device::list_technische_ressourcen_by_malo
         ))
@@ -165,8 +165,6 @@ pub fn documented(
         .routes(routes!(handlers::referenzreihen::get_wert))
         .routes(routes!(handlers::referenzreihen::post_import))
         .routes(routes!(handlers::pricat::get_pricat_history))
-        .routes(routes!(handlers::pricat::get_dispatch_log))
-        .routes(routes!(handlers::pricat::post_pricat_dispatch))
         .routes(routes!(handlers::nb_contract::list_nb_contracts))
         .routes(routes!(handlers::nb_contract::get_nb_contract_by_malo))
         .routes(routes!(
@@ -179,6 +177,7 @@ pub fn documented(
         ))
         .routes(routes!(handlers::nb_energiemix::get_nb_energiemix_history))
         .routes(routes!(handlers::nelo::list_nelos))
+        .routes(routes!(handlers::nelo::list_missing_nelos))
         .routes(routes!(handlers::nelo::get_nelo, handlers::nelo::put_nelo))
         .routes(routes!(handlers::tranche::list_tranchen))
         .routes(routes!(
@@ -186,10 +185,7 @@ pub fn documented(
             handlers::tranche::put_tranche
         ))
         .routes(routes!(handlers::mabis_zp::list_mabis_zp))
-        .routes(routes!(
-            handlers::mabis_zp::get_mabis_zp,
-            handlers::mabis_zp::put_mabis_zp
-        ))
+        .routes(routes!(handlers::mabis_zp::put_mabis_zp))
         .routes(routes!(
             handlers::zuordnungsermaechtigung::list_zuordnungsermaechtigungen
         ))
@@ -202,6 +198,13 @@ pub fn documented(
             handlers::grundzustaendiger_msb::put_grundzustaendiger_msb
         ))
         .routes(routes!(
+            handlers::netzanschluss::post_begehren,
+            handlers::netzanschluss::list_begehren
+        ))
+        .routes(routes!(handlers::netzanschluss::get_begehren))
+        .routes(routes!(handlers::netzanschluss::post_ereignis))
+        .routes(routes!(handlers::netzanschluss::post_antwort))
+        .routes(routes!(
             handlers::netzzugang::upsert_antrag,
             handlers::netzzugang::list_antraege
         ))
@@ -213,8 +216,6 @@ pub fn documented(
         ))
         .routes(routes!(handlers::msb_rahmenvertrag::check_msb_rv))
         .routes(routes!(handlers::msb_rahmenvertrag::get_msb_rv))
-        .routes(routes!(handlers::correlation::list_correlations))
-        .routes(routes!(handlers::correlation::get_correlation))
         .routes(routes!(
             handlers::einwilligung::grant_einwilligung,
             handlers::einwilligung::list_einwilligungen

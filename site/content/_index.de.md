@@ -6,7 +6,7 @@ template = "home.html"
 [extra]
 faq_title = "Häufige Fragen"
 translated_from = "templates/index.html"
-source_sha256 = "89d35dd8b37f4d00ac21e67d924246bef73b357a936a37e13427e8f49c69d22c"
+source_sha256 = "5ee6befb335038527263cd11b8f4a4faf525e4deb7f051c6c85d3edc150335c3"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
@@ -149,7 +149,7 @@ title = "Betrieb und Aufsicht"
 text = """Im [Desk](@/docs/guide/desk/index.de.md) arbeitest du als Lieferant Anmeldungen in \
 Fristreihenfolge ab. Für die Übergabe teilst du den Link zum einzelnen Prozess. Vorschläge \
 zu Freigaben, strittigen Rechnungen und geparkten Buchungen prüfst du direkt am Vorgang. \
-Hinzu kommen BNetzA-Kennzahlen, ein Kundenportal und 30 beratende Assistenten. Von den 217 MCP-Werkzeugen nutzen die Assistenten nur die für sie freigegebenen Lesefunktionen."""
+Hinzu kommen BNetzA-Kennzahlen, ein Kundenportal und 30 beratende Assistenten. Von den 219 MCP-Werkzeugen nutzen die Assistenten nur die für sie freigegebenen Lesefunktionen."""
 path = "@/docs/guide/desk/index.md"
 lang = "de"
 link = "Der Desk →"
@@ -184,6 +184,19 @@ text = "ein BDEW-Werktagskalender, von der APERAK-Uhr bis zum Freigabefenster ei
 [[extra.faq]]
 question = "Was ist MaKo?"
 answer = "MaKo steht für Marktkommunikation: den regulierten Datenaustausch zwischen Netzbetreibern, Lieferanten, Messstellenbetreibern und weiteren Marktpartnern im deutschen Strom- und Gasmarkt. Die Bundesnetzagentur legt die Prozesse fest, etwa GPKE, GeLi Gas, WiM und MaBiS. Der BDEW veröffentlicht die EDIFACT-Formate, die über AS4 übertragen werden."
+
+[[extra.faq]]
+question = "Welche Marktrollen unterstützt mako?"
+answer = "Netzbetreiber, Lieferant und Messstellenbetreiber für Strom und Gas, Energieserviceanbieter, Bilanzkreisverantwortlicher und Einsatzverantwortlicher für Strom sowie Transportkunde für Gas. Eine Installation kann mehrere Rollen bedienen, jede mit eigener Marktpartner-ID."
+path = "@/docs/guide/for-utilities.md"
+link = "Umfang je Rolle ansehen"
+
+[[extra.faq]]
+question = "Welche BDEW-Formatversion verwendet mako?"
+answer = "Die am Datum der Nachricht gültige. mako führt die datierten EDI@Energy-Profile nebeneinander, auch die Version zum 1. Oktober 2026. Ein laufender Prozess behält die Formatversion, mit der er begonnen hat."
+path = "@/docs/compliance/release-lifecycle.md"
+link = "So läuft ein Formatwechsel ab (Englisch)"
+lang = "en"
 
 [[extra.faq]]
 question = "Kann ich nur den EDIFACT-Validator nutzen?"

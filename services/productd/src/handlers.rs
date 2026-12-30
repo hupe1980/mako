@@ -3339,6 +3339,7 @@ pub fn build_tarifinfo(row: &crate::pg::ProductRow, lf_mp_id: &str) -> Tarifinfo
 #[utoipa::path(
     get,
     path = "/api/v1/comparison-feed/bo4e",
+    security(()),
     tag = "comparison-feed",
     params(
         ("lf_mp_id" = Option<String>, Query, description = "MP-ID of the Lieferant"),
@@ -3489,6 +3490,7 @@ pub async fn get_comparison_feed_bo4e(
     get,
     extensions(("x-mcp" = json!({"tool":"get_comparison_feed","level":"read"}))),
     path = "/api/v1/comparison-feed",
+    security(()),
     tag = "comparison-feed",
     params(
         ("lf_mp_id" = Option<String>, Query, description = "MP-ID of the Lieferant"),

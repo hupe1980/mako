@@ -87,7 +87,6 @@ use mako_gpke::{
     GpkeLfAbmeldungWorkflow, GpkeLfAnmeldungWorkflow, GpkeSupplierChangeWorkflow,
     LfAnmeldungCommand, SupplierChangeCommand,
 };
-use mako_gpke::{GpkeSperrungWorkflow, SPERRUNG_WORKFLOW_NAME, SperrungCommand};
 use mako_invoic::InvoicCommand;
 use mako_mabis::{BillingCommand, MabisBillingWorkflow};
 use mako_markt::repository::{
@@ -375,10 +374,12 @@ pub(crate) fn lieferbeginn_inquiry_key(parent: ProcessId) -> String {
 
 /// Spawn a one-message Meldepflicht process and register it under its MaLo.
 ///
-/// No duplicate guard and no deadline. A Meldepflicht has no Antwortnachricht,
+/// No duplicate guard under the MaLo and no deadline. A Meldepflicht has no Antwortnachricht,
 /// so nothing resumes the process and nothing can be late on it; and three of
 /// them are owed on the same Marktlokation around one Lieferbeginn, so refusing
 /// the second as a duplicate would drop an obligation the Festlegung states.
+/// A repeated request finds its own process by its Idempotency-Key
+/// ([`idempotency::in_request`]).
 async fn spawn_meldung_process<W>(
     state: &CommandsApiState,
     workflow_name: &'static str,
@@ -547,6 +548,7 @@ mod netzzugang;
 pub mod probe;
 mod redispatch_eiv;
 mod registry;
+mod sperrung_nb;
 mod stornierung;
 mod types;
 mod vorgangsnummer;
@@ -623,6 +625,7 @@ use msb_antworten::*;
 use netzbilanz::*;
 use netzzugang::*;
 use redispatch_eiv::*;
+use sperrung_nb::*;
 use stornierung::*;
 use supplier_order::*;
 use wim::*;
@@ -707,18 +710,27 @@ where
             "a rehearsal reached spawn_process — a rehearsal writes nothing",
         ));
     }
-    let process =
-        mako_engine::process::Process::<W, Arc<mako_engine::store_slatedb::SlateDbStore>>::new(
-            Arc::clone(store),
-            tenant_id,
-            workflow_id.clone(),
-        )
-        .with_rolle(
-            ROLLE
-                .try_with(|role| crate::party_registry::ahb_rolle(role).map(Into::into))
-                .ok()
-                .flatten(),
-        );
+    let mut process = mako_engine::process::Process::<
+        W,
+        Arc<mako_engine::store_slatedb::SlateDbStore>,
+    >::new(Arc::clone(store), tenant_id, workflow_id.clone());
+    if let Some(process_id) = idempotency::next_process_id() {
+        process = process.with_process_id(process_id);
+        // The request already spawned this process and died before its answer
+        // was recorded: the retry gets the process, not a second message.
+        if mako_engine::event_store::EventStore::stream_version(&**store, process.stream_id())
+            .await?
+            > 0
+        {
+            return Ok(process_id);
+        }
+    }
+    let process = process.with_rolle(
+        ROLLE
+            .try_with(|role| crate::party_registry::ahb_rolle(role).map(Into::into))
+            .ok()
+            .flatten(),
+    );
     let process_id = process.process_id();
     let identity = process.identity();
     let deadlines: Vec<Deadline> = deadlines

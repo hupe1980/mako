@@ -658,11 +658,19 @@ async fn gas_volume_needs_both_positive_factors_on_each_push_door() {
     assert_eq!(status, StatusCode::OK, "{series}");
     let values = series[0]["werte"].as_array().expect("one gas register");
     assert_eq!(values.len(), 1);
+    // The converted value is an Energiewert and says so; left under the volume
+    // code it would read back as m³.
+    assert_eq!(series[0]["obisKennzahl"], "7-20:99.33.17", "{series}");
+    let mut contradictory = direct.clone();
+    contradictory["intervals"][0]["unit"] = "kWh".into();
+    let (status, refused) = call(app.clone(), json_request("POST", route, &contradictory)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
     assert_eq!(
         serde_json::from_value::<rust_decimal::Decimal>(values[0]["wert"].clone()).unwrap(),
         rust_decimal::dec!(14.25)
     );
     let mut energy = direct;
+    energy["obis_code"] = "7-20:99.33.17".into();
     energy["intervals"][0]["unit"] = "kWh".into();
     energy["intervals"][0]["value"] = "14.25".into();
     let (status, result) = call(app, json_request("POST", route, &energy)).await;

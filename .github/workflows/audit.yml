@@ -43,6 +43,7 @@ jobs:
           sparse-checkout: |
             /FV*/index.json
             /FV*/pruefi_to_key.json
+            /FV2610/[EGS]_????.json
       - name: Compare binding answer trees with the independent editions
         run: |
           for edition in FV2510 FV2604 FV2610; do

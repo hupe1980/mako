@@ -19,7 +19,6 @@ import type { MarktdTools } from "./gen/marktd";
 import type { NetzbilanzdTools } from "./gen/netzbilanzd";
 import type { ProcessdTools } from "./gen/processd";
 import type { VertragdTools } from "./gen/vertragd";
-import type { Werkzeug } from "./oberflaeche";
 
 /** Every service the Desk reads, with its typed tools. */
 export interface ServiceTools {
@@ -167,14 +166,6 @@ async function once<S extends Service, T extends ToolName<S>>(
     throw new Error(`${service}.${tool} answered without structured content`);
   }
   return call.structuredContent as ToolOutput<S, T>;
-}
-
-/** The tools `service` serves, as it lists them now; null when it lists none. */
-export async function werkzeuge(service: Service): Promise<Werkzeug[] | null> {
-  const id = await session(service);
-  const { result } = await request(service, "tools/list", {}, id);
-  const tools = (result as { tools?: unknown } | undefined)?.tools;
-  return Array.isArray(tools) ? (tools as Werkzeug[]) : null;
 }
 
 /**

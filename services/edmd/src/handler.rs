@@ -62,7 +62,8 @@ pub(crate) fn ingest_refusal(err: crate::domain::error::EdmError, what: String) 
         }
         EdmError::InvalidMaloId { .. }
         | EdmError::MaloNotFound { .. }
-        | EdmError::NoData { .. } => {
+        | EdmError::NoData { .. }
+        | EdmError::IntervalCrossesPeriod { .. } => {
             ApiError::unprocessable(format!("{what}: {err}")).with_code("reading_refused")
         }
         // Transient by `store_err`'s split: the sender may send the same

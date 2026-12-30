@@ -94,13 +94,13 @@ administrative APIs for MaLo cache and partner directory management.",
             // malo admin
             crate::malo_admin_api::UpsertRequest,
             crate::malo_admin_api::UpsertResponse,
-            crate::malo_admin_api::DeleteResponse,
+            crate::malo_admin_api::MaloDeleteResponse,
             crate::malo_admin_api::StatsResponse,
             crate::malo_admin_api::TenantStats,
             // partner admin
             crate::partner_api::PartnerResponse,
             crate::partner_api::ListResponse,
-            crate::partner_api::DeleteResponse,
+            crate::partner_api::PartnerDeleteResponse,
             crate::partner_api::ImportResponse,
             // health
             crate::health::HealthResponse,

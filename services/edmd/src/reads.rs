@@ -119,7 +119,7 @@ pub struct Messwert {
     #[schemars(extend("format" = "date-time"))]
     #[schema(format = DateTime)]
     pub dtm_to: String,
-    /// The quantity in the Sparte's billing unit (kWh; m³ for water).
+    /// The quantity in the unit its OBIS-Kennzahl counts: kWh for energy, kvarh for reactive energy, m³ for water and for a gas volume.
     #[schemars(extend("format" = "decimal"))]
     #[schema(format = "decimal")]
     pub quantity_kwh: String,
@@ -874,14 +874,14 @@ mod tests {
             tagesbeginn(Sparte::Strom, date!(2026 - 07 - 15)),
             tagesbeginn(Sparte::Strom, date!(2026 - 07 - 16)),
             QualityFlag::Measured,
-            "7-20:3.0.0",
+            "7-20:99.33.17",
         );
-        let regs = [Some("7-20:3.0.0".to_owned())];
+        let regs = [Some("7-20:99.33.17".to_owned())];
         assert_eq!(
             tageszustand(s, e, &regs, &kalendertag, &[]),
             Tageszustand::Fehlt
         );
-        let gastag = slots(s, e, QualityFlag::Measured, "7-20:3.0.0");
+        let gastag = slots(s, e, QualityFlag::Measured, "7-20:99.33.17");
         assert_eq!(
             tageszustand(s, e, &regs, &gastag, &[]),
             Tageszustand::Gemessen

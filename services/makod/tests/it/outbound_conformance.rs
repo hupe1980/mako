@@ -751,6 +751,194 @@ fn every_gas_answer_passes_its_profile_under_every_code() {
 /// The answer PIDs [`gas_antworten`] renders.
 const GAS_ANTWORTEN: &[u32] = &[44003, 44005, 44006, 44008, 44009, 44015];
 
+/// The NB's three messages in the Sperrprozess under every code their trees
+/// publish, in both Sparten: the answer to the order (19116/19117), the
+/// Auftragsstatus (21039) and the answer to the Stornierung (19128/19129) —
+/// ORDRSP AHB 1.1b Kap. 4.3.1–4.3.2, IFTSTA AHB 2.1 Kap. 7.2.
+#[test]
+fn every_answer_and_report_of_the_sperrende_nb_passes_its_profile() {
+    let mut failures = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for start in STARTS {
+        let fv = started_on(start);
+        for (was, pending) in sperrung_nb::<mako_gpke::sperrung::SperrenStrom>(NB, LF, NB)
+            .into_iter()
+            .map(|c| (c, registry()))
+            .chain(
+                sperrung_nb::<mako_geli_gas::sperrung_nb::SperrenGas>(GNB_GAS, LFA_GAS, GNB_GAS)
+                    .into_iter()
+                    .map(|c| (c, gas_parties_as(GNB_GAS))),
+            )
+            .map(|((was, pending), parties)| (was, (pending, parties)))
+        {
+            let (pending, parties) = pending;
+            seen.insert(pending.payload["pid"].as_u64().expect("a PID"));
+            let (_, found) = findings_with(&pending, &fv, &parties);
+            if !found.is_empty() {
+                failures.push(format!("{was} under {fv}:\n  {}", found.join("\n  ")));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} messages short of their profile:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [19_116, 19_117, 19_128, 19_129, 21_039]
+    );
+}
+
+/// Every message the NB of Sparte `S` sends in the Sperrprozess, by order and
+/// code. The free texts are as a person types them: a quotation mark or a dash
+/// outside ISO 8859-1 must not keep the message from being rendered.
+fn sperrung_nb<S: mako_engine::sperrung_nb::SperrSparteNb>(
+    nb: &str,
+    lf: &str,
+    msb: &str,
+) -> Vec<(String, PendingOutbox)> {
+    use mako_engine::payload::{Einzelkosten, Kostenspanne};
+    use mako_engine::sperrung_nb::{
+        Ausfuehrung, Baeume, SperrungNbCommand as C, SperrungNbState, SperrungNbWorkflow,
+        StatusKopie, Vorgaben,
+    };
+    use mako_pruefung::codes::{Cluster, codes_im_cluster};
+
+    let baeume = Baeume::of(S::SPARTE);
+    let codes = |tree: &'static str| {
+        [Cluster::Zustimmung, Cluster::Ablehnung]
+            .into_iter()
+            .flat_map(move |c| codes_im_cluster(tree, c))
+    };
+    let run = |state: &SperrungNbState, command: C| {
+        SperrungNbWorkflow::<S>::handle(state, command).map(|out| {
+            let next = fold::<SperrungNbWorkflow<S>>(state.clone(), &out.events);
+            (next, out.outbox)
+        })
+    };
+    let antwort =
+        |code: &str, freitext: Option<&str>, kosten: Option<Einzelkosten>| C::SendAntwort {
+            code: code.to_owned(),
+            freitext: freitext.map(str::to_owned),
+            kosten,
+            message_ref: MessageRef::new("NBORDRSP1"),
+        };
+    let mut cases = Vec::new();
+    let mut nimm = |was: String, outbox: Vec<PendingOutbox>| {
+        cases.extend(
+            outbox
+                .into_iter()
+                .filter(|m| matches!(&*m.message_type, "ORDRSP" | "IFTSTA"))
+                .map(|m| (was.clone(), m)),
+        );
+    };
+    for order in [17_115, 17_117] {
+        let (offen, _) = run(
+            &SperrungNbState::New,
+            C::ReceiveSperrung {
+                document_number: "LFORDERS1".to_owned(),
+                content_digest: "digest".to_owned(),
+                pid: pid(order),
+                sender: MarktpartnerCode::new(lf),
+                receiver: MarktpartnerCode::new(nb),
+                location_id: MaLo::new(MALO),
+                document_date: Some(time::macros::datetime!(2026-09-01 09:00 UTC)),
+                message_ref: MessageRef::new("LF1"),
+                vorgaben: Box::new(Vorgaben::default()),
+                validation_passed: true,
+                validation_errors: vec![],
+            },
+        )
+        .expect("the order is received");
+        for code in codes(baeume.auftrag(order)) {
+            let freitext = code
+                .braucht_bemerkung
+                .then_some("Netzanschluss „bereits getrennt“");
+            let kosten = |spanne| Einzelkosten {
+                beschreibung: "Tiefbau – Netzanschluss".to_owned(),
+                spanne,
+            };
+            let kosten = if order == 17_115 && code.code == "A09" {
+                vec![
+                    Some(kosten(None)),
+                    Some(kosten(Some(Kostenspanne {
+                        mindestbetrag: "100".to_owned(),
+                        hoechstbetrag: "250.50".to_owned(),
+                    }))),
+                ]
+            } else {
+                vec![None]
+            };
+            for kosten in kosten {
+                let was = format!("{order} {} {kosten:?}", code.code);
+                let (_, outbox) =
+                    run(&offen, antwort(code.code, freitext, kosten)).expect("answered");
+                nimm(was, outbox);
+            }
+        }
+        let zustimmung = if order == 17_115 { "A08" } else { "A03" };
+        let (bestaetigt, _) = run(&offen, antwort(zustimmung, None, None)).expect("confirmed");
+        for n in 0..=99 {
+            let code = format!("A{n:02}");
+            let reason = "Zugang verweigert – „nicht heute“ …".to_owned();
+            for outcome in [
+                Ausfuehrung::Executed {
+                    completed_at: time::macros::datetime!(2026-09-14 09:30 UTC),
+                    code: code.clone(),
+                    note: None,
+                },
+                Ausfuehrung::Failed {
+                    code: code.clone(),
+                    reason: reason.clone(),
+                },
+                Ausfuehrung::Refused { code, reason },
+            ] {
+                if outcome.sts(S::SPARTE, order).is_none() {
+                    continue;
+                }
+                let was = format!("{order} {outcome:?}");
+                let report = C::ReportAusfuehrung {
+                    outcome,
+                    message_ref: MessageRef::new("NBIFTSTA1"),
+                    msb: Some(StatusKopie {
+                        mp_id: MarktpartnerCode::new(msb),
+                        message_ref: MessageRef::new("NBIFTSTA2"),
+                    }),
+                };
+                nimm(was, run(&bestaetigt, report).expect("reported").1);
+            }
+        }
+        let (abgelehnt, _) =
+            run(&offen, antwort("A99", Some("Netzanschluss getrennt"), None)).expect("refused");
+        for (stand, state) in [("bestätigt", &bestaetigt), ("abgelehnt", &abgelehnt)] {
+            let (state, _) = run(
+                state,
+                C::ReceiveStornierung {
+                    pid: pid(39_000),
+                    document_number: "LFORDCHG1".to_owned(),
+                    sender: MarktpartnerCode::new(lf),
+                    message_ref: MessageRef::new("LF2"),
+                    received_at: time::macros::datetime!(2026-09-02 09:00 UTC),
+                },
+            )
+            .expect("the Stornierung is received");
+            for code in codes(baeume.stornierung) {
+                let answer = C::SendStornierungsantwort {
+                    code: code.code.to_owned(),
+                    message_ref: MessageRef::new("NBORDRSP2"),
+                };
+                // Prüfschritt 1–2 give each code one kind of order.
+                if let Ok((_, outbox)) = run(&state, answer) {
+                    nimm(format!("39000 zu {stand} {order}, {}", code.code), outbox);
+                }
+            }
+        }
+    }
+    cases
+}
+
 /// PIDs a dedicated test proves sendable beside [`SWEEP`] — the repository
 /// path of its file and its name. Only a test that renders the PID and holds
 /// it to `is_sendable` (or an empty finding list) counts: an errors-only check
@@ -993,6 +1181,16 @@ const EIGENE_TESTS: &[(u32, &str, &str)] = &[
         "the_nb_refuses_with_an_ahb_valid_ordrsp_19101",
     ),
     (
+        19116,
+        "services/makod/tests/it/outbound_conformance.rs",
+        "every_answer_and_report_of_the_sperrende_nb_passes_its_profile",
+    ),
+    (
+        19117,
+        "services/makod/tests/it/outbound_conformance.rs",
+        "every_answer_and_report_of_the_sperrende_nb_passes_its_profile",
+    ),
+    (
         19118,
         "services/makod/src/orchestrator/commands_api/msb_antworten_tests.rs",
         "an_ordrsp_and_an_orders_with_a_profile_defect_are_refused_at_the_door",
@@ -1001,6 +1199,16 @@ const EIGENE_TESTS: &[(u32, &str, &str)] = &[
         19123,
         "services/makod/src/orchestrator/commands_api/msb_antworten_tests.rs",
         "a_received_17122_is_answered_on_19123_with_its_utilts_reference",
+    ),
+    (
+        19128,
+        "services/makod/tests/it/outbound_conformance.rs",
+        "every_answer_and_report_of_the_sperrende_nb_passes_its_profile",
+    ),
+    (
+        19129,
+        "services/makod/tests/it/outbound_conformance.rs",
+        "every_answer_and_report_of_the_sperrende_nb_passes_its_profile",
     ),
     (
         19130,
@@ -1056,6 +1264,11 @@ const EIGENE_TESTS: &[(u32, &str, &str)] = &[
         21031,
         "services/makod/src/orchestrator/edifact_renderer/wim_answer_columns_tests.rs",
         "the_ersteinbau_answers_name_the_vorabinformation",
+    ),
+    (
+        21039,
+        "services/makod/tests/it/outbound_conformance.rs",
+        "every_answer_and_report_of_the_sperrende_nb_passes_its_profile",
     ),
     (
         21042,
@@ -1690,23 +1903,23 @@ const OHNE_FALL: &[u32] = &[
     13002, 13005, 13006, 13007, 13008, 13009, 13010, 13011, 13012, 13013, 13014, 13020, 13021,
     13022, 15001, 15002, 15004, 15005, 17002, 17005, 17104, 17110, 17116, 17118, 17120, 17121,
     17122, 17123, 17126, 17128, 17129, 17130, 17131, 17133, 17134, 17135, 17209, 19005, 19006,
-    19007, 19102, 19103, 19104, 19110, 19114, 19116, 19117, 19119, 19120, 19121, 19124, 19127,
-    19128, 19129, 19131, 19132, 19133, 19204, 21000, 21001, 21002, 21003, 21004, 21005, 21007,
-    21018, 21032, 21033, 21036, 21037, 21038, 21039, 21043, 21044, 23001, 23003, 23004, 23005,
-    23008, 23009, 23011, 25004, 25005, 25006, 25007, 25008, 25009, 27001, 27002, 27003, 31003,
-    31007, 31008, 31010, 33002, 33003, 35001, 35002, 35004, 35005, 37000, 37001, 37002, 37003,
-    37004, 37005, 37006, 37008, 37009, 37010, 37011, 37012, 37013, 37014, 39001, 44019, 44020,
-    44021, 44060, 44116, 44117, 44124, 44145, 44146, 44149, 44159, 44160, 44163, 44164, 44167,
-    44183, 55009, 55060, 55062, 55064, 55065, 55066, 55067, 55069, 55070, 55072, 55073, 55095,
-    55109, 55110, 55126, 55136, 55137, 55156, 55175, 55177, 55180, 55194, 55195, 55196, 55197,
-    55198, 55199, 55200, 55201, 55202, 55204, 55205, 55207, 55208, 55210, 55211, 55213, 55214,
-    55218, 55220, 55223, 55224, 55225, 55227, 55230, 55232, 55236, 55237, 55553, 55555, 55557,
-    55559, 55607, 55613, 55614, 55615, 55616, 55617, 55618, 55619, 55620, 55621, 55622, 55623,
-    55624, 55625, 55626, 55627, 55628, 55629, 55630, 55632, 55633, 55634, 55635, 55636, 55638,
-    55639, 55640, 55641, 55642, 55643, 55644, 55645, 55646, 55647, 55648, 55649, 55650, 55651,
-    55652, 55653, 55654, 55655, 55656, 55657, 55658, 55659, 55660, 55661, 55662, 55663, 55664,
-    55665, 55666, 55667, 55669, 55670, 55671, 55672, 55673, 55674, 55675, 55684, 55685, 55686,
-    55687, 55688, 55689, 55691, 55692, 55693, 55694, 70095, 70096,
+    19007, 19102, 19103, 19104, 19110, 19114, 19119, 19120, 19121, 19124, 19127, 19131, 19132,
+    19133, 19204, 21000, 21001, 21002, 21003, 21004, 21005, 21007, 21018, 21032, 21033, 21036,
+    21037, 21038, 21043, 21044, 23001, 23003, 23004, 23005, 23008, 23009, 23011, 25004, 25005,
+    25006, 25007, 25008, 25009, 27001, 27002, 27003, 31003, 31007, 31008, 31010, 33002, 33003,
+    35001, 35002, 35004, 35005, 37000, 37001, 37002, 37003, 37004, 37005, 37006, 37008, 37009,
+    37010, 37011, 37012, 37013, 37014, 39001, 44019, 44020, 44021, 44060, 44116, 44117, 44124,
+    44145, 44146, 44149, 44159, 44160, 44163, 44164, 44167, 44183, 55009, 55060, 55062, 55064,
+    55065, 55066, 55067, 55069, 55070, 55072, 55073, 55095, 55109, 55110, 55126, 55136, 55137,
+    55156, 55175, 55177, 55180, 55194, 55195, 55196, 55197, 55198, 55199, 55200, 55201, 55202,
+    55204, 55205, 55207, 55208, 55210, 55211, 55213, 55214, 55218, 55220, 55223, 55224, 55225,
+    55227, 55230, 55232, 55236, 55237, 55553, 55555, 55557, 55559, 55607, 55613, 55614, 55615,
+    55616, 55617, 55618, 55619, 55620, 55621, 55622, 55623, 55624, 55625, 55626, 55627, 55628,
+    55629, 55630, 55632, 55633, 55634, 55635, 55636, 55638, 55639, 55640, 55641, 55642, 55643,
+    55644, 55645, 55646, 55647, 55648, 55649, 55650, 55651, 55652, 55653, 55654, 55655, 55656,
+    55657, 55658, 55659, 55660, 55661, 55662, 55663, 55664, 55665, 55666, 55667, 55669, 55670,
+    55671, 55672, 55673, 55674, 55675, 55684, 55685, 55686, 55687, 55688, 55689, 55691, 55692,
+    55693, 55694, 70095, 70096,
 ];
 
 /// The cases — [`SWEEP`], [`GAS_ANTWORTEN`], [`EIGENE_TESTS`], [`msb_wechsel`] and

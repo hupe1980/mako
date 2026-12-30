@@ -1,5 +1,6 @@
 //! Configuration for `netzbilanzd`.
 
+use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 
 /// Top-level configuration loaded from `netzbilanzd.toml` / env vars.
@@ -173,9 +174,8 @@ impl NetzbilanzConfig {
     }
 
     /// Every finding about a `[mabis]` section that cannot produce a valid
-    /// submission: an unimplemented submission target, a Bilanzierungsgebiet
-    /// that is not a Y-type EIC, or no `edmd_url` — where every Lastgang the
-    /// aggregate sums comes from.
+    /// submission: a schedule outside the Erstaufschlag, or no `edmd_url` —
+    /// where every Lastgang the aggregate sums comes from.
     ///
     /// Run at startup, so a misconfigured filing fails here and not at 05:00 on
     /// the Erstaufschlag-Werktag, after a month of metering data has been
@@ -249,8 +249,15 @@ impl NetzbilanzConfig {
     /// An empty string is not a key: `McpAuth::from_auth_config_oidc` skips it,
     /// so treating it as configured would report a door as locked that is open.
     fn has_mcp_key(&self) -> bool {
-        self.mcp.api_key.as_ref().is_some_and(|k| !k.is_empty())
-            || self.mcp.named_keys.iter().any(|k| !k.api_key.is_empty())
+        self.mcp
+            .api_key
+            .as_ref()
+            .is_some_and(|k| !k.expose_secret().is_empty())
+            || self
+                .mcp
+                .named_keys
+                .iter()
+                .any(|k| !k.api_key.expose_secret().is_empty())
     }
 
     /// `edmd`, addressed and credentialed, or `None` when it is not configured.

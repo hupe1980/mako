@@ -1933,6 +1933,17 @@ pub fn wim_technik_aenderung_registry() -> AdapterRegistry<WimTechnikAenderungWo
                         }),
                     _ => None,
                 };
+                let produkte = o
+                    .segments()
+                    .iter()
+                    .filter(|s| {
+                        s.tag == "PIA"
+                            && s.component_str(0, 0) == Some("5")
+                            && s.component_str(1, 1) == Some("Z11")
+                    })
+                    .filter_map(|s| s.component_str(1, 0))
+                    .map(str::to_owned)
+                    .collect();
                 return Ok(TechnikAenderungCommand::ReceiveAuftrag {
                     orders_pid,
                     sender: mako_engine::types::MarktpartnerCode::new(kopf.sender),
@@ -1943,6 +1954,7 @@ pub fn wim_technik_aenderung_registry() -> AdapterRegistry<WimTechnikAenderungWo
                         dokumentennummer: kopf.dokumentennummer,
                         beauftragung,
                         requested_period,
+                        produkte,
                     },
                     validation_passed,
                     validation_errors,

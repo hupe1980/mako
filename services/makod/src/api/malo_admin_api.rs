@@ -100,7 +100,7 @@ pub(crate) struct UpsertResponse {
 }
 
 #[derive(Serialize, ToSchema)]
-pub(crate) struct DeleteResponse {
+pub(crate) struct MaloDeleteResponse {
     #[schema(example = "10001234558")]
     malo_id: String,
     deleted: bool,
@@ -272,7 +272,7 @@ pub(crate) async fn handle_put(
     tag = "admin",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID")),
     responses(
-        (status = 200, description = "Deletion result", body = DeleteResponse),
+        (status = 200, description = "Deletion result", body = MaloDeleteResponse),
         (status = 400, description = "X-Tenant-Id sent more than once"),
         (status = 401, description = "Missing or invalid bearer token"),
         (status = 403, description = "Tenant mismatch"),
@@ -283,7 +283,7 @@ pub(crate) async fn handle_delete(
     State(state): State<Arc<MaloAdminState>>,
     headers: HeaderMap,
     Path(malo_id): Path<String>,
-) -> ApiResult<Json<DeleteResponse>> {
+) -> ApiResult<Json<MaloDeleteResponse>> {
     check_malo_id(&malo_id)?;
     let identity = state
         .cedar
@@ -301,7 +301,7 @@ pub(crate) async fn handle_delete(
     }
     resolve_tenant(&headers, &state.tenant_id)?;
     let deleted = state.cache.remove(&malo_id).await.map_err(internal_error)?;
-    Ok(Json(DeleteResponse { malo_id, deleted }))
+    Ok(Json(MaloDeleteResponse { malo_id, deleted }))
 }
 
 /// `GET /admin/malo/stats` — per-tenant cache statistics.

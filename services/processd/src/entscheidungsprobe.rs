@@ -350,7 +350,7 @@ mod tests {
             Uuid::nil(),
             55_001,
             Some("51238696012".into()),
-            "test".into(),
+            crate::freigabe::ApprovalReasonCode::AcceptHeld.into(),
             time::macros::datetime!(2026-07-09 09:00 UTC),
             "t".into(),
             "test-regel",

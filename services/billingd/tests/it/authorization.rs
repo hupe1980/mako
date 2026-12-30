@@ -179,14 +179,17 @@ fn a_foreign_market_role_reads_but_does_not_issue() {
     }
 }
 
-/// A caller with no roles at all — a plain authenticated token — may look and
-/// simulate, and nothing else.
+/// A caller with no roles at all — a customer's token of the same issuer —
+/// reaches nothing, not even a read.
 #[test]
-fn a_roleless_token_cannot_issue_or_reverse_anything() {
+fn a_roleless_token_reaches_nothing() {
     let e = enforcer();
     let anon = principal(TENANT, &[]);
-    assert!(e.check(&anon, "read-billing", TENANT).is_ok());
     for action in [
+        "read-billing",
+        "preview-billing",
+        "read-config",
+        "use-mcp",
         "read-billing-watch",
         "run-billing-sweep",
         "run-billing",

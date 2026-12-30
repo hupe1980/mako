@@ -487,8 +487,6 @@ async fn the_filing_year_is_the_berlin_year_the_process_started() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_kpi_period_is_bounded_by_berlin_dates() {
-    use processd::obs::repository::ProcessProjectionRepository as _;
-
     let (pool, _pg) = crate::pg_pool(4).await;
     sqlx::query("ALTER DATABASE postgres SET timezone TO 'UTC'")
         .execute(&pool)
@@ -541,8 +539,7 @@ async fn the_kpi_period_is_bounded_by_berlin_dates() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn open_processes_page_by_frist_without_gaps_or_repeats() {
-    use processd::obs::pg::PgProcessProjectionRepository;
-    use processd::obs::repository::{OpenCursor, ProcessProjectionRepository as _};
+    use processd::obs::pg::{OpenCursor, PgProcessProjectionRepository};
 
     let (pool, _pg) = crate::pg_pool(4).await;
     let now = OffsetDateTime::now_utc();
@@ -636,8 +633,7 @@ async fn open_processes_page_by_frist_without_gaps_or_repeats() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_generic_worklist_plan_seeks_to_the_continuation() {
-    use processd::obs::pg::PgProcessProjectionRepository;
-    use processd::obs::repository::{OpenCursor, ProcessProjectionRepository as _};
+    use processd::obs::pg::{OpenCursor, PgProcessProjectionRepository};
 
     let (pool, _pg) = crate::pg_pool(1).await;
     sqlx::query(
@@ -698,7 +694,6 @@ async fn a_generic_worklist_plan_seeks_to_the_continuation() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn count_open_processes_counts_the_filter_and_the_window() {
     use processd::obs::pg::PgProcessProjectionRepository;
-    use processd::obs::repository::ProcessProjectionRepository as _;
 
     let (pool, _pg) = crate::pg_pool(4).await;
     let now = OffsetDateTime::now_utc();

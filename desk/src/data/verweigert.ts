@@ -9,7 +9,16 @@ import { useSyncExternalStore } from "react";
 
 /** An action the Desk offers, by the service that decides it. */
 export type Handlung =
-  | { dienst: "processd"; aktion: "entscheiden" }
+  | {
+      dienst: "processd";
+      // `feld_melden` is one Cedar action (`report-feldauftrag`): the plan and the result.
+      aktion:
+        | "entscheiden"
+        | "sperr_antworten"
+        | "sperr_berichten"
+        | "feld_melden"
+        | "feld_stornieren";
+    }
   | { dienst: "invoicd"; aktion: "entscheiden" | "feststellen" }
   | { dienst: "billingd"; aktion: "freigeben" | "pruefen" }
   // Neu buchen and Verwerfen are one Cedar action (`post-entry`): a refusal

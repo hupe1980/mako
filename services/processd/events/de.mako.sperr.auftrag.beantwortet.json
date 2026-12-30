@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "order_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "external_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The executing system's own reference, where the order carries one."
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "angenommen": {
+      "type": "boolean",
+      "description": "`true`: ORDRSP 19116, the order is field work. `false`: ORDRSP 19117,\nthe order is closed."
+    },
+    "antwortcode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The code of the Sparte's Entscheidungsbaum."
+    }
+  },
+  "required": [
+    "order_id",
+    "external_ref",
+    "malo_id",
+    "lf_mp_id",
+    "angenommen",
+    "antwortcode"
+  ],
+  "description": "The `data` of `de.mako.sperr.auftrag.beantwortet`.",
+  "title": "AuftragBeantwortet",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.auftrag.beantwortet.json"
+}

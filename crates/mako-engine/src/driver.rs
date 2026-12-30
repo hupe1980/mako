@@ -14,9 +14,8 @@
 //! That one line is everything a host needs to treat the workflow by name
 //! without matching on the name itself: the labels it owns
 //! ([`Workflow::DEADLINE_LABELS`]), and — with the `slatedb` feature — the
-//! monomorphised entry points that run a fired deadline through
-//! [`Process::run_timeout`] and repoint its snapshots across a format-version
-//! cutover. A host dispatches a fired deadline by looking the driver up under
+//! monomorphised entry point that runs a fired deadline through
+//! [`Process::run_timeout`]. A host dispatches a fired deadline by looking the driver up under
 //! the deadline's workflow name; there is no table to keep beside the modules.
 //!
 //! [`EngineModule`]: crate::builder::EngineModule
@@ -33,10 +32,8 @@ use crate::{
     deadline::Deadline,
     error::EngineError,
     ids::ProcessIdentity,
-    migration::{IdentityMigration, MigrationReport, MigrationRunner},
     process::{Process, RunOptions, RunOutcome},
     store_slatedb::{SlateDbSnapshotStore, SlateDbStore},
-    version::WorkflowId,
 };
 
 /// A boxed, `Send` future borrowing for `'a`.
@@ -54,12 +51,6 @@ type TimeoutFn = for<'a> fn(
     &'a Deadline,
 ) -> BoxFuture<'a, Result<Option<RunOutcome>, EngineError>>;
 
-/// Repoints every snapshot of one workflow type from one format version to
-/// another.
-#[cfg(feature = "slatedb")]
-type MigrateFn =
-    for<'a> fn(&'a SlateDbStore, &'static str, &'a str, &'a str) -> BoxFuture<'a, MigrationReport>;
-
 /// One workflow, registered by type under its name.
 ///
 /// Built with [`WorkflowDriver::of`]; see the module docs.
@@ -71,8 +62,6 @@ pub struct WorkflowDriver {
     schedule_labels: &'static [&'static str],
     #[cfg(feature = "slatedb")]
     timeout: TimeoutFn,
-    #[cfg(feature = "slatedb")]
-    migrate: MigrateFn,
 }
 
 impl std::fmt::Debug for WorkflowDriver {
@@ -92,7 +81,7 @@ impl WorkflowDriver {
     pub fn of<W>(name: &'static str) -> Self
     where
         W: Workflow,
-        W::State: serde::Serialize + serde::de::DeserializeOwned,
+        W::State: serde::Serialize,
     {
         Self {
             name,
@@ -101,14 +90,12 @@ impl WorkflowDriver {
             schedule_labels: W::SCHEDULE_LABELS,
             #[cfg(feature = "slatedb")]
             timeout: timeout::<W>,
-            #[cfg(feature = "slatedb")]
-            migrate: migrate::<W>,
         }
     }
 
     /// A name the module routes Prüfidentifikatoren to whose messages resume
     /// another workflow's process — no stream is ever written under it, so it
-    /// owns no deadline and has nothing to migrate.
+    /// owns no deadline.
     ///
     /// `gabi-gas-mmma` is the case: its MSCONS 13013 is the answer to an
     /// Anforderung the `gpke-allokationsliste` process sent, and resumes that
@@ -122,8 +109,6 @@ impl WorkflowDriver {
             schedule_labels: &[],
             #[cfg(feature = "slatedb")]
             timeout: no_timeout,
-            #[cfg(feature = "slatedb")]
-            migrate: no_migration,
         }
     }
 
@@ -173,20 +158,6 @@ impl WorkflowDriver {
     ) -> BoxFuture<'a, Result<Option<RunOutcome>, EngineError>> {
         (self.timeout)(store, snapshots, snapshot_interval, deadline)
     }
-
-    /// Repoint every snapshot of this workflow from format version `from` to
-    /// `to`, unchanged ([`IdentityMigration`]), and its registry entries with
-    /// them.
-    #[cfg(feature = "slatedb")]
-    #[must_use = "the future does nothing until awaited"]
-    pub fn migrate_identity<'a>(
-        &self,
-        store: &'a SlateDbStore,
-        from: &'a str,
-        to: &'a str,
-    ) -> BoxFuture<'a, MigrationReport> {
-        (self.migrate)(store, self.name, from, to)
-    }
 }
 
 #[cfg(feature = "slatedb")]
@@ -216,29 +187,6 @@ where
 }
 
 #[cfg(feature = "slatedb")]
-fn migrate<'a, W>(
-    store: &'a SlateDbStore,
-    name: &'static str,
-    from: &'a str,
-    to: &'a str,
-) -> BoxFuture<'a, MigrationReport>
-where
-    W: Workflow,
-    W::State: serde::Serialize + serde::de::DeserializeOwned,
-{
-    Box::pin(async move {
-        let runner = MigrationRunner::new(
-            IdentityMigration::<W>::new(WorkflowId::new(name, from), WorkflowId::new(name, to)),
-            store.clone(),
-            store.as_snapshot_store(),
-        );
-        runner
-            .run_and_update_registry(&store.as_process_registry())
-            .await
-    })
-}
-
-#[cfg(feature = "slatedb")]
 fn no_timeout<'a>(
     _store: &'a Arc<SlateDbStore>,
     _snapshots: &'a SlateDbSnapshotStore,
@@ -246,14 +194,4 @@ fn no_timeout<'a>(
     _deadline: &'a Deadline,
 ) -> BoxFuture<'a, Result<Option<RunOutcome>, EngineError>> {
     Box::pin(async { Ok(None) })
-}
-
-#[cfg(feature = "slatedb")]
-fn no_migration<'a>(
-    _store: &'a SlateDbStore,
-    _name: &'static str,
-    _from: &'a str,
-    _to: &'a str,
-) -> BoxFuture<'a, MigrationReport> {
-    Box::pin(async { MigrationReport::default() })
 }

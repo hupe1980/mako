@@ -13,6 +13,8 @@ Use `answer_trees()` to list outbound PIDs and decision trees for the enabled ro
 
 - For 19009 and 19010 the LF contributes `E_0206` and the MSB contributes `E_0209`. A build with both roles lists each PID once with both trees. The NB contributes the Stammdaten refusal 19101 and the MSB contributes the Werte refusal 19102 (ORDRSP AHB 1.1a, ch. 4.1.2, 4.1.3 and 4.14, pp. 7, 10 and 68, and 1.1b, same chapters, pp. 8, 10 and 59).
 - For a failed Messlokationsänderung, the MSB reports `E_0286` to the LF on 21025 or the NB on 21027 (IFTSTA AHB 2.0h ch. 6.5 pp. 42–43 and 2.1 ch. 6.4 pp. 26–27).
+- The Netzbetreiber answers a Sperrauftrag from `E_0470` (Strom) or `E_1000` (Gas), an Entsperrauftrag from `E_0497` or `E_1004`, and a Stornierung of either from `E_0468` or `E_1006` (EBD 4.3 Kap. 6.12.1, 6.13.1, 6.14.1, 18.2.1, 18.3.1 and 18.4.1).
+- It reports the outcome of a Sperrung from `E_0472` or `E_1003`, of an Entsperrung from `E_0499` or `E_1005`, and the Messstellenbetreiber's refusal from `E_0501` or `E_1002` (EBD 4.3 Kap. 6.12.4, 18.2.4, 6.13.2, 18.3.2, 6.12.3 and 18.2.3).
 - For 19118 and 19119 the MSB selects `E_0488` for Strom and `E_1001` for Gas (ORDRSP AHB 1.1a, ch. 4.3.1, p. 21 and 1.1b, ch. 4.3.1, p. 18).
 - For a GPKE Lieferbeginn the NB confirms with `E_0623`. A refusal can also carry the direct refusal tree `E_0622` or restate the displaced supplier’s `E_0624` decision.
 - For a new consuming or generating Marktlokation, the NB uses `E_0608` for both confirmation and refusal.

@@ -16,7 +16,13 @@
         "pid": 55001,
         "malo_id": "51238696012",
         "marktrolle": "NB",
-        "grund": "Eskaliert: das Entscheidungsbaum-Ergebnis ist offen, Antwortfrist 18.11.2026 10:00",
+        "grund": {
+          "code": "check_undecided",
+          "params": {
+            "ebd": "E_0622"
+          },
+          "finding": "Das Entscheidungsbaum-Ergebnis ist offen, Antwortfrist 18.11.2026 10:00"
+        },
         "art": "eskalation",
         "antwort": null,
         "codes_freigeben": {

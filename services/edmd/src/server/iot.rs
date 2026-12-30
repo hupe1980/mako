@@ -190,13 +190,11 @@ pub(crate) async fn post_iot_reads(
 
     // A reading may arrive in the unit the meter registers, or already converted
     // to the settlement unit. Anything else is a decode error.
-    if unit != sparte.measured_unit() && unit != sparte.billing_unit() {
-        return ApiError::unprocessable(format!(
-            "unit {} is not valid for sparte {} — expected {} (as measured) or {} (as billed)",
-            unit.as_str(),
-            sparte.as_str(),
-            sparte.measured_unit().as_str(),
-            sparte.billing_unit().as_str()
+    let register: Option<metering::ObisCode> =
+        req.obis_code.as_deref().and_then(|s| s.parse().ok());
+    if !crate::domain::register::admits_unit(sparte, register, unit) {
+        return ApiError::unprocessable(crate::domain::register::unit_refusal(
+            sparte, register, unit,
         ))
         .into_response();
     }
@@ -344,7 +342,16 @@ pub(crate) async fn post_iot_reads(
         })
         .unwrap_or_default();
 
-    let stored_unit = sparte.billing_unit();
+    // A converted volume is an Energiewert and carries that code.
+    let stored_code = if conversion.is_some() {
+        register.map(crate::domain::register::converted_code)
+    } else {
+        register
+    };
+    let stored_unit = crate::domain::register::stored_unit(sparte, stored_code);
+    let obis_code = stored_code
+        .map(|c| c.to_string())
+        .or_else(|| req.obis_code.clone());
 
     let mut stored = 0usize;
     let mut rejected: Vec<String> = Vec::new();
@@ -403,7 +410,7 @@ pub(crate) async fn post_iot_reads(
             },
             pid: 0,
             sparte,
-            obis_code: req.obis_code.clone(),
+            obis_code: obis_code.clone(),
             tenant: resource_tenant.to_owned(),
             source: IngestionSource::IotPush,
             push_session: Some(req.session_id.clone()),

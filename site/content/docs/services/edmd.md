@@ -194,7 +194,7 @@ graph TB
 │                                                                                               │
 │  POST /mcp                                                 ← MCP Streamable HTTP              │
 │  GET  /metrics                                             ← the runner's request metrics     │
-│  GET  /edmd/metrics                                        ← edmd's own gauges                │
+│  GET  /edmd/metrics                                        ← edmd's gauges, operations port   │
 │  GET  /api/v1/policy                                       ← operator policy report           │
 │  GET  /health/live  /health/ready                          ← liveness + real DB ping          │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -248,6 +248,7 @@ erp_webhook_secret = "env:EDMD_ERP_WEBHOOK_SECRET" # signs them
 [subscriptions]                       # endpoints registered under /api/v1/webhooks/endpoints
 retention_days = 7                   # default — delivered events kept for replay and the feed
 allow_loopback = false                # default — true admits http/loopback endpoints (dev only)
+# proxy = "http://egress:3128"        # the only way out; it must refuse internal addresses
 
 [oidc]
 issuer   = "https://login.microsoftonline.com/{tenant-id}/v2.0"
@@ -257,7 +258,7 @@ audience = "api://mako-edmd"
 [[oidc.service_keys]]                 # machine-to-machine callers
 name   = "einsd"
 key    = "env:EDMD_EINSD_SERVICE_KEY"
-roles  = ["nb"]
+roles  = ["NB"]                       # required: NB, LF, MSB, ESA, ADMIN
 # sparte = ["strom"]
 
 # allow_insecure_no_auth = true       # top-level; dev only
@@ -316,19 +317,20 @@ set, and logs a warning when it is.
 **Service keys.** Sibling services (`einsd`, `billingd`, `netzbilanzd`, `vertragd`, `portald`)
 send a static opaque `Authorization: Bearer <key>`, matched in constant time
 against `[[oidc.service_keys]]` and admitted as a service principal of the
-deployment tenant with the declared `roles` (default NB/LF/MSB) and `sparte`
-(default STROM/GAS). A token that looks like a JWT takes the OIDC path. The
+deployment tenant with its `roles` — required, from `NB`, `LF`, `MSB`, `ESA`,
+`ADMIN`; the start is refused without — and `sparte` (default STROM/GAS). A token that looks like a JWT takes the OIDC path. The
 caller stores the same value as its `edmd_api_key`.
 
 ### Cedar ABAC
 
-Every action requires the caller's tenant to equal the deployment tenant; writes
-additionally require a market role (`mako_roles` claim). The policy is
+Every action requires the caller's tenant to equal the deployment tenant and a
+market role (`mako_roles` claim; a token without one is refused with
+`market_role_required`). Writes require one of the roles below. The policy is
 `policies/edmd.cedar`, pinned by the `cedar_policy` test suite.
 
 | Action group | Actions | Required role |
 |---|---|---|
-| Reads | `read-timeseries`, `read-imbalance`, `read-billing-period`, `read-corrections`, `read-archive-olap`, `read-archive-status`, `read-reading-order`, `use-mcp`, `read-policy`, `read-config` | any (tenant match) |
+| Reads | `read-timeseries`, `read-imbalance`, `read-billing-period`, `read-corrections`, `read-archive-olap`, `read-archive-status`, `read-reading-order`, `use-mcp`, `read-policy`, `read-config` | any role |
 | Reading ingest | `write-meter-reads` (direct push, gas, IoT, ZSG, SMGW registry, virtual-meter configs) | `MSB`, `ADMIN` |
 | Series mutation | `write-timeseries` (bulk import, corrections, § 60 Abs. 1 Ersatzwerte), `write-quality-rescore` (rescore) | `MSB`, `NB`, `ADMIN` |
 | Field dispatch | `write-reading-order` (orders, §40b campaign) | `NB`, `MSB`, `ADMIN` |
@@ -378,7 +380,7 @@ boundary.
 | **One batched, validated write** | Interval storage accepts only `ValidatedReads`, whose constructor runs the validation. Each batch targets one storage tier. Register readings, derived intervals and business receipts have separate commit boundaries. |
 | **Reporting operator** | The version scope uses `sender_mp_id` or the deployment’s configured `[identity] own_mp_id`. A missing or malformed operator ID is refused. |
 | **Provenance rides along** | `source` (`IngestionSource`), `sender_mp_id` (§ 60 Abs. 1 per-interval MSB attribution) and `allocation_version` are meterstore attributes read from each resolved interval; `source` is CHECK-constrained |
-| **Billing unit** | Gas is converted with the Brennwert before storage, so the stored `unit` is the Sparte's billing unit (`kWh`); water stays `m³`; heat is `kWh_th`. The unit reaches BO4E `Mengeneinheit` and the Iceberg Parquet |
+| **Stored unit** | A value is held in the unit its OBIS-Kennzahl counts: `kWh`, `kvarh` for reactive energy, `m³` for water and for a gas volume. The unit reaches BO4E `Mengeneinheit` and the Iceberg Parquet |
 | **Interval precision** | Meter readings, corrections and audit records use whole microseconds. Finer fractions are truncated. A span whose endpoints then coincide is refused. |
 | **Constraints** | The 8-value `QualityFlag` vocabulary is a `CHECK` on every quality column; every interval/period table enforces `dtm_to > dtm_from`, and a read whose end is not after its start is refused at the store boundary |
 | **Version resolution** | A stated MSCONS version (≥ 14 digits) decides which delivery wins; without one, arrival milliseconds (13 digits), so a stated version always outranks it. Corrections and replacements advance the current version. An Ersatzwert for an empty slot starts at version 1 |
@@ -507,6 +509,10 @@ Content-Type: application/json
 `/api/v1/meter-reads/gas/{malo_id}` takes m³ plus `brennwert_kwh_per_m3`
 and `zustandszahl`. Both factors must be positive for m³. A delivery in kWh needs neither.
 
+A converted value is stored under the energy code, `7-20:99.33.17` for
+Ausspeisung and `7-20:99.36.17` for Einspeisung. A unit that contradicts the
+OBIS-Kennzahl, such as kWh under `7-1:3.0.0`, is refused.
+
 | Field | Note |
 |---|---|
 | `source` | Optional delivery label: `DIRECT_PUSH`, `DIRECT_GAS`, `API_IMPORT` or `IOT_PUSH`. Omit it to use the endpoint default. edmd assigns protocol, correction and operator provenance on their dedicated paths. An invalid label returns `422 invalid_reading_source`. |
@@ -631,6 +637,8 @@ later and the cluster has finalized `group.version` at 1 or higher. Otherwise
 it joins a classic group. New groups read from the earliest available offset. Edmd logs
 and skips records that fail authentication, decoding or validation. Accepted
 readings pass through quality checks and audited upsert before offset commit.
+A topic or group the broker refuses, such as a missing `Read` ACL, is logged as an
+error and retried every five seconds, so a later grant resumes ingest without a restart.
 Definite storage refusals are logged and skipped. Uncertain writes trigger redelivery. A rebalance can delay commit until the
 next poll.
 
@@ -672,7 +680,7 @@ Content-Type: application/json
 |---|---|
 | Both halves stored and tiered | Readings in the `meter_readings` point table, derived intervals in the interval table (§ 146 Abs. 4 AO: the original stays recoverable). `GET` on the same path reads the registers back |
 | Keyed by Messlokation | Two meters under one MaLo report the same OBIS code; a delivery naming no Messlokation is refused |
-| Readings unconverted | A gas register stays m³; the difference becomes kWh_Hs (§ 25 Nr. 4 MessEV) |
+| Readings unconverted | A gas volume register stays m³; the difference becomes kWh_Hs under `7-20:99.33.17` (§ 25 Nr. 4 MessEV). A thermal register in kWh needs no factors |
 | Intervals relabelled | `1-0:1.8.0` (Zählerstand, `D = 8`) becomes `1-0:1.29.0` (Lastgang, `D = 29`) |
 | Nothing invented | Where no honest difference exists, no interval is emitted; the reason goes to `zsg_conversion_log`, and the hole surfaces as a `GAP` |
 | `register_digits` | Enables wrap reconstruction (`(10^digits − previous) + current`); omitted, a backwards step is refused |
@@ -908,13 +916,14 @@ Summing them mixes incompatible quantities:
 | `1-0:1.8.0` + `1-0:2.8.0` | Grid draw plus feed-in |
 | `1-0:1.8.0` + `1-0:3.8.0` | kWh plus kvarh |
 | any + `1-0:1.6.0` | kWh plus a kW peak register |
+| `7-20:99.33.17` + `7-1:3.21.0` | Gas energy plus its own volume in m³ |
 
 `domain::register` decides once, for every figure (billing period, saldo,
 Summenzeitreihe, resampling, forecast, Netzverlust, OLAP, energy sharing,
 virtual meters, and their MCP twins):
 
 - **`energy_intervals(reads, direction)`** drops non-billable qualities
-  (§ 40a Abs. 2 EnWG), non-kWh registers and the other direction; where a total
+  (§ 40a Abs. 2 EnWG), registers not in the billing unit and the other direction; where a total
   register overlaps tariff registers it wins, otherwise the tariff registers are
   summed. Decided per interval, by overlap.
 - **`register_groups(reads)`** splits by canonical OBIS for anything judging
@@ -929,7 +938,8 @@ virtual meters, and their MCP twins):
 | `1-0:1.29.0` | Active import, Lastgang |
 | `1-0:2.8.0` | Active export (Einspeisung) |
 | `1-0:1.6.0` | Maximum demand (kW) — excluded from energy |
-| `7-1:99.33.17` | Gas energy after Brennwert conversion |
+| `7-20:99.33.17` | Gas energy after Brennwert conversion |
+| `7-1:3.21.0` | Gas volume (m³) — excluded from energy |
 
 ### `GET /api/v1/energy/{malo_id}` — the projected series
 
@@ -965,10 +975,18 @@ Bounds resolve through `metering::DayBoundary` (`Strom`, `Gas`), so DST days are
 23 or 25 hours; the long or short Gastag is the one named after the Saturday. A
 date outside the calendar's years (1900–9998) is refused.
 
+A billing or imbalance period needs a reading at both edges. When a billable
+Bezug interval runs across one, the endpoint answers `422
+interval_crosses_period` with `interval_from` and `interval_to`: an annual
+reading over 1 January belongs to neither year as a whole, and edmd holds no
+load profile to divide it by. Store a reading at the edge, then ask again.
+
 ### `MeterBillingPeriod`
 
 `GET /api/v1/billing-period/{malo_id}?from=&to=` (read-through cache
-`meter_billing_periods`); `GET /api/v1/billing-periods` for the collection.
+`meter_billing_periods`); `GET /api/v1/billing-periods` for the collection —
+`?from=&to=&sparte=&limit=&nach=`, at most 5 000 MaLos a page in `malo_id` order,
+`weiter` naming the next page and `null` on the last.
 
 | Field | Type | Content |
 |-------|------|--------|
@@ -1183,7 +1201,10 @@ curl -s -X POST http://edmd:8380/api/v1/query/sql \
   below the projection.
 - `403` for the raw every-version table and both ESA Typ-2 relations.
 - JSON rows, or Arrow IPC with `"format": "arrow_ipc"`; every result carries
-  `spans_tiers` and `touched_hot_tier`.
+  `spans_tiers`, `touched_hot_tier` and `truncated` (as `x-…` headers for Arrow).
+- At most 10 000 rows (`limit` lowers it), read and stopped at the cap;
+  `truncated` says there were more. A statement running longer than 30 s is
+  refused with `422 sql_timeout`.
 
 ### Iceberg REST catalog
 
@@ -1766,8 +1787,8 @@ Prompts: `analyze-consumption`, `submit-mscons`, `quality-assessment`,
 
 ## Monitoring
 
-`GET /edmd/metrics` serves `edmd_billing_periods_total`, `edmd_db_pool_size` and
-`edmd_db_pool_idle`; the runner serves request metrics on the operations listener at `/metrics`.
+`GET /edmd/metrics` on the operations listener serves `edmd_billing_periods_total`, `edmd_db_pool_size` and
+`edmd_db_pool_idle`; the runner serves request metrics beside it at `/metrics`.
 meterstore's own instruments — `meterstore.archival.windows`,
 `meterstore.partitions.reclaimed`, `meterstore.partitions.reclaim_held`,
 `meterstore.tiering.boundary_moved`, `meterstore.tiering.watermark_lag` and the

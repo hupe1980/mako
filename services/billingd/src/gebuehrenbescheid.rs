@@ -229,6 +229,7 @@ pub async fn speichern(
             rated_charges,
             tenant: &cfg.tenant,
             malo_id: &ctx.malo_id,
+            vertrags_nr: ctx.contract_id.as_deref(),
             lf_mp_id: &ctx.lf_mp_id,
             product_code: &product_code,
             category,

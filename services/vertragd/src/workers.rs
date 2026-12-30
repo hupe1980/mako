@@ -393,15 +393,15 @@ async fn issue_preisanpassung_document(
     };
     // The notice belongs to this contract's customer even if another supply
     // currently serves the same MaLo.
-    let Some(buyer) = pg::fetch_kunde(conn, row.customer_id, &cfg.tenant)
-        .await?
-        .map(pg::rechnungsempfaenger_of)
-    else {
+    let Some(kunde) = pg::fetch_kunde(conn, row.customer_id, &cfg.tenant).await? else {
         anyhow::bail!(
             "keine Kundenstammdaten zur Marktlokation {malo_id} — die Preisänderungsanzeige \
              ist nicht adressierbar (§ 126b BGB)"
         )
     };
+    // The Marktlokation outlives this customer; the number says whose letter it is.
+    let kunden_nr = kunde.kunden_nr.clone();
+    let buyer = pg::rechnungsempfaenger_of(kunde);
 
     let today = mako_fristen::heute();
     let empfaenger = PartyView {
@@ -462,6 +462,7 @@ async fn issue_preisanpassung_document(
             &view,
             &row.notice_id.to_string(),
             Some(malo_id),
+            kunden_nr.as_deref(),
             &channels,
             row.wirksam_ab,
         )

@@ -1,6 +1,6 @@
 +++
 title = "Release & Compliance"
-description = "Annual EDI@Energy release lifecycle, schema versioning, license governance, and the CRA and AI Act positions."
+description = "How mako follows the EDI@Energy format releases of April and October, versions its schemas, governs licences and stands on the CRA and the AI Act."
 weight = 6
 sort_by = "weight"
 template = "section.html"

@@ -53,10 +53,6 @@ namespace MaKo {
     tenant: String,
   };
 
-  entity MigrationEndpoint = {
-    tenant: String,
-  };
-
   entity EinrichtungEndpoint = {
     tenant: String,
   };
@@ -231,14 +227,6 @@ namespace MaKo {
   action ReadFormatImpact appliesTo {
     principal: [Principal],
     resource:  [FormatImpactEndpoint],
-    context: {
-      tenant: String,
-    }
-  };
-
-  action AdminMigrations appliesTo {
-    principal: [Principal],
-    resource:  [MigrationEndpoint],
     context: {
       tenant: String,
     }

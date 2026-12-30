@@ -115,7 +115,6 @@ address for your scraper.
 just dev    # the whole estate, makod on deploy/demo/makod.toml, seeded
 cargo run -p makod -- --config deploy/demo/makod.toml --check-config   # every finding, --json for the /admin/einrichtung body
 cargo run -p makod -- --config deploy/demo/makod.toml --check          # every startup validation, then exit
-cargo run -p makod -- --config deploy/demo/makod.toml migrate          # pending state migrations, then exit
 ```
 
 `makod` runs its own `main` rather than the `mako-service` runner. It refuses
@@ -126,7 +125,7 @@ or `[as4] allow_no_signing`).
 
 Keep the same AS4 `message_id_domain` while deliveries are pending. After a restart, the outbox reuses the entry ID and first attempt time so the partner can recognise a retry.
 
-With local storage, the daemon, `--check` and `migrate` take the same writer lock before opening SlateDB. Use `--probe-ready` to check a running daemon and `--check-config` to inspect its configuration. An operating-system process exit releases the lock. Keep `.makod.lock` in place. The configured data directory may be a symlink to the real directory. Its managed `db/` must stay inside that directory.
+With local storage, the daemon and `--check` take the same writer lock before opening SlateDB. Use `--probe-ready` to check a running daemon and `--check-config` to inspect its configuration. An operating-system process exit releases the lock. Keep `.makod.lock` in place. The configured data directory may be a symlink to the real directory. Its managed `db/` must stay inside that directory.
 
 For a local Strom NB rehearsal, `makod shadow` opens its own SlateDB and captures workflow effects. Use the reconciled example to compare its validated reply with an independent expectation. [Operator guide](https://hupe1980.github.io/mako/docs/services/makod/#shadow-capture)
 
@@ -187,7 +186,7 @@ To approve an intentional change, run `just record-history e2e_lieferbeginn_stro
 | `POST /as4/inbox/<MP-ID>` (`:4080`) | AS4 inbox per `[[party]]`, signed and encrypted |
 | `GET /api/v1/format-candidates/{fv}/impact` | Compare a consultation profile with the operator’s local archive. The Desk’s Formatwechsel view reads the JSON report. JSON and CSV distinguish assessed messages, affected messages, individual findings and skipped input. |
 | `GET /api/v1/invoic/{process_id}/rechnung` | BO4E invoice data, with each unambiguous line price adjusted for its Korrekturfaktor |
-| `/admin/partners`, `/admin/malo`, `/admin/migrations` | Partner registry, MaLo cache, live format-version migration |
+| `/admin/partners`, `/admin/malo` | Partner registry, MaLo cache |
 | `GET /admin/einrichtung`, `GET /api/v1/policy` | Configuration findings and policy report |
 | `GET /api/v1/processes/{process_id}/supplier-execution` | LF order identity and reported physical outcome |
 | `GET /api/v1/openapi.json` | OpenAPI 3.1 |

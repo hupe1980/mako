@@ -202,11 +202,8 @@ async fn independent_wim_statuses_have_one_record_per_addressed_document() {
 
 #[tokio::test]
 async fn removal_notice_replays_the_reported_instant() {
-    use mako_engine::projection::Projection;
     use mako_engine::{event_store::EventStore as _, ids::StreamId, workflow::Workflow};
-    use mako_wim::geraetewechsel::{
-        DeviceChangeProjection, DeviceChangeState, WimDeviceChangeWorkflow,
-    };
+    use mako_wim::geraetewechsel::{DeviceChangeState, WimDeviceChangeWorkflow};
 
     let (dispatcher, store) = dispatcher_for("MSB").await;
     let mut wire = iftsta(21036);
@@ -236,9 +233,7 @@ async fn removal_notice_replays_the_reported_instant() {
     };
     let stream = StreamId::for_process(TenantId::from_tenant(OWN_MP), &process_id);
     let mut state = DeviceChangeState::default();
-    let mut projection = DeviceChangeProjection::default();
     for envelope in store.load(&stream).await.unwrap() {
-        projection.handle_event(&envelope);
         let event = WimDeviceChangeWorkflow::decode_event(
             &envelope.event_type,
             envelope.schema_version,
@@ -247,10 +242,6 @@ async fn removal_notice_replays_the_reported_instant() {
         .unwrap();
         state = WimDeviceChangeWorkflow::apply(state, &event);
     }
-    assert_eq!(
-        projection.records[stream.as_str()].status(),
-        "RemovalRecorded"
-    );
     let DeviceChangeState::RemovalRecorded(removal) = state else {
         panic!("{state:?}")
     };

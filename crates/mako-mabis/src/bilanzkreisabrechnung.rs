@@ -70,14 +70,10 @@
 //! - **MSCONS AHB 3.1g / 3.2** — Summenzeitreihen (PID 13003).
 //! - **IFTSTA AHB 2.0h / 2.1** — MaBiS Statusmeldungen (PIDs 21000–21005).
 
-use std::collections::HashMap;
-
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::types::Pruefidentifikator;
 use mako_engine::{
-    envelope::EventEnvelope,
     error::WorkflowError,
-    projection::Projection,
     types::{BikoId, BillingPeriod, MarktpartnerCode, MessageRef},
     workflow::{CommandPayload, EventPayload, PendingDeadline, Workflow, WorkflowOutput},
 };
@@ -1569,104 +1565,6 @@ fn open_data(state: &BillingState) -> Result<&BillingData, WorkflowError> {
     match state {
         BillingState::Offen(d) | BillingState::KbkaOffen(d) => Ok(d),
         other => Err(WorkflowError::invalid_state("Offen", other.status_str())),
-    }
-}
-
-// ── Read-model projection ────────────────────────────────────────────────────
-
-/// Read-model record for one MaBiS settlement stream.
-#[derive(Debug, Default)]
-pub struct BillingRecord {
-    /// Current lifecycle stage.
-    pub status: &'static str,
-    /// Which Summenzeitreihe the stream settles, once known.
-    pub zeitreihe: Option<Zeitreihe>,
-    /// Bilanzierungsmonat, once known.
-    pub bilanzierungsmonat: Option<BillingPeriod>,
-    /// Highest version received.
-    pub hoechste_version: Option<SzrVersion>,
-    /// Datenstatus of the highest version, as last assigned by the BIKO.
-    pub datenstatus: Option<Datenstatus>,
-    /// Versions with an outstanding negative Prüfmitteilung.
-    pub offene_korrekturen: Vec<SzrVersion>,
-    /// Total events applied.
-    pub event_count: usize,
-}
-
-/// In-process read model across MaBiS settlement streams.
-#[derive(Debug, Default)]
-pub struct BillingProjection {
-    /// Map of stream ID → record.
-    pub records: HashMap<String, BillingRecord>,
-    /// Highest event sequence number processed.
-    pub last_seq: u64,
-}
-
-impl Projection for BillingProjection {
-    fn name(&self) -> &'static str {
-        "BillingProjection"
-    }
-
-    fn handle_event(&mut self, envelope: &EventEnvelope) {
-        self.last_seq = self.last_seq.max(envelope.sequence_number);
-
-        let Ok(event) = envelope.decode::<BillingEvent>() else {
-            return;
-        };
-        let record = self
-            .records
-            .entry(envelope.stream_id.as_str().to_owned())
-            .or_default();
-        record.event_count += 1;
-
-        match event {
-            BillingEvent::SummenzeitreiheRecorded {
-                zeitreihe,
-                bilanzierungsmonat,
-                version,
-                ..
-            } => {
-                record.status = "Offen";
-                record.zeitreihe = Some(zeitreihe);
-                record.bilanzierungsmonat = Some(bilanzierungsmonat);
-                if record
-                    .hoechste_version
-                    .as_ref()
-                    .is_none_or(|h| &version > h)
-                {
-                    record.hoechste_version = Some(version);
-                    // A new highest version carries no status until the BIKO
-                    // assigns one, and supersedes the previous correction need.
-                    record.datenstatus = None;
-                    record.offene_korrekturen.clear();
-                }
-            }
-            BillingEvent::SeriesAssessed { assessment, .. } => {
-                record
-                    .offene_korrekturen
-                    .retain(|v| v != &assessment.version);
-                if assessment.status.result != "Z07" {
-                    record.offene_korrekturen.push(assessment.version);
-                }
-            }
-            BillingEvent::SummenzeitreiheAbgewiesen { .. } => {}
-            BillingEvent::DatenstatusReceived {
-                version,
-                datenstatus,
-                ..
-            } => {
-                if record.hoechste_version.as_ref() == Some(&version) {
-                    record.datenstatus = Some(datenstatus);
-                }
-            }
-            BillingEvent::ClearingGeschlossen { lauf } => {
-                record.status = match lauf {
-                    crate::fristen::Abrechnungslauf::Bka if record.status == "Offen" => "KbkaOffen",
-                    crate::fristen::Abrechnungslauf::Bka => record.status,
-                    crate::fristen::Abrechnungslauf::Kbka => "Geschlossen",
-                };
-            }
-        }
     }
 }
 

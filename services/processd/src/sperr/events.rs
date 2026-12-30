@@ -19,7 +19,7 @@ use mako_service::{CloudEvent, EventPayload};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::sperr::model::{Arbeitszeit, OrderStatus, OrderType, Responsible};
+use crate::sperr::model::{Arbeitszeit, OrderStatus, OrderType, Responsible, Sparte};
 use crate::sperr::pg::{CreateOrderRequest, Outcome, Treffpunkt};
 
 fn source(tenant: &str) -> String {
@@ -44,11 +44,16 @@ fn rfc3339(at: time::OffsetDateTime) -> Option<String> {
 /// What an executing system needs to plan the visit.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Einsatz {
+    /// `STROM` or `GAS`: whose technician goes.
+    pub sparte: Sparte,
     /// `sperrung` or `entsperrung`.
     pub order_type: OrderType,
     /// `DTM+203` — the fixed day the Lieferant requires.
     #[schemars(extend("format" = "date"))]
     pub ausfuehrung_am: Option<String>,
+    /// The hour of that day, RFC 3339, where the Lieferant fixes one.
+    #[schemars(extend("format" = "date-time"))]
+    pub ausfuehrung_um: Option<String>,
     /// `DTM+469` — not before this day.
     #[schemars(extend("format" = "date"))]
     pub fruehestens_am: Option<String>,
@@ -69,8 +74,10 @@ pub struct Einsatz {
 impl Einsatz {
     fn of_request(req: &CreateOrderRequest) -> Self {
         Self {
+            sparte: req.sparte,
             order_type: req.order_type,
             ausfuehrung_am: req.ausfuehrung_am.map(|d| d.to_string()),
+            ausfuehrung_um: req.ausfuehrung_um.and_then(rfc3339),
             fruehestens_am: req.fruehestens_am.map(|d| d.to_string()),
             ausfuehrung_faellig_am: crate::sperr::pg::ausfuehrung_faellig_am(
                 req.ausfuehrung_am,
@@ -96,7 +103,7 @@ pub struct AuftragEingegangen {
     /// The ordering Lieferant's MP-ID.
     pub lf_mp_id: String,
     /// 17115 or 17117; absent for an order an operator created by hand.
-    pub pid: Option<i32>,
+    pub pid: Option<u32>,
     /// The makod process the order came in on.
     pub process_id: Option<String>,
     #[serde(flatten)]
@@ -158,8 +165,10 @@ pub fn auftrag_faellig(tenant: &str, order: &crate::sperr::pg::DueOrder) -> Clou
             malo_id: order.malo_id.clone(),
             lf_mp_id: order.lf_mp_id.clone(),
             einsatz: Einsatz {
+                sparte: order.sparte,
                 order_type: order.order_type,
                 ausfuehrung_am: order.ausfuehrung_am.map(|d| d.to_string()),
+                ausfuehrung_um: order.ausfuehrung_um.and_then(rfc3339),
                 fruehestens_am: order.fruehestens_am.map(|d| d.to_string()),
                 ausfuehrung_faellig_am: order.ausfuehrung_faellig_am.map(|d| d.to_string()),
                 arbeitszeit: order.arbeitszeit.map(|a: Arbeitszeit| a.code().to_owned()),
@@ -295,7 +304,7 @@ pub struct Ausgefuehrt {
     pub external_ref: Option<String>,
     pub status: OrderStatus,
     /// `SG15 STS DE4405` — `Z14` erfolgreich.
-    pub iftsta_code: Option<String>,
+    pub iftsta_code: String,
     /// Whether the outcome queued a field report to the original process in makod.
     pub iftsta_queued: bool,
     pub detail: AusfuehrungDetail,
@@ -325,8 +334,9 @@ pub struct Fehlgeschlagen {
     /// The executing system's own reference, where the order carries one.
     pub external_ref: Option<String>,
     pub status: OrderStatus,
-    /// `SG15 STS DE4405` — `Z13` gescheitert.
-    pub iftsta_code: Option<String>,
+    /// `SG15 STS DE4405` — `Z13` gescheitert, or `Z32` where the MSB's answer
+    /// ruled the Sperrung out.
+    pub iftsta_code: String,
     /// Whether the outcome queued a field report to the original process in makod.
     pub iftsta_queued: bool,
     pub detail: FehlschlagDetail,
@@ -351,7 +361,7 @@ pub fn outcome(
     iftsta_queued: bool,
 ) -> CloudEvent {
     let status = outcome.status();
-    let iftsta_code = status.iftsta_code().map(str::to_owned);
+    let iftsta_code = outcome.iftsta_code().to_owned();
     let external_ref = external_ref.map(str::to_owned);
     match outcome {
         Outcome::Executed {
@@ -489,10 +499,101 @@ pub async fn storniert(
             external_ref: order.external_ref.clone(),
             malo_id: order.malo_id.clone(),
             lf_mp_id: order.lf_mp_id.clone(),
-            note: "no IFTSTA 21039 is dispatched — a cancelled order was never executed".to_owned(),
+            note: "no IFTSTA 21039 goes out — a withdrawn order has no outcome".to_owned(),
         },
     );
     mako_service::outbox::enqueue(tx, &ce).await
+}
+
+/// The `data` of `de.mako.sperr.auftrag.beantwortet`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct AuftragBeantwortet {
+    #[schemars(extend("format" = "uuid"))]
+    pub order_id: String,
+    /// The executing system's own reference, where the order carries one.
+    pub external_ref: Option<String>,
+    pub malo_id: String,
+    pub lf_mp_id: String,
+    /// `true`: ORDRSP 19116, the order is field work. `false`: ORDRSP 19117,
+    /// the order is closed.
+    pub angenommen: bool,
+    /// The code of the Sparte's Entscheidungsbaum.
+    pub antwortcode: Option<String>,
+}
+
+impl EventPayload for AuftragBeantwortet {
+    const TYPE: &'static str = mako_events::sperr::AUFTRAG_BEANTWORTET;
+}
+
+/// The Lieferant was answered — enqueued by
+/// [`crate::sperr::pg::record_antwort`] with the state it announces.
+#[must_use]
+pub fn beantwortet(
+    tenant: &str,
+    id: Uuid,
+    order: &crate::sperr::pg::Betroffen,
+    angenommen: bool,
+    antwortcode: Option<&str>,
+) -> CloudEvent {
+    typed(
+        tenant,
+        id.to_string(),
+        &AuftragBeantwortet {
+            order_id: id.to_string(),
+            external_ref: order.external_ref.clone(),
+            malo_id: order.malo_id.clone(),
+            lf_mp_id: order.lf_mp_id.clone(),
+            angenommen,
+            antwortcode: antwortcode.map(str::to_owned),
+        },
+    )
+}
+
+/// The `data` of `de.mako.sperr.stornierung.eingegangen`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct StornierungEingegangen {
+    #[schemars(extend("format" = "uuid"))]
+    pub order_id: String,
+    /// The executing system's own reference, where the order carries one.
+    pub external_ref: Option<String>,
+    pub malo_id: String,
+    pub lf_mp_id: String,
+    /// Where the order stands: `pending` means the visit is still to be
+    /// stopped.
+    pub status: OrderStatus,
+    /// When the answer (ORDRSP 19128 / 19129) is due, RFC 3339.
+    #[schemars(extend("format" = "date-time"))]
+    pub faellig_at: Option<String>,
+}
+
+impl EventPayload for StornierungEingegangen {
+    const TYPE: &'static str = mako_events::sperr::STORNIERUNG_EINGEGANGEN;
+}
+
+/// The Lieferant cancels its order — enqueued by
+/// [`crate::sperr::pg::record_stornierung`] with the hold it puts on the order.
+#[must_use]
+pub fn stornierung_eingegangen(
+    tenant: &str,
+    id: Uuid,
+    order: &crate::sperr::pg::Betroffen,
+    status: OrderStatus,
+    faellig_at: Option<time::OffsetDateTime>,
+) -> CloudEvent {
+    typed(
+        tenant,
+        id.to_string(),
+        &StornierungEingegangen {
+            order_id: id.to_string(),
+            external_ref: order.external_ref.clone(),
+            malo_id: order.malo_id.clone(),
+            lf_mp_id: order.lf_mp_id.clone(),
+            status,
+            faellig_at: faellig_at.and_then(rfc3339),
+        },
+    )
 }
 
 /// The `data` of `de.mako.sperr.iftsta.ausstehend`.
@@ -549,6 +650,8 @@ pub async fn iftsta_ausstehend(
 pub fn schemas() -> Vec<(&'static str, serde_json::Value)> {
     vec![
         mako_service::cloudevent::event_schema::<AuftragEingegangen>(),
+        mako_service::cloudevent::event_schema::<AuftragBeantwortet>(),
+        mako_service::cloudevent::event_schema::<StornierungEingegangen>(),
         mako_service::cloudevent::event_schema::<AuftragFaellig>(),
         mako_service::cloudevent::event_schema::<VersuchGescheitert>(),
         mako_service::cloudevent::event_schema::<AusfuehrungUeberfaellig>(),
@@ -568,6 +671,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("events");
         use mako_service::cloudevent::event_schema;
         let mut schemas = super::schemas();
+        schemas.extend(crate::feld::events::schemas());
         schemas.extend([
             event_schema::<crate::obs::worker::DeadlineAlert>(),
             event_schema::<crate::obs::worker::ParityAlert>(),

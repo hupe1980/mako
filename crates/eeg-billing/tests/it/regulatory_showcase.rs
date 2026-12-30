@@ -4412,6 +4412,36 @@ fn sect39i_caps_an_auction_plant_at_its_award_years_share() {
         out.positions.iter().any(|p| p.legal_basis.contains("§39i")),
         "the position states the provision that leaves nothing owed"
     );
+    // The same plant in 2027: one 60 % cap (§ 100 Abs. 11 EEG 2027).
+    let in_2027 = |anteil| {
+        calculate_settlement(&SettleInput {
+            scheme: SettlementScheme::FeedInTariff {
+                verguetungssatz_ct: d("12.47"),
+            },
+            einspeisemenge_kwh: Some(d("10000")),
+            billing_date: Some(date!(2027 - 01 - 01)),
+            inbetriebnahme: Some(date!(2026 - 07 - 01)),
+            biomasse: Some(BiomassSettlementData::new(
+                BiomassBrennstoff::PflanzlicheBiomasse,
+                dec!(0.0),
+                anteil,
+                dec!(500),
+                Some(eeg_billing::Zuschlag39 {
+                    gebotstermin: date!(2026 - 04 - 01),
+                    erteilt_am: date!(2026 - 06 - 01),
+                }),
+            )),
+            ..SettleInput::default()
+        })
+    };
+    assert_ne!(in_2027(dec!(0.28)).status, SettlementStatus::KeinAnspruch);
+    let ueber = in_2027(dec!(0.65));
+    assert_eq!(ueber.status, SettlementStatus::KeinAnspruch);
+    assert!(
+        ueber.positions[0]
+            .legal_basis
+            .contains("§100 Abs. 11 EEG 2027")
+    );
     // § 43 sets rate tiers for Bioabfallvergärung and conditions nothing on a
     // substrate share, so it must never be cited for this.
     assert!(
@@ -5276,19 +5306,20 @@ fn a_reduction_from_2027_needs_a_claim_founded_before_it() {
         inbetriebnahme,
         billing_date: Some(date!(2027 - 01 - 01)),
         aw_reductions: AwReductionContext {
-            regionalnachweis_ausgestellt: true,
+            stromsteuerbefreiung_ct_kwh: Some(d("2.05")),
             ..AwReductionContext::default()
         },
         ..SettleInput::default()
     };
     let out = calculate_settlement(&input(Some(date!(2024 - 05 - 01))));
     assert_eq!(out.status, SettlementStatus::Calculated);
-    // (8,11 − 0,1) ct × 1 000 kWh.
+    // (8,11 − 0,1) ct × 1 000 kWh: the exemption is capped at the Stromsteuer
+    // of 2027, 1,00 EUR/MWh.
     assert_eq!(out.settlement_eur, Some(d("80.10")));
     assert!(
         out.positions
             .iter()
-            .any(|p| p.legal_basis == "§53b EEG 2023")
+            .any(|p| p.legal_basis == "§53c EEG 2023")
     );
 
     let out = calculate_settlement(&input(None));
@@ -5317,37 +5348,38 @@ fn a_stromsteuer_reduction_needs_the_rate_of_its_year() {
     assert_eq!(out.settlement_eur, None);
 }
 
-// ── § 101 Abs. 1 EEG 2023 — the § 100 Abs. 47 opt-in waits on its approval ──
+// ── § 102 EEG 2027 — the opt-in of a Bestandsanlage ─────────────────────────
 
-/// § 101 Abs. 1 S. 1 EEG 2023 reserves „§ 100 Absatz 35 und 47" until „der
-/// beihilferechtlichen Genehmigung durch die Europäische Kommission"
-/// (Arbeitsausgabe 23.12.2025, p. 218). Without a recorded approval an
-/// opted-in plant is paid no 0,6 ct/kWh uplift and keeps its own Fassung's
-/// negative-price rule.
+/// „Nach Wirksamwerden der Erklärung erhöht sich der anzulegende Wert für die
+/// Anlage um 0,6 Cent pro Kilowattstunde" (BGBl. 2026 I Nr. 426 S. 46) — for a
+/// plant its own Fassung cuts only after consecutive hours, not for one already
+/// cut from the first quarter-hour.
 #[test]
-fn an_opted_in_plant_without_approval_gets_no_uplift_and_keeps_its_rule() {
-    let input = SettleInput {
-        scheme: SettlementScheme::MarketPremium {
-            direktverm_aw_ct: d("6.2"),
-            wind_korrekturfaktor: None,
-            wind_standort: None,
-        },
-        einspeisemenge_kwh: Some(d("100000")),
-        marktwert_ct_kwh: Some(d("4.8")),
-        inbetriebnahme: Some(date!(2019 - 06 - 01)),
-        sect51_optin_wirksam_ab: Some(date!(2026 - 01 - 01)),
-        billing_date: Some(date!(2026 - 06 - 01)),
-        ..SettleInput::default()
+fn the_sect102_uplift_is_paid_to_a_bestandsanlage_alone() {
+    let settle = |inbetriebnahme, sect102_optin| {
+        calculate_settlement(&SettleInput {
+            scheme: SettlementScheme::MarketPremium {
+                direktverm_aw_ct: d("6.2"),
+                wind_korrekturfaktor: None,
+                wind_standort: None,
+            },
+            einspeisemenge_kwh: Some(d("100000")),
+            kwh_during_negative_epex: Some(d("0")),
+            negative_price_quarter_hours: Some(0),
+            marktwert_ct_kwh: Some(d("4.8")),
+            inbetriebnahme: Some(inbetriebnahme),
+            sect102_optin,
+            billing_date: Some(date!(2027 - 06 - 01)),
+            ..SettleInput::default()
+        })
+        .settlement_eur
     };
-    let out = calculate_settlement(&input);
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    // (6,2 − 4,8) ct × 100 000 kWh = 1 400 EUR; the uplift would add 600 EUR.
-    assert_eq!(out.settlement_eur, Some(d("1400.00")));
-    assert_eq!(
-        input.negativpreis_regime(),
-        Ok(eeg_billing::NegativpreisRegime::Eeg2017),
-        "without the approval the declaration does not move the plant to §§ 51/51a"
-    );
+    // (6,2 − 4,8) ct × 100 000 kWh = 1 400 EUR; the uplift adds 600 EUR.
+    let bestand = date!(2019 - 06 - 01);
+    assert_eq!(settle(bestand, false), Some(d("1400.00")));
+    assert_eq!(settle(bestand, true), Some(d("2000.00")));
+    let solarspitzen = date!(2025 - 06 - 01);
+    assert_eq!(settle(solarspitzen, true), settle(solarspitzen, false));
 }
 
 // ── A plant commissioned from 2027 has no tabled EEG Fassung ─────────────────

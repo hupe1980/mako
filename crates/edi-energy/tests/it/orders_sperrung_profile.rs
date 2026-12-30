@@ -32,7 +32,7 @@ fn segment_status(profile: &Profile, pid: u32, tag: &str) -> Option<Vec<String>>
         .find_map(|l| af.segment_status(&l.nr).map(<[String]>::to_vec))
 }
 
-/// 17116/17117 are routed by `mako-geli-gas::sperrung_nb::SPERRUNG_PIDS`, so an
+/// 17115/17117 are routed to the NB (`mako_engine::sperrung_nb::SPERRUNG_PIDS`), so an
 /// ORDERS profile that lost them would leave those workflows without rules.
 #[test]
 fn sperrung_pids_have_rules_in_the_current_release() {

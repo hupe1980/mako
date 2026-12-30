@@ -372,23 +372,24 @@ COMMENT ON TABLE fremdkosten_records IS
 
 CREATE INDEX fk_tenant ON fremdkosten_records (tenant, created_at DESC);
 
--- ══ MaBiS — Summenzeitreihe aggregation and submission tracking ══════════════
+-- ══ MaBiS — the Netzbetreiber's BK-SZR (Kategorie A) ═════════════════════════
 --
 -- `submission_runs`: one row per aggregation and submission attempt.
--- `submission_series`: one MSCONS 13003 per Bilanzierungsgebiet within a run.
+-- `submission_series`: one MSCONS 13003 per Bilanzierungsgebiet, Bilanzkreis
+--   and Zeitreihentyp within a run.
 -- `submission_malo_log`: per-MaLo contribution log for the audit trail.
--- `pruefmitteilung`: inbound BIKO objections that require a correction.
+-- `pruefmitteilung`: Prüfmitteilungen the BIKO forwarded, per series.
 --
--- Regulatory basis: BK6-24-174 Anlage 3 (MaBiS), Lesefassung.
+-- Regulatory basis: BK6-24-174 Anlage 3 (MaBiS), Lesefassung. Tabelle 1 (S. 8):
+-- the Netzbetreiber sends the BK-SZR (Kategorie A) per „BG, BK, ZRT" and month.
 --
 -- ## Versionierung (Kap. 3.8.2)
 --
--- A Summenzeitreihe is identified by the 3-tuple
--- (MaBiS-Zählpunkt, Bilanzierungsmonat, Version). The version is not a
--- lifecycle state: "Die Version einer Summenzeitreihe ist jeweils aufsteigend
--- zu vergeben und ist über die gesamte BKA beizubehalten." A correction is the
--- same Zählpunkt and month resent under a higher version, so a period may carry
--- arbitrarily many versions.
+-- A Summenzeitreihe is identified by (MaBiS-Zählpunkt, Bilanzierungsmonat,
+-- Version). The version is not a lifecycle state: "Die Version einer
+-- Summenzeitreihe ist jeweils aufsteigend zu vergeben und ist über die gesamte
+-- BKA beizubehalten." A correction is the same Zählpunkt and month resent under
+-- a higher version, so a period may carry arbitrarily many versions.
 --
 -- MSCONS AHB 3.2 carries it as SG6 DTM+293 (Fertigstellungsdatum/-zeit,
 -- format 304, CCYYMMDDHHMMSSZZZ) — a timestamp, which is what makes "ascending"
@@ -396,15 +397,12 @@ CREATE INDEX fk_tenant ON fremdkosten_records (tenant, created_at DESC);
 -- correction qualifier, so the version is the only thing distinguishing a
 -- correction from the original.
 --
--- ## Datenstatus (Kap. 3.8.3)
+-- ## Datenstatus (Kap. 3.8.3, S. 19–20)
 --
--- Assigned exclusively by the BIKO — "Der Datenstatus wird ausschließlich vom
--- BIKO vergeben" — and received inbound via IFTSTA (SG7 STS+Z04, PID 21003 to
--- NB/ÜNB and 21004 to BKV/NB). It is therefore nullable here: it is unknown
--- until the BIKO responds, and this service must never set it itself.
---
--- Settlement uses the highest version carrying 'Abrechnungsdaten' or
--- 'Abrechnungsdaten KBKA'.
+-- Assigned exclusively by the BIKO, to one version of one series, and received
+-- on IFTSTA 21003. It is nullable: unknown until the BIKO responds, and this
+-- service never sets it itself. Settlement uses the highest version carrying
+-- 'Abrechnungsdaten' or 'Abrechnungsdaten KBKA'.
 --
 -- ## Abrechnungslauf
 --
@@ -415,19 +413,13 @@ CREATE INDEX fk_tenant ON fremdkosten_records (tenant, created_at DESC);
 
 CREATE TABLE submission_runs (
     id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    -- The tenant's own Bilanzierungsgebiet, as configured. A run may span
-    -- several — what actually went out per territory is `submission_series`.
-    -- This column keys the scheduler's duplicate guard and the inbound
-    -- Datenstatus/Prüfmitteilung lookups, which name a territory the BIKO
-    -- echoes back.
-    bilanzierungsgebiet_id  TEXT        NOT NULL,
     period_from             DATE        NOT NULL,
     period_to               DATE        NOT NULL,
-    -- Ascending version within (bilanzierungsgebiet_id, period). Sent as
-    -- MSCONS SG6 DTM+293 (format 304), which carries whole seconds and no more
-    -- — so the stored value is truncated to seconds. A microsecond-precision
-    -- version can never be matched again when the BIKO echoes it back in a
-    -- Datenstatus or Prüfmitteilung.
+    -- Ascending version within the period, shared by every series of the run.
+    -- Sent as MSCONS SG6 DTM+293 (format 304), which carries whole seconds and
+    -- no more — so the stored value is truncated to seconds. A
+    -- microsecond-precision version can never be matched again when the BIKO
+    -- echoes it back in a Datenstatus or Prüfmitteilung.
     version                 TIMESTAMPTZ NOT NULL DEFAULT date_trunc('second', now()),
     -- Which settlement run this submission belongs to.
     abrechnungslauf         TEXT        NOT NULL DEFAULT 'BKA'
@@ -438,22 +430,19 @@ CREATE TABLE submission_runs (
     -- positive Prüfmitteilung promotes it.
     phase                   TEXT        NOT NULL DEFAULT 'ERSTAUFSCHLAG'
                             CHECK (phase IN ('ERSTAUFSCHLAG', 'CLEARING')),
-    -- BIKO-assigned; NULL until an IFTSTA Datenstatus message arrives.
-    datenstatus             TEXT
-                            CHECK (datenstatus IN (
-                                'PRUEFDATEN',
-                                'ABRECHNUNGSDATEN',
-                                'ABRECHNUNGSDATEN_KBKA',
-                                'ABGERECHNETE_DATEN',
-                                'ABGERECHNETE_DATEN_KBKA'
-                            )),
-    datenstatus_at          TIMESTAMPTZ,
-    -- Run this one corrects, when it was sent in response to a negative
-    -- Prüfmitteilung (Kap. 9.8.1).
+    -- The run this one corrects, and the series of it that are filed again
+    -- (Kap. 10.9.2 and 10.10.2). NULL for a first filing and its retries.
     corrects_run_id         UUID        REFERENCES submission_runs(id),
+    corrects_series         UUID[],
     sender_mp_id            TEXT        NOT NULL,
     receiver_mp_id          TEXT        NOT NULL,
+    -- MaLos summed into the run's series.
     malo_count              INTEGER     NOT NULL DEFAULT 0,
+    -- MaLos left out because the ÜNB aggregates them (Kap. 3.9.1.1), and those
+    -- whose Aggregationsverantwortung rests in Modell 2 (BDEW AWH Modell 2
+    -- V1.3 Kap. 1.6.2). Whole or part of the month.
+    uenb_malo_count         INTEGER     NOT NULL DEFAULT 0,
+    ruhend_malo_count       INTEGER     NOT NULL DEFAULT 0,
     interval_count          INTEGER     NOT NULL DEFAULT 0,
     -- NUMERIC(18,5) serialized as TEXT for lossless audit trail
     total_kwh               TEXT,
@@ -472,68 +461,48 @@ CREATE TABLE submission_runs (
     attempt_count           INTEGER     NOT NULL DEFAULT 0,
     tenant                  TEXT        NOT NULL,
 
-    -- The identity of a Summenzeitreihe. Two submissions for the same territory
-    -- and month must differ in version, or the BIKO cannot tell which one
-    -- settles.
-    CONSTRAINT sr_version_unique
-        UNIQUE (tenant, bilanzierungsgebiet_id, period_from, period_to, version),
-    -- A Datenstatus without a timestamp loses when the BIKO assigned it, which
-    -- the § 60 Abs. 6 MsbG audit trail needs.
-    CONSTRAINT sr_datenstatus_timed CHECK (
-        (datenstatus IS NULL) = (datenstatus_at IS NULL)
-    ),
-    -- The KBKA statuses belong to the KBKA run and nowhere else.
-    CONSTRAINT sr_datenstatus_matches_lauf CHECK (
-        datenstatus IS NULL
-        OR datenstatus = 'PRUEFDATEN'
-        OR (abrechnungslauf = 'KBKA') =
-           (datenstatus IN ('ABRECHNUNGSDATEN_KBKA', 'ABGERECHNETE_DATEN_KBKA'))
+    -- Two submissions for the same month must differ in version, or the BIKO
+    -- cannot tell which one settles.
+    CONSTRAINT sr_version_unique UNIQUE (tenant, period_from, period_to, version),
+    CONSTRAINT sr_correction_names_series CHECK (
+        (corrects_run_id IS NULL) = (corrects_series IS NULL)
     )
 );
 
 COMMENT ON TABLE submission_runs IS
-    'MaBiS Summenzeitreihe submission tracking (MSCONS PID 13003). One row per '
-    'submission attempt. Identified by (Bilanzierungsgebiet, Bilanzierungsmonat, '
-    'Version) per BK6-24-174 Anlage 3 Kap. 3.8.2; Datenstatus is assigned by the BIKO '
-    'and arrives via IFTSTA 21003/21004.';
+    'MaBiS submission runs of the Netzbetreiber (MSCONS PID 13003). One row per '
+    'attempt at a Bilanzierungsmonat; what went out is submission_series.';
 
-CREATE INDEX sr_period    ON submission_runs (bilanzierungsgebiet_id, period_from, period_to);
 CREATE INDEX sr_status    ON submission_runs (status) WHERE status <> 'acked';
-CREATE INDEX sr_tenant    ON submission_runs (tenant);
--- What a retry must not re-file: the territories acked for a Bilanzierungsmonat
--- within the same filing lineage (`corrects_run_id`). Keyed on the period rather
--- than the run, because a retry is a new run with no series rows of its own.
+-- What a retry must not re-file is read by period, not by run: a retry is a new
+-- run with no series rows of its own.
 CREATE INDEX sr_tenant_period ON submission_runs (tenant, period_from, period_to);
 CREATE INDEX sr_triggered ON submission_runs (triggered_at DESC);
 
--- Finding the version that settles: the highest one the BIKO has marked
--- 'Abrechnungsdaten' (Kap. 3.8.3).
-CREATE INDEX sr_settling_version ON submission_runs
-    (tenant, bilanzierungsgebiet_id, period_from, period_to, version DESC)
-    WHERE datenstatus IN ('ABRECHNUNGSDATEN', 'ABRECHNUNGSDATEN_KBKA');
-
--- ── Per-territory submission ──────────────────────────────────────────────────
+-- ── The filed series ──────────────────────────────────────────────────────────
 --
--- A run aggregates every MaLo the tenant holds, and MaBiS settles **per
--- Bilanzierungsgebiet**, so one run files one MSCONS 13003 per territory.
---
--- This table is what actually went out, per territory; `submission_runs` keeps
--- the aggregate. The distinction matters because an acked Summenzeitreihe
--- cannot be withdrawn: when one territory of a run fails, the others are
--- already filed, and a retry has to know which.
+-- One BK-SZR per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp. An acked
+-- Summenzeitreihe cannot be withdrawn: when one series of a run fails, the
+-- others are already filed, and a retry has to know which.
 
 CREATE TABLE submission_series (
     id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     run_id                  UUID        NOT NULL REFERENCES submission_runs(id) ON DELETE CASCADE,
-    -- The territory this series settles, resolved from marktd master data.
     bilanzierungsgebiet_id  TEXT        NOT NULL,
-    -- The MaBiS-Zählpunkt it is filed under (MSCONS SG6 LOC+172).
+    bilanzkreis_id          TEXT        NOT NULL,
+    zeitreihentyp           TEXT        NOT NULL
+                            CHECK (zeitreihentyp IN ('LGS','SLS','TLS','EGS','SES','TES')),
+    -- The MaBiS-Zählpunkt activated for the three (MSCONS SG6 LOC+172), and all
+    -- a Datenstatus or Prüfmitteilung names the series by.
     mabis_zp_id             TEXT        NOT NULL,
+    -- The run's Abrechnungslauf, beside the Datenstatus it constrains.
+    abrechnungslauf         TEXT        NOT NULL
+                            CHECK (abrechnungslauf IN ('BKA', 'KBKA')),
     malo_count              INTEGER     NOT NULL DEFAULT 0,
     interval_count          INTEGER     NOT NULL DEFAULT 0,
     total_kwh               TEXT,
     -- 'pending' until the submission is attempted, then 'acked' or 'failed'.
-    -- A territory that reached the BIKO stays 'acked' even when a later one in
+    -- A series that reached the BIKO stays 'acked' even when a later one in
     -- the same run fails: recording it as failed would send a correction for a
     -- submission that was accepted.
     status                  TEXT        NOT NULL DEFAULT 'pending'
@@ -542,80 +511,107 @@ CREATE TABLE submission_series (
     process_id              UUID,
     error_msg               TEXT,
     submitted_at            TIMESTAMPTZ,
+    -- BIKO-assigned; NULL until an IFTSTA Datenstatus message arrives.
+    datenstatus             TEXT
+                            CHECK (datenstatus IN (
+                                'PRUEFDATEN',
+                                'ABRECHNUNGSDATEN',
+                                'ABRECHNUNGSDATEN_KBKA',
+                                'ABGERECHNETE_DATEN',
+                                'ABGERECHNETE_DATEN_KBKA'
+                            )),
+    datenstatus_at          TIMESTAMPTZ,
 
-    -- One series per territory per run.
-    CONSTRAINT ss_one_per_territory UNIQUE (run_id, bilanzierungsgebiet_id),
+    -- One series per combination per run, and one Zählpunkt per combination
+    -- (Kap. 3.6, S. 16).
+    CONSTRAINT ss_one_per_kombination
+        UNIQUE (run_id, bilanzierungsgebiet_id, bilanzkreis_id, zeitreihentyp),
+    CONSTRAINT ss_one_per_zaehlpunkt UNIQUE (run_id, mabis_zp_id),
     -- An acked series names what was filed; a failed one names why it was not.
     CONSTRAINT ss_acked_has_reference CHECK (
         status <> 'acked' OR message_ref IS NOT NULL
+    ),
+    -- A Datenstatus without a timestamp loses when the BIKO assigned it, which
+    -- the § 60 Abs. 6 MsbG audit trail needs.
+    CONSTRAINT ss_datenstatus_timed CHECK (
+        (datenstatus IS NULL) = (datenstatus_at IS NULL)
+    ),
+    -- The KBKA statuses belong to the KBKA run and nowhere else.
+    CONSTRAINT ss_datenstatus_matches_lauf CHECK (
+        datenstatus IS NULL
+        OR datenstatus = 'PRUEFDATEN'
+        OR (abrechnungslauf = 'KBKA') =
+           (datenstatus IN ('ABRECHNUNGSDATEN_KBKA', 'ABGERECHNETE_DATEN_KBKA'))
     )
 );
 
 COMMENT ON TABLE submission_series IS
-    'One MSCONS 13003 per Bilanzierungsgebiet within a run. A run files one per territory; '
-    'this records which of them reached the BIKO.';
+    'One BK-SZR (Kategorie A) per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp '
+    'within a run (BK6-24-174 Anlage 3 Tabelle 1); records which reached the BIKO and '
+    'the Datenstatus it assigned.';
 
-CREATE INDEX ss_run     ON submission_series (run_id);
-CREATE INDEX ss_gebiet  ON submission_series (bilanzierungsgebiet_id);
--- Territories of a run that did not reach the BIKO — the retry list.
-CREATE INDEX ss_open    ON submission_series (run_id) WHERE status <> 'acked';
+-- The BIKO names a series by its Zählpunkt.
+CREATE INDEX ss_zaehlpunkt ON submission_series (mabis_zp_id);
+-- Series of a run that did not reach the BIKO — the retry list.
+CREATE INDEX ss_open       ON submission_series (run_id) WHERE status <> 'acked';
 
 -- ── Per-MaLo contribution log ─────────────────────────────────────────────────
+--
+-- One row per span a MaLo contributed to a series: a MaLo that changes its
+-- Bilanzkreis inside the month has one per Bilanzkreis.
 
 CREATE TABLE submission_malo_log (
-    id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    run_id              UUID        NOT NULL REFERENCES submission_runs(id) ON DELETE CASCADE,
-    malo_id             TEXT        NOT NULL,
-    interval_count      INTEGER     NOT NULL DEFAULT 0,
-    total_kwh           TEXT,
-    has_gaps            BOOLEAN     NOT NULL DEFAULT false,
-    substituted_count   INTEGER     NOT NULL DEFAULT 0,
-    fetched_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    run_id                  UUID        NOT NULL REFERENCES submission_runs(id) ON DELETE CASCADE,
+    malo_id                 TEXT        NOT NULL,
+    bilanzierungsgebiet_id  TEXT        NOT NULL,
+    bilanzkreis_id          TEXT        NOT NULL,
+    zeitreihentyp           TEXT        NOT NULL,
+    span_from               TIMESTAMPTZ NOT NULL,
+    span_to                 TIMESTAMPTZ NOT NULL,
+    interval_count          INTEGER     NOT NULL DEFAULT 0,
+    total_kwh               TEXT,
+    substituted_count       INTEGER     NOT NULL DEFAULT 0,
+    fetched_at              TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 COMMENT ON TABLE submission_malo_log IS
-    'Per-MaLo contribution log for each Summenzeitreihe submission. '
-    'Used for gap analysis and submission audit trail.';
+    'What each MaLo contributed to which series of a run, and for which span: the '
+    'audit trail behind a binding filing.';
 
 CREATE INDEX sml_run_id ON submission_malo_log (run_id);
 CREATE INDEX sml_malo   ON submission_malo_log (malo_id);
 
--- ── Inbound Prüfmitteilung (IFTSTA 21000/21001) ───────────────────────────────
+-- ── Inbound Prüfmitteilung (IFTSTA 21003) ─────────────────────────────────────
 --
--- A negative Prüfmitteilung signals Korrekturbedarf: "Der ÜNB übermittelt bei
--- Erhalt einer negativen Prüfmitteilung ggf. eine korrigierte BG-SZR"
--- (Kap. 9.8.1). Recording it is what lets a correction be traced back to the
--- objection that prompted it.
+-- The BKV checks the BK-SZR and answers the BIKO, who forwards the
+-- Prüfmitteilung to the Netzbetreiber; on a negative one the Netzbetreiber sends
+-- a corrected BK-SZR where one is due (Kap. 10.10.2, S. 136–137). It names one
+-- series in one version, so it belongs to a `submission_series` row.
 
 CREATE TABLE pruefmitteilung (
     id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    run_id          UUID        REFERENCES submission_runs(id) ON DELETE SET NULL,
-    -- The 3-tuple the Prüfmitteilung refers to, kept independently of `run_id`
-    -- so a message naming a version this service never sent is still recorded.
-    bilanzierungsgebiet_id TEXT NOT NULL,
-    period_from     DATE        NOT NULL,
-    period_to       DATE        NOT NULL,
-    version         TIMESTAMPTZ NOT NULL,
+    series_id       UUID        NOT NULL REFERENCES submission_series(id),
     positiv         BOOLEAN     NOT NULL,
     sender_mp_id    TEXT        NOT NULL,
     pid             INTEGER     NOT NULL,
     begruendung     TEXT,
     received_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    -- Set when a correcting submission has been sent in response.
-    corrected_by_run_id UUID    REFERENCES submission_runs(id),
+    -- The series that answered it, set with that series' ack.
+    corrected_by_series_id UUID REFERENCES submission_series(id),
     tenant          TEXT        NOT NULL
 );
 
 COMMENT ON TABLE pruefmitteilung IS
-    'Inbound Prüfmitteilung (IFTSTA PID 21000/21001) per BK6-24-174 Anlage 3 Kap. 9.8.1. '
-    'A negative one requires a corrected Summenzeitreihe under a higher version.';
+    'Prüfmitteilung to a BK-SZR (Kategorie A), forwarded by the BIKO on IFTSTA 21003 '
+    '(BK6-24-174 Anlage 3 Kap. 10.10). A negative one is answered by a corrected series '
+    'under a higher version.';
 
-CREATE INDEX pm_run       ON pruefmitteilung (run_id);
+CREATE INDEX pm_series    ON pruefmitteilung (series_id);
 CREATE INDEX pm_tenant    ON pruefmitteilung (tenant, received_at DESC);
 -- Negative Prüfmitteilungen still awaiting a correcting submission.
-CREATE INDEX pm_open_negative ON pruefmitteilung
-    (tenant, bilanzierungsgebiet_id, period_from)
-    WHERE NOT positiv AND corrected_by_run_id IS NULL;
+CREATE INDEX pm_open_negative ON pruefmitteilung (tenant, received_at)
+    WHERE NOT positiv AND corrected_by_series_id IS NULL;
 
 -- ── Vorab-Information per quarter (BNetzA BK8-26-001-A Tz. 4) ─────────────────
 -- Append-only: a correction is a new version, because the values first published

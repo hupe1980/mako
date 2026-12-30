@@ -50,11 +50,6 @@ pub const NOT_POLICY: &[(&str, &str)] = &[
         "the Marktrolle this deployment receives invoices in — a fact of the deployment \
          (Identifikatoren AWH V1.2 Kap. 2.1: one MP-ID per Rolle), not a reading of a source",
     ),
-    (
-        "netzbilanzd/submission_target",
-        "the transport Summenzeitreihen are filed over; a target that is not implemented is \
-         refused at startup",
-    ),
 ];
 
 /// One finding: where, and what is wrong.

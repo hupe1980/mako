@@ -1,10 +1,16 @@
 //! PostgreSQL persistence of the `sperr` module.
 //!
+//! A market-linked order's answer, Stornierung and end follow makod's notices
+//! through the `record_*` functions; each changes a row once, however often its
+//! notice arrives.
+//!
 //! A market-linked field outcome and its command to makod commit together.
 //! The outbox records makod's acceptance in `iftsta_dispatched_at`. An
 //! operator-created order closes locally with `iftsta_ref = "local"`.
 
 use anyhow::Context as _;
+use mako_engine::sperrung_nb::{Ausfuehrung, SPERRAUFTRAG_PID};
+use mako_markt::commands::SperrungAusfuehrungMelden;
 use mako_markt::makod_client::ForwardCommand;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
@@ -12,7 +18,7 @@ use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::config::MsbVorlaufLesart;
-use crate::sperr::model::{Arbeitszeit, OrderStatus, OrderType, Responsible};
+use crate::sperr::model::{Arbeitszeit, OrderStatus, OrderType, Responsible, Schritt, Sparte};
 
 /// The window GPKE Teil 2 Kap. 3.5.1.2 Nr. 1 gives the NB for the physical act:
 /// „Die Sperrung der Marktlokation ist durch den NB spätestens innerhalb von
@@ -39,12 +45,12 @@ pub const MAX_SPERRVERSUCHE: i32 = 2;
 /// `sperr_orders` carries a `CHECK` for it, and why the distinction needs no
 /// extra inbound field.
 ///
-/// **Recording, not refusing.** Prozessschritt 2 lists what the NB checks before
-/// it answers — „ob die Marktlokation dem LF zugeordnet ist, ob die
-/// Marktlokation identifiziert werden kann und die Zusicherung der Berechtigung
-/// nach Netznutzungsvertrag vorliegt" — and the Vorlauffrist is not among them.
-/// Refusing on a ground the Festlegung does not publish is the § 20
-/// EnWG-unsafe direction, so a short lead is surfaced to the operator instead.
+/// The AWH Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 1 states the same two.
+///
+/// A short lead is a published ground to refuse, `A06` or `A07` of `E_0470` /
+/// `E_1000` ([`AntwortVorschlag`]). It is proposed and not sent: the trees ask
+/// for the Verhinderungsgrund and the network level first, and those only the
+/// operator knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VorlaufBefund {
     /// `true` when the Übertragungstag fell on or before the latest admissible
@@ -121,7 +127,7 @@ pub fn fruehester_sperrtermin_ohne_msb_zustimmung(
 
 /// Whether the date a Sperrauftrag asks for leaves the MSB its window, when
 /// the MSB has given no generelle Zustimmung — and the reading that decided it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct MsbFenster {
     /// The date the order asks for: `DTM+203` or `DTM+469`.
     pub angefragt: Date,
@@ -190,10 +196,6 @@ pub fn iftsta_faellig_am(abschluss: Date) -> Date {
     )
 }
 
-/// The upstream the IFTSTA 21039 commands are owed to — the name the outbox
-/// worker built by [`crate::sperr::iftsta_worker`] drains.
-pub const IFTSTA_UPSTREAM: &str = "makod";
-
 /// The outbox key, and the makod idempotency key, of an order's IFTSTA 21039.
 /// Keyed on the order, not the attempt: one order owes one Auftragsstatus.
 #[must_use]
@@ -208,19 +210,29 @@ const IFTSTA_OUTBOX_JOIN: &str = "LEFT JOIN event_outbox o ON o.kind = 'command'
 // ── Requests ──────────────────────────────────────────────────────────────────
 
 /// Body of `POST /api/v1/sperr-orders`, and the shape the ORDERS ingest builds.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateOrderRequest {
     /// 11-digit MaLo-ID (`SG2 LOC+172`, hint \[521\]).
     pub malo_id: String,
     /// The ordering Lieferant's MP-ID (`SG2 NAD+MS`).
     pub lf_mp_id: String,
+    /// `STROM` or `GAS`.
+    pub sparte: Sparte,
     pub order_type: OrderType,
     /// The `makod` process the IFTSTA 21039 is reported into. Absent for an
     /// operator-created order, which has no market correspondent.
     pub process_id: Option<String>,
+    /// `DTM+137` — when the Lieferant issued the order, RFC 3339. An execution
+    /// before it is refused.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub beauftragt_at: Option<OffsetDateTime>,
     /// `DTM+203` — a fixed execution date the LF requires.
     pub ausfuehrung_am: Option<Date>,
+    /// The hour of [`Self::ausfuehrung_am`], RFC 3339: where a
+    /// Gerichtsvollzieher waits, the day alone is not enough.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub ausfuehrung_um: Option<OffsetDateTime>,
     /// `DTM+469` — execute at the next possible date, but not before this one.
     pub fruehestens_am: Option<Date>,
     /// `IMD+7081` on an Entsperrauftrag.
@@ -269,7 +281,7 @@ fn external_ref_taken(e: &sqlx::Error) -> bool {
 }
 
 /// `SG2 NAD+Z24` — the meeting point for the field visit.
-#[derive(Debug, Default, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize, schemars::JsonSchema, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Treffpunkt {
     /// `NAD 3124` Zusatzinformation zur Identifizierung ("Keller links",
@@ -298,6 +310,11 @@ impl CreateOrderRequest {
                         alternatives — an ORDERS carries one or the other, not both"
                 .to_owned());
         }
+        if let Some(um) = self.ausfuehrung_um
+            && self.ausfuehrung_am != Some(mako_fristen::berlin_date(um))
+        {
+            return Err("ausfuehrung_um must fall on ausfuehrung_am, in German time".to_owned());
+        }
         if let Some(land) = self.treffpunkt.land.as_deref()
             && (land.len() != 2 || !land.bytes().all(|b| b.is_ascii_uppercase()))
         {
@@ -314,16 +331,23 @@ impl CreateOrderRequest {
 
 // ── Rows ──────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct SperrOrderRow {
     pub id: String,
     pub tenant: String,
     pub malo_id: String,
     pub lf_mp_id: String,
+    pub sparte: Sparte,
     pub order_type: OrderType,
     pub pruefidentifikator: Option<i32>,
     pub process_id: Option<String>,
+    /// When the Lieferant issued the order: no execution lies before it.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub beauftragt_at: Option<OffsetDateTime>,
     pub ausfuehrung_am: Option<Date>,
+    /// The hour the Lieferant fixed, where the order fixes one.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub ausfuehrung_um: Option<OffsetDateTime>,
     pub fruehestens_am: Option<Date>,
     pub arbeitszeit: Option<Arbeitszeit>,
     pub treffpunkt_hinweis: Option<String>,
@@ -336,7 +360,36 @@ pub struct SperrOrderRow {
     pub external_ref: Option<String>,
     /// The Kap. 3.5.1.2 Nr. 1 deadline for the physical act.
     pub ausfuehrung_faellig_am: Option<Date>,
+    /// `false` when the Lieferant sent the order later than its Vorlauffrist.
+    pub vorlauffrist_eingehalten: Option<bool>,
+    /// The latest day the order could have been sent.
+    pub vorlauffrist_spaetester_ut: Option<Date>,
+    /// When the answer to the Lieferant is due; `None` for an operator-created
+    /// order, which nobody waits on.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub antwort_faellig_at: Option<OffsetDateTime>,
+    /// The code the order was answered with.
+    pub antwortcode: Option<String>,
+    /// `true` after ORDRSP 19116, `false` after 19117.
+    pub angenommen: Option<bool>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub beantwortet_at: Option<OffsetDateTime>,
+    /// When the Lieferant's latest Stornierung arrived.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub storno_eingegangen_at: Option<OffsetDateTime>,
+    /// When its answer is due.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub storno_faellig_at: Option<OffsetDateTime>,
+    /// The code it was answered with.
+    pub storno_code: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub storno_beantwortet_at: Option<OffsetDateTime>,
     pub status: OrderStatus,
+    /// What the order waits for next; `None` once it is over.
+    pub schritt: Option<Schritt>,
+    /// When that step is due; `None` where it names no date.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub schritt_faellig_at: Option<OffsetDateTime>,
     /// Number of unsuccessful field visits for this order.
     pub sperrversuche: i32,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -365,13 +418,149 @@ pub struct SperrOrderRow {
     pub updated_at: OffsetDateTime,
 }
 
+impl SperrOrderRow {
+    /// An operator's own pending order, for tests to vary.
+    #[cfg(test)]
+    pub(crate) fn probe() -> Self {
+        Self {
+            id: "8b1f0c52-6f0e-4b0a-8f5e-3f5b7b1f0c52".to_owned(),
+            tenant: "stadtwerke-musterstadt".to_owned(),
+            malo_id: "51238696012".to_owned(),
+            lf_mp_id: "9900000000001".to_owned(),
+            sparte: Sparte::Strom,
+            order_type: OrderType::Sperrung,
+            pruefidentifikator: None,
+            process_id: None,
+            beauftragt_at: None,
+            ausfuehrung_am: None,
+            ausfuehrung_um: None,
+            fruehestens_am: None,
+            arbeitszeit: None,
+            treffpunkt_hinweis: None,
+            treffpunkt_strasse: None,
+            treffpunkt_plz: None,
+            treffpunkt_ort: None,
+            treffpunkt_land: None,
+            hinweis: None,
+            external_ref: None,
+            ausfuehrung_faellig_am: None,
+            vorlauffrist_eingehalten: None,
+            vorlauffrist_spaetester_ut: None,
+            antwort_faellig_at: None,
+            antwortcode: None,
+            angenommen: None,
+            beantwortet_at: None,
+            storno_eingegangen_at: None,
+            storno_faellig_at: None,
+            storno_code: None,
+            storno_beantwortet_at: None,
+            status: OrderStatus::Pending,
+            schritt: None,
+            schritt_faellig_at: None,
+            sperrversuche: 0,
+            letzter_versuch_am: None,
+            letzter_versuch_grund: None,
+            responsible: None,
+            cancelled_at: None,
+            executed_at: None,
+            execution_note: None,
+            fail_reason: None,
+            pruefschritt_code: None,
+            iftsta_faellig_am: None,
+            iftsta_ref: None,
+            iftsta_dispatched_at: None,
+            iftsta_attempts: 0,
+            iftsta_last_error: None,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    /// Whether the Lieferant still waits for the answer to the order.
+    #[must_use]
+    pub fn antwort_offen(&self) -> bool {
+        self.process_id.is_some()
+            && self.status == OrderStatus::Pending
+            && self.beantwortet_at.is_none()
+    }
+
+    /// Whether a visit may be reported: pending, and confirmed where the
+    /// Lieferant ordered it — what [`report_outcome`] claims an order by.
+    #[must_use]
+    pub fn im_feld(&self) -> bool {
+        self.status == OrderStatus::Pending
+            && (self.process_id.is_none() || self.angenommen == Some(true))
+    }
+
+    /// Whether the Lieferant still waits for the answer to its Stornierung.
+    #[must_use]
+    pub fn stornierung_offen(&self) -> bool {
+        self.storno_eingegangen_at.is_some() && self.storno_beantwortet_at.is_none()
+    }
+
+    /// Whether an outcome is recorded that makod has not taken yet. Until then
+    /// makod holds the order as confirmed and would withdraw it.
+    #[must_use]
+    pub fn bericht_unterwegs(&self) -> bool {
+        matches!(self.status, OrderStatus::Executed | OrderStatus::Failed)
+            && self.iftsta_dispatched_at.is_none()
+    }
+
+    /// Whether the Stornierung came before the day of the fixed Sperrtermin,
+    /// which parts `A03` from `A04`; `None` without a fixed one.
+    #[must_use]
+    pub fn storno_vor_dem_sperrtag(&self) -> Option<bool> {
+        Some(mako_engine::sperrung_nb::vor_dem_sperrtag(
+            self.storno_eingegangen_at?,
+            self.ausfuehrung_um?,
+        ))
+    }
+}
+
+/// The answer a missed Vorlauffrist leads to.
+///
+/// A proposal: `E_0470` / `E_1000` ask Prüfschritte 10 to 90 first, and one of
+/// them may name another code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct AntwortVorschlag {
+    /// `A06` or `A07`.
+    #[schema(value_type = String)]
+    pub antwortcode: &'static str,
+    /// The BDEW's wording of the code.
+    #[schema(value_type = String)]
+    pub bedeutung: &'static str,
+}
+
+impl AntwortVorschlag {
+    fn fuer(order: &SperrOrderRow) -> Option<Self> {
+        if !order.antwort_offen()
+            || order.order_type != OrderType::Sperrung
+            || order.vorlauffrist_eingehalten != Some(false)
+        {
+            return None;
+        }
+        let tree =
+            mako_engine::sperrung_nb::Baeume::of(order.sparte.engine()).auftrag(SPERRAUFTRAG_PID);
+        // Prüfschritt 100 for a termingebundener Auftrag, 110 for the others.
+        let code = if order.ausfuehrung_am.is_some() {
+            "A06"
+        } else {
+            "A07"
+        };
+        mako_pruefung::codes::lookup(tree, code).map(|c| Self {
+            antwortcode: c.code,
+            bedeutung: c.bedeutung,
+        })
+    }
+}
+
 /// An order as the field dispatcher reads it: the row, and the earliest
 /// Sperrtermin the NB may set when the MSB has given no generelle Zustimmung.
 ///
 /// Stated, not enforced: whether a Zustimmung is on file is not recorded here,
 /// so the dispatcher reads the date beside the order before fixing the
 /// Sperrtermin.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SperrOrderView {
     #[serde(flatten)]
     pub order: SperrOrderRow,
@@ -379,7 +568,11 @@ pub struct SperrOrderView {
     pub msb_fenster: Option<MsbFenster>,
     /// `executed_after_cancel` when an execution was reported for this order
     /// after it was withdrawn; a person resolves it.
+    #[schema(value_type = Option<String>)]
     pub conflict: Option<&'static str>,
+    /// The refusal the missed Vorlauffrist leads to, while the order is
+    /// unanswered.
+    pub antwort_vorschlag: Option<AntwortVorschlag>,
 }
 
 /// The `conflict` of an order withdrawn and then reported as carried out.
@@ -403,10 +596,12 @@ impl SperrOrderView {
         };
         let conflict = (order.status == OrderStatus::Cancelled && order.executed_at.is_some())
             .then_some(EXECUTED_AFTER_CANCEL);
+        let antwort_vorschlag = AntwortVorschlag::fuer(&order);
         Self {
             order,
             msb_fenster,
             conflict,
+            antwort_vorschlag,
         }
     }
 }
@@ -414,30 +609,71 @@ impl SperrOrderView {
 /// The columns of a [`SperrOrderRow`], read from `sperr_orders s` joined to its
 /// IFTSTA command ([`IFTSTA_OUTBOX_JOIN`]): the attempts and the last error of
 /// the delivery live on the command.
-const ORDER_COLUMNS: &str = "s.id::TEXT AS id, s.tenant, s.malo_id, s.lf_mp_id, s.order_type, \
-     s.pruefidentifikator, s.process_id, s.ausfuehrung_am, s.fruehestens_am, s.arbeitszeit, \
+const ORDER_COLUMNS: &str = "s.id::TEXT AS id, s.tenant, s.malo_id, s.lf_mp_id, s.sparte, \
+     s.order_type, s.pruefidentifikator, s.process_id, s.beauftragt_at, s.ausfuehrung_am, \
+     s.ausfuehrung_um, s.vorlauffrist_eingehalten, s.vorlauffrist_spaetester_ut, s.antwort_faellig_at, \
+     s.antwortcode, s.angenommen, s.beantwortet_at, s.storno_eingegangen_at, \
+     s.storno_faellig_at, s.storno_code, s.storno_beantwortet_at, s.fruehestens_am, s.arbeitszeit, \
      s.treffpunkt_hinweis, s.treffpunkt_strasse, s.treffpunkt_plz, s.treffpunkt_ort, \
      s.treffpunkt_land, s.hinweis, s.external_ref, s.ausfuehrung_faellig_am, s.status, \
+     naechster.schritt, naechster.schritt_faellig_at, \
      s.sperrversuche, s.letzter_versuch_am, s.letzter_versuch_grund, s.responsible, \
      s.cancelled_at, s.executed_at, s.execution_note, \
      s.fail_reason, s.pruefschritt_code, s.iftsta_faellig_am, s.iftsta_ref, \
      s.iftsta_dispatched_at, COALESCE(o.attempts, 0)::INTEGER AS iftsta_attempts, \
      o.last_error AS iftsta_last_error, s.created_at, s.updated_at";
 
-/// An order `s` whose day has come: its requested date has arrived, or it names
-/// none. An Entsperrauftrag carries neither `DTM+203` nor `DTM+469` and is owed
-/// „unverzüglich" (§ 41f Abs. 7 EnWG), so no date is due at once — not never.
-const DUE: &str = "(COALESCE(s.ausfuehrung_am, s.fruehestens_am) IS NULL \
-     OR COALESCE(s.ausfuehrung_am, s.fruehestens_am) <= heute())";
+/// What an order `s` waits for next, and until when: the one definition the
+/// list is filtered and ordered by and every order states ([`Schritt`]).
+///
+/// A Frist stated as a day runs to its end in Berlin. An Entsperrauftrag names
+/// no day: it is owed „unverzüglich" (§ 41f Abs. 7 EnWG).
+const NAECHSTER_SCHRITT: &str = "CROSS JOIN LATERAL (SELECT CASE \
+         WHEN s.storno_eingegangen_at IS NOT NULL AND s.storno_beantwortet_at IS NULL \
+             THEN 'stornierung' \
+         WHEN s.status = 'pending' AND s.process_id IS NOT NULL AND s.beantwortet_at IS NULL \
+             THEN 'antwort' \
+         WHEN s.status = 'pending' THEN 'ausfuehrung' \
+         WHEN s.status IN ('executed', 'failed') AND s.iftsta_dispatched_at IS NULL \
+             THEN 'bericht' END AS schritt) wartet \
+     CROSS JOIN LATERAL (SELECT wartet.schritt, CASE wartet.schritt \
+         WHEN 'stornierung' THEN s.storno_faellig_at \
+         WHEN 'antwort' THEN s.antwort_faellig_at \
+         WHEN 'ausfuehrung' THEN (s.ausfuehrung_faellig_am + 1)::TIMESTAMP AT TIME ZONE 'Europe/Berlin' \
+             - INTERVAL '1 microsecond' \
+         WHEN 'bericht' THEN (s.iftsta_faellig_am + 1)::TIMESTAMP AT TIME ZONE 'Europe/Berlin' \
+             - INTERVAL '1 microsecond' \
+         END AS schritt_faellig_at) naechster";
+
+/// An order `s` the field team may carry out now.
+///
+/// Its day has come: the requested date has arrived, or it names none — an
+/// Entsperrauftrag carries neither `DTM+203` nor `DTM+469` and is owed
+/// „unverzüglich" (§ 41f Abs. 7 EnWG), so no date is due at once, not never.
+/// And the Lieferant's order is confirmed, with no Stornierung waiting: a
+/// Marktlokation is not disconnected on an order the NB may still refuse.
+pub(super) const DUE: &str = "(COALESCE(s.ausfuehrung_am, s.fruehestens_am, '-infinity') <= heute() \
+     AND (s.process_id IS NULL OR (s.angenommen IS TRUE \
+          AND (s.storno_eingegangen_at IS NULL OR s.storno_beantwortet_at IS NOT NULL))))";
 
 /// Aggregate counters for the compliance sweep.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SperrStats {
     pub total: i64,
     pub pending: i64,
+    /// Orders the NB refused.
+    pub rejected: i64,
     pub executed: i64,
     pub failed: i64,
     pub cancelled: i64,
+    /// Orders the Lieferant still waits on an answer for.
+    pub antwort_offen: i64,
+    /// …of those, past the 1. Werktag nach dem ÜT (GPKE Teil 2 Kap. 3.5.1.2
+    /// Nr. 2, Kap. 3.5.2.2 Nr. 2; AWH Gas Kap. 3.2.2 Nr. 2, Kap. 3.3.2 Nr. 2).
+    pub antwort_ueberfaellig: i64,
+    /// Orders whose Stornierung is unanswered; they are held back from the
+    /// field.
+    pub stornierung_offen: i64,
     /// Pending orders whose requested execution date has passed. The date comes
     /// from the Lieferant (`DTM+203` or `DTM+469`) — it is when the LF wanted
     /// the work done, not when the Festlegung requires it.
@@ -458,10 +694,8 @@ pub struct SperrStats {
     /// termingebundener one (GPKE Teil 2 Kap. 3.5.1.2 Nr. 1).
     ///
     /// A different question from every other figure here: the others count the
-    /// NB's own windows, this one counts the counterparty's. The NB executes
-    /// them anyway — Prozessschritt 2 publishes no ground to refuse on — so the
-    /// number is what a Lieferantenrahmenvertrag review asks about, not an
-    /// operations backlog.
+    /// NB's own windows, this one counts the counterparty's, however the order
+    /// was answered.
     pub vorlauffrist_verletzt: i64,
 }
 
@@ -508,10 +742,14 @@ pub(super) async fn create_order_at(
             lf_mp_id = %req.lf_mp_id,
             spaetester_ut = %b.spaetester_ut,
             frist = b.obligation.name,
-            "processd sperr: Sperrauftrag arrived after its Vorlauffrist — recorded, not refused \
-             (GPKE Teil 2 Kap. 3.5.1.2 Nr. 2 does not publish it as a ground)",
+            "processd sperr: Sperrauftrag arrived after its Vorlauffrist — the order proposes the \
+             refusal, a person answers",
         );
     }
+    let antwort_faellig_at = req
+        .process_id
+        .as_ref()
+        .and_then(|_| mako_fristen::antwort::antwort_deadline(req.order_type.pid(), received_at));
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
         r"INSERT INTO sperr_orders
@@ -519,9 +757,10 @@ pub(super) async fn create_order_at(
                ausfuehrung_am, fruehestens_am, arbeitszeit,
                treffpunkt_hinweis, treffpunkt_strasse, treffpunkt_plz,
                treffpunkt_ort, treffpunkt_land, hinweis, ausfuehrung_faellig_am,
-               vorlauffrist_eingehalten, vorlauffrist_spaetester_ut, external_ref, created_at)
+               vorlauffrist_eingehalten, vorlauffrist_spaetester_ut, external_ref, created_at,
+               sparte, ausfuehrung_um, antwort_faellig_at, beauftragt_at)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                  $17, $18, $19, $20)
+                  $17, $18, $19, $20, $21, $22, $23, $24)
           ON CONFLICT (tenant, process_id) DO NOTHING
           RETURNING id::TEXT",
     )
@@ -529,7 +768,11 @@ pub(super) async fn create_order_at(
     .bind(&req.malo_id)
     .bind(&req.lf_mp_id)
     .bind(req.order_type)
-    .bind(req.process_id.as_ref().map(|_| req.order_type.pid()))
+    .bind(
+        req.process_id
+            .as_ref()
+            .and_then(|_| i32::try_from(req.order_type.pid()).ok()),
+    )
     .bind(&req.process_id)
     .bind(req.ausfuehrung_am)
     .bind(req.fruehestens_am)
@@ -545,6 +788,10 @@ pub(super) async fn create_order_at(
     .bind(befund.map(|b| b.spaetester_ut))
     .bind(&req.external_ref)
     .bind(received_at)
+    .bind(req.sparte)
+    .bind(req.ausfuehrung_um)
+    .bind(antwort_faellig_at)
+    .bind(req.beauftragt_at)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -572,36 +819,67 @@ pub(super) async fn create_order_at(
 
 // ── Read ──────────────────────────────────────────────────────────────────────
 
+/// What a read of the queue asks for; an absent field does not narrow it.
+#[derive(Debug, Default)]
+pub struct Auswahl<'a> {
+    pub status: Option<OrderStatus>,
+    pub schritt: Option<Schritt>,
+    pub malo_id: Option<&'a str>,
+    pub external_ref: Option<&'a str>,
+    /// Only what the field team may carry out now.
+    pub due: bool,
+}
+
+/// A page of the queue.
+#[derive(Debug)]
+pub struct Seite {
+    pub orders: Vec<SperrOrderRow>,
+    /// More orders match than the page holds.
+    pub saturated: bool,
+}
+
+/// List orders, what is owed first: the earliest Frist of a next step, then the
+/// steps without one, then the orders that are over, the latest first.
+///
+/// # Errors
+///
+/// Propagates database errors.
 pub async fn list_orders_pg(
     pool: &PgPool,
     tenant: &str,
-    status: Option<OrderStatus>,
-    malo_id: Option<&str>,
-    external_ref: Option<&str>,
-    only_due: bool,
+    auswahl: &Auswahl<'_>,
     limit: i64,
-) -> anyhow::Result<Vec<SperrOrderRow>> {
-    sqlx::query_as::<_, SperrOrderRow>(mako_service::sql::dynamic(format!(
+) -> anyhow::Result<Seite> {
+    let mut orders = sqlx::query_as::<_, SperrOrderRow>(mako_service::sql::dynamic(format!(
         r"SELECT {ORDER_COLUMNS}
           FROM sperr_orders s
           {IFTSTA_OUTBOX_JOIN}
+          {NAECHSTER_SCHRITT}
           WHERE s.tenant = $1
             AND ($2::TEXT IS NULL OR s.status = $2)
             AND ($3::TEXT IS NULL OR s.malo_id = $3)
             AND (NOT $4 OR {DUE})
             AND ($6::TEXT IS NULL OR s.external_ref = $6)
-          ORDER BY COALESCE(s.ausfuehrung_am, s.fruehestens_am) NULLS LAST, s.created_at DESC
+            AND ($7::TEXT IS NULL OR naechster.schritt = $7)
+          ORDER BY naechster.schritt IS NULL, naechster.schritt_faellig_at NULLS LAST,
+                   s.created_at DESC, s.id
           LIMIT $5"
     )))
     .bind(tenant)
-    .bind(status.map(OrderStatus::as_str))
-    .bind(malo_id)
-    .bind(only_due)
-    .bind(limit)
-    .bind(external_ref)
+    .bind(auswahl.status.map(OrderStatus::as_str))
+    .bind(auswahl.malo_id)
+    .bind(auswahl.due)
+    .bind(limit + 1)
+    .bind(auswahl.external_ref)
+    .bind(auswahl.schritt.map(Schritt::as_str))
     .fetch_all(pool)
     .await
-    .context("list_orders_pg")
+    .context("list_orders_pg")?;
+    let saturated = i64::try_from(orders.len()).is_ok_and(|n| n > limit);
+    if saturated {
+        orders.pop();
+    }
+    Ok(Seite { orders, saturated })
 }
 
 pub async fn fetch_order_pg(
@@ -610,7 +888,7 @@ pub async fn fetch_order_pg(
     tenant: &str,
 ) -> anyhow::Result<Option<SperrOrderRow>> {
     sqlx::query_as::<_, SperrOrderRow>(mako_service::sql::dynamic(format!(
-        "SELECT {ORDER_COLUMNS} FROM sperr_orders s {IFTSTA_OUTBOX_JOIN} \
+        "SELECT {ORDER_COLUMNS} FROM sperr_orders s {IFTSTA_OUTBOX_JOIN} {NAECHSTER_SCHRITT} \
          WHERE s.id = $1 AND s.tenant = $2"
     )))
     .bind(id)
@@ -639,8 +917,14 @@ pub enum Outcome<'a> {
         pruefschritt_code: Option<&'a str>,
         /// A legal or factual impediment ends the order before another visit.
         endgueltig: bool,
+        /// The MSB's answer rules the Sperrung out: nobody went, and the
+        /// Auftragsstatus is `Z32`.
+        msb_refused: bool,
         /// Whom the visit is put down to, where the report says.
         responsible: Option<Responsible>,
+        /// The unsuccessful visits the report knows of. Another count on the
+        /// order means this visit, or a later one, is already recorded.
+        bisherige_versuche: Option<i32>,
     },
 }
 
@@ -651,6 +935,49 @@ impl Outcome<'_> {
             Self::Executed { .. } => OrderStatus::Executed,
             Self::Failed { .. } => OrderStatus::Failed,
         }
+    }
+
+    /// `SG15 STS DE4405` of the Auftragsstatus.
+    #[must_use]
+    pub const fn iftsta_code(&self) -> &'static str {
+        match self {
+            Self::Executed { .. } => "Z14",
+            Self::Failed {
+                msb_refused: false, ..
+            } => "Z13",
+            Self::Failed {
+                msb_refused: true, ..
+            } => "Z32",
+        }
+    }
+
+    /// The outcome as makod takes it, or `None` without its EBD code.
+    fn ausfuehrung(&self) -> Option<Ausfuehrung> {
+        Some(match self {
+            Self::Executed {
+                at,
+                note,
+                pruefschritt_code,
+            } => Ausfuehrung::Executed {
+                completed_at: *at,
+                code: (*pruefschritt_code)?.to_owned(),
+                note: note.map(str::to_owned),
+            },
+            Self::Failed {
+                reason,
+                pruefschritt_code,
+                msb_refused,
+                ..
+            } => {
+                let code = (*pruefschritt_code)?.to_owned();
+                let reason = (*reason).to_owned();
+                if *msb_refused {
+                    Ausfuehrung::Refused { code, reason }
+                } else {
+                    Ausfuehrung::Failed { code, reason }
+                }
+            }
+        })
     }
 }
 
@@ -674,6 +1001,15 @@ pub enum Reported {
     NachStorno {
         cancelled_at: Option<OffsetDateTime>,
     },
+    /// The order stands at another number of visits than the report knows of:
+    /// this visit is already recorded, and nothing changed.
+    SchonGemeldet { sperrversuche: i32 },
+    /// The execution lies before the Lieferant issued the order; nothing is
+    /// recorded.
+    VorDemAuftrag { beauftragt_at: OffsetDateTime },
+    /// The Lieferant's order is not confirmed: there is no outcome to report
+    /// before the answer that makes it field work.
+    Unbeantwortet,
     /// The order is not pending, and the report changes nothing: it is
     /// already terminal, or withdrawn and the report is not an execution.
     NichtOffen {
@@ -724,7 +1060,9 @@ pub async fn report_outcome(
     if let Outcome::Failed {
         reason,
         endgueltig: false,
+        msb_refused: false,
         responsible,
+        bisherige_versuche,
         ..
     } = outcome
     {
@@ -737,7 +1075,9 @@ pub async fn report_outcome(
                   responsible = $5,
                   updated_at = now()
               WHERE id = $1 AND tenant = $2 AND status = 'pending'
+                AND (process_id IS NULL OR angenommen)
                 AND (order_type = 'entsperrung' OR sperrversuche + 1 < $4)
+                AND ($6::int IS NULL OR sperrversuche = $6)
               RETURNING sperrversuche, order_type, malo_id, lf_mp_id, external_ref",
         )
         .bind(id)
@@ -745,6 +1085,7 @@ pub async fn report_outcome(
         .bind(*reason)
         .bind(MAX_SPERRVERSUCHE)
         .bind(*responsible)
+        .bind(*bisherige_versuche)
         .fetch_optional(&mut *tx)
         .await
         .context("record Sperrversuch")?;
@@ -789,7 +1130,9 @@ pub async fn report_outcome(
               responsible = COALESCE($10, responsible),
               updated_at = now()
           WHERE id = $1 AND tenant = $2 AND status = 'pending'
-          RETURNING malo_id, lf_mp_id, order_type, process_id, external_ref",
+            AND (process_id IS NULL OR angenommen)
+            AND ($11::int IS NULL OR sperrversuche = $11)
+          RETURNING malo_id, sparte, order_type, process_id, external_ref, beauftragt_at",
     )
     .bind(id)
     .bind(tenant)
@@ -799,9 +1142,22 @@ pub async fn report_outcome(
     .bind(reason)
     .bind(code)
     .bind(iftsta_faellig_am(abschluss))
-    .bind(i32::from(matches!(outcome, Outcome::Failed { .. })))
+    // An MSB's refusal is no visit.
+    .bind(i32::from(matches!(
+        outcome,
+        Outcome::Failed {
+            msb_refused: false,
+            ..
+        }
+    )))
     .bind(match outcome {
         Outcome::Failed { responsible, .. } => *responsible,
+        Outcome::Executed { .. } => None,
+    })
+    .bind(match outcome {
+        Outcome::Failed {
+            bisherige_versuche, ..
+        } => *bisherige_versuche,
         Outcome::Executed { .. } => None,
     })
     .fetch_optional(&mut *tx)
@@ -812,41 +1168,26 @@ pub async fn report_outcome(
         drop(tx);
         return report_on_closed_order(pool, id, tenant, outcome).await;
     };
+    if let Some(beauftragt_at) = vor_dem_auftrag(&row, executed_at)? {
+        tx.rollback().await?;
+        return Ok(Reported::VorDemAuftrag { beauftragt_at });
+    }
     let external_ref: Option<String> = row.try_get("external_ref")?;
 
-    let order = DispatchTarget {
-        id,
-        malo_id: row.try_get("malo_id")?,
-        lf_mp_id: row.try_get("lf_mp_id")?,
-        order_type: row.try_get("order_type")?,
-        process_id: row.try_get("process_id")?,
-        status,
-        executed_at,
-        note: note.map(str::to_owned),
-        reason: reason.map(str::to_owned),
-        pruefschritt_code: code.map(str::to_owned),
-    };
-    if order.process_id.is_some() {
-        let table = match order.order_type {
-            OrderType::Sperrung => "E_0472",
-            OrderType::Entsperrung => "E_0499",
-        };
-        if !code.is_some_and(|code| {
-            mako_gpke::sperrung_lf::ExecutionStatus::from_sts(
-                mako_engine::types::Sparte::Strom,
-                order.order_type.iftsta_qualifier(),
-                status.iftsta_code().unwrap_or_default(),
-                code,
-                table,
-            )
-            .is_some()
-        }) {
-            tx.rollback().await?;
-            return Ok(Reported::InvalidStatusCode);
-        }
-    }
-    let queued = match iftsta_command(&order)? {
-        Some(command) => {
+    let process_id: Option<String> = row.try_get("process_id")?;
+    let queued = match process_id {
+        Some(process_id) => {
+            let sparte: Sparte = row.try_get("sparte")?;
+            let order_type: OrderType = row.try_get("order_type")?;
+            let Some(ergebnis) = outcome
+                .ausfuehrung()
+                .filter(|a| a.sts(sparte.engine(), order_type.pid()).is_some())
+            else {
+                tx.rollback().await?;
+                return Ok(Reported::InvalidStatusCode);
+            };
+            let command =
+                iftsta_command(id, sparte, row.try_get("malo_id")?, &process_id, ergebnis)?;
             mako_service::outbox::enqueue_command(&mut tx, &command)
                 .await
                 .context("enqueue IFTSTA 21039")?;
@@ -882,7 +1223,17 @@ pub async fn report_outcome(
     })
 }
 
-/// A report for an order that is no longer pending.
+/// The order's document date, where `executed_at` lies before it.
+fn vor_dem_auftrag(
+    row: &sqlx::postgres::PgRow,
+    executed_at: Option<OffsetDateTime>,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    let beauftragt_at: Option<OffsetDateTime> = row.try_get("beauftragt_at")?;
+    Ok(beauftragt_at.filter(|b| executed_at.is_some_and(|at| at < *b)))
+}
+
+/// A report the claim did not reach: the order is no longer pending, not
+/// confirmed, or counts the visit already.
 ///
 /// An execution reported for a withdrawn order is the one such report that is
 /// kept: the supply was interrupted whatever the queue says. It is stored
@@ -907,7 +1258,8 @@ async fn report_on_closed_order(
                   updated_at = now()
               WHERE id = $1 AND tenant = $2 AND status = 'cancelled'
                 AND executed_at IS NULL
-              RETURNING malo_id, lf_mp_id, external_ref, order_type, cancelled_at",
+              RETURNING malo_id, lf_mp_id, external_ref, order_type, cancelled_at,
+                        beauftragt_at",
         )
         .bind(id)
         .bind(tenant)
@@ -918,6 +1270,10 @@ async fn report_on_closed_order(
         .await
         .context("keep an execution reported after the withdrawal")?;
         if let Some(row) = kept {
+            if let Some(beauftragt_at) = vor_dem_auftrag(&row, Some(*at))? {
+                tx.rollback().await?;
+                return Ok(Reported::VorDemAuftrag { beauftragt_at });
+            }
             let order = Betroffen {
                 malo_id: row.try_get("malo_id")?,
                 lf_mp_id: row.try_get("lf_mp_id")?,
@@ -942,92 +1298,400 @@ async fn report_on_closed_order(
             return Ok(Reported::NachStorno { cancelled_at });
         }
     }
-    let row =
-        sqlx::query("SELECT status, executed_at FROM sperr_orders WHERE id = $1 AND tenant = $2")
-            .bind(id)
-            .bind(tenant)
-            .fetch_optional(pool)
-            .await
-            .context("read the closed order")?;
-    match row {
-        Some(r) => Ok(Reported::NichtOffen {
-            status: r.try_get("status")?,
-            executed_at: r.try_get("executed_at")?,
-        }),
-        None => Ok(Reported::NotFound),
+    let row = sqlx::query(
+        "SELECT status, executed_at, sperrversuche, (process_id IS NULL OR angenommen) AS im_feld
+         FROM sperr_orders WHERE id = $1 AND tenant = $2",
+    )
+    .bind(id)
+    .bind(tenant)
+    .fetch_optional(pool)
+    .await
+    .context("read the order the report did not reach")?;
+    let Some(row) = row else {
+        return Ok(Reported::NotFound);
+    };
+    Ok(match row.try_get("status")? {
+        // The claim reaches every pending order but an unconfirmed one, and
+        // one that counts another number of visits.
+        OrderStatus::Pending if row.try_get::<Option<bool>, _>("im_feld")? == Some(true) => {
+            Reported::SchonGemeldet {
+                sperrversuche: row.try_get("sperrversuche")?,
+            }
+        }
+        OrderStatus::Pending => Reported::Unbeantwortet,
+        status => Reported::NichtOffen {
+            status,
+            executed_at: row.try_get("executed_at")?,
+        },
+    })
+}
+
+/// The Marktrolle a command to makod is given in.
+#[must_use]
+pub const fn marktrolle(sparte: Sparte) -> &'static str {
+    match sparte {
+        Sparte::Strom => "NB",
+        Sparte::Gas => "GNB",
     }
 }
 
-/// Everything the IFTSTA 21039 dispatch needs about an order.
-#[derive(Debug)]
-pub struct DispatchTarget {
-    pub id: Uuid,
-    pub malo_id: String,
-    pub lf_mp_id: String,
-    pub order_type: OrderType,
-    pub process_id: Option<String>,
-    pub status: OrderStatus,
-    pub executed_at: Option<OffsetDateTime>,
-    pub note: Option<String>,
-    pub reason: Option<String>,
-    pub pruefschritt_code: Option<String>,
-}
-
-/// The IFTSTA 21039 command an order owes makod, or `None` for an order with
-/// no market process to report into.
+/// The command that reports an order's outcome with IFTSTA 21039.
 ///
 /// # Errors
 ///
-/// A non-terminal order, or a body that cannot be encoded.
-pub fn iftsta_command(
-    order: &DispatchTarget,
-) -> anyhow::Result<Option<mako_service::outbox::Command>> {
-    let Some(process_id) = order.process_id.as_deref() else {
-        return Ok(None);
-    };
-    let command = match order.status {
-        OrderStatus::Executed => mako_markt::commands::GPKE_SPERRUNG_BESTAETIGEN,
-        OrderStatus::Failed => mako_markt::commands::GPKE_SPERRUNG_FEHLGESCHLAGEN,
-        OrderStatus::Pending | OrderStatus::Cancelled => {
-            anyhow::bail!("only a terminal order owes an IFTSTA 21039")
-        }
+/// The stored process id is no process id, or the body cannot be encoded.
+fn iftsta_command(
+    id: Uuid,
+    sparte: Sparte,
+    malo_id: String,
+    process_id: &str,
+    ergebnis: Ausfuehrung,
+) -> anyhow::Result<mako_service::outbox::Command> {
+    let command = match sparte {
+        Sparte::Strom => mako_markt::commands::GPKE_SPERRUNG_AUSFUEHRUNG_MELDEN,
+        Sparte::Gas => mako_markt::commands::GELI_SPERRUNG_AUSFUEHRUNG_MELDEN,
     };
     let cmd = ForwardCommand {
         command: command.to_owned(),
-        marktrolle: Some("NB".to_owned()),
-        malo_id: Some(order.malo_id.clone()),
+        marktrolle: Some(marktrolle(sparte).to_owned()),
+        malo_id: None,
         melo_id: None,
-        payload: serde_json::json!({
-            "lf_mp_id":   order.lf_mp_id,
-            "process_id": process_id,
-            // SG15 STS DE9015 — Z37 Sperren / Z38 Entsperren. Derived from the
-            // order type so an executed *Entsperrung* is not reported as a
-            // Sperren-Auftragsstatus, which is what a single command name for
-            // both would produce.
-            "auftragsstatus_qualifier": order.order_type.iftsta_qualifier(),
-            // SG15 STS DE4405 — Z14 erfolgreich / Z13 gescheitert.
-            "auftragsstatus_code": order.status.iftsta_code(),
-            // SG15 STS DE9013 — Code des Prüfschritts. Muss in the AHB.
-            "pruefschritt_code": order.pruefschritt_code,
-            // DTM+293 Fertigstellungsdatum — Muss on Z14, and condition [495]
-            // requires it to be ≤ the document date.
-            "fertigstellung": order.executed_at.and_then(|t| {
-                t.format(&time::format_description::well_known::Rfc3339).ok()
-            }),
-            // SG25 FTX+ACB Freier Text.
-            "note":   order.note,
-            "reason": order.reason,
-        }),
+        payload: serde_json::to_value(SperrungAusfuehrungMelden {
+            malo_id,
+            process_id: process_id
+                .parse::<Uuid>()
+                .context("process_id of the order")?
+                .into(),
+            ergebnis,
+            // makod asks marktd for the MSB on the day of the act.
+            msb_mp_id: None,
+        })?,
     };
-    Ok(Some(mako_service::outbox::Command {
-        upstream: IFTSTA_UPSTREAM.to_owned(),
+    Ok(mako_service::outbox::Command {
+        upstream: crate::MAKOD_UPSTREAM.to_owned(),
         label: command.to_owned(),
         method: mako_service::outbox::CommandMethod::Post,
         path: "/api/v1/commands".to_owned(),
         body: serde_json::to_value(&cmd).context("encode the IFTSTA command")?,
-        key: iftsta_key(order.id),
+        key: iftsta_key(id),
         settled_statuses: Vec::new(),
-    }))
+    })
+}
+
+// ── What makod says about the order ───────────────────────────────────────────
+
+/// What a `record_*` call found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vermerkt {
+    /// The order changed, and its event is enqueued.
+    Neu,
+    /// The order already says so.
+    Bekannt,
+    /// No order of this tenant runs in the process.
+    KeinAuftrag,
+}
+
+/// `Bekannt` where the process has an order, `KeinAuftrag` where it has none.
+async fn unveraendert(
+    conn: &mut sqlx::PgConnection,
+    tenant: &str,
+    process_id: Uuid,
+) -> anyhow::Result<Vermerkt> {
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sperr_orders WHERE tenant = $1 AND process_id = $2)",
+    )
+    .bind(tenant)
+    .bind(process_id.to_string())
+    .fetch_one(conn)
+    .await
+    .context("look for the order of a process")?;
+    Ok(if known {
+        Vermerkt::Bekannt
+    } else {
+        Vermerkt::KeinAuftrag
+    })
+}
+
+fn betroffen(row: &sqlx::postgres::PgRow) -> Result<Betroffen, sqlx::Error> {
+    Ok(Betroffen {
+        malo_id: row.try_get("malo_id")?,
+        lf_mp_id: row.try_get("lf_mp_id")?,
+        external_ref: row.try_get("external_ref")?,
+    })
+}
+
+/// Record the answer the Lieferant was given: ORDRSP 19116 makes the order
+/// field work, 19117 closes it.
+///
+/// # Errors
+///
+/// Propagates database errors; nothing is recorded then.
+pub async fn record_antwort(
+    pool: &PgPool,
+    tenant: &str,
+    process_id: Uuid,
+    angenommen: bool,
+    code: Option<&str>,
+    at: OffsetDateTime,
+) -> anyhow::Result<Vermerkt> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r"UPDATE sperr_orders
+          SET angenommen = $3, antwortcode = $4, beantwortet_at = $5,
+              status = CASE WHEN $3 THEN status ELSE 'rejected' END, updated_at = now()
+          WHERE tenant = $1 AND process_id = $2 AND beantwortet_at IS NULL
+            AND status = 'pending'
+          RETURNING id, malo_id, lf_mp_id, external_ref",
+    )
+    .bind(tenant)
+    .bind(process_id.to_string())
+    .bind(angenommen)
+    .bind(code)
+    .bind(at)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("record the answer to an order")?;
+    let Some(row) = row else {
+        return unveraendert(&mut tx, tenant, process_id).await;
+    };
+    mako_service::outbox::enqueue(
+        &mut tx,
+        &crate::sperr::events::beantwortet(
+            tenant,
+            row.try_get("id")?,
+            &betroffen(&row)?,
+            angenommen,
+            code,
+        ),
+    )
+    .await
+    .context("enqueue de.mako.sperr.auftrag.beantwortet")?;
+    tx.commit().await.context("commit the answer")?;
+    Ok(Vermerkt::Neu)
+}
+
+/// Record a Stornierung that arrived at `at`. A later one replaces an earlier
+/// one; the same one delivered again changes nothing.
+///
+/// # Errors
+///
+/// Propagates database errors; nothing is recorded then.
+pub async fn record_stornierung(
+    pool: &PgPool,
+    tenant: &str,
+    process_id: Uuid,
+    at: OffsetDateTime,
+) -> anyhow::Result<Vermerkt> {
+    let faellig =
+        mako_fristen::antwort::antwort_deadline(mako_engine::sperrung_nb::STORNIERUNG_PID, at);
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r"UPDATE sperr_orders
+          SET storno_eingegangen_at = $3, storno_faellig_at = $4,
+              storno_code = NULL, storno_beantwortet_at = NULL, updated_at = now()
+          WHERE tenant = $1 AND process_id = $2
+            AND (storno_eingegangen_at IS NULL OR storno_eingegangen_at < $3)
+          RETURNING id, malo_id, lf_mp_id, external_ref, status",
+    )
+    .bind(tenant)
+    .bind(process_id.to_string())
+    .bind(at)
+    .bind(faellig)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("record a Stornierung")?;
+    let Some(row) = row else {
+        return unveraendert(&mut tx, tenant, process_id).await;
+    };
+    mako_service::outbox::enqueue(
+        &mut tx,
+        &crate::sperr::events::stornierung_eingegangen(
+            tenant,
+            row.try_get("id")?,
+            &betroffen(&row)?,
+            row.try_get("status")?,
+            faellig,
+        ),
+    )
+    .await
+    .context("enqueue de.mako.sperr.stornierung.eingegangen")?;
+    tx.commit().await.context("commit the Stornierung")?;
+    Ok(Vermerkt::Neu)
+}
+
+/// Record the answer to the Stornierung. `withdrawn` ends a pending order, and
+/// one whose outcome makod has not taken: the Lieferant was told it is
+/// withdrawn, and makod refuses the outcome from then on. An execution is kept
+/// beside the withdrawal and announced for a person, as one reported after it.
+/// An order whose outcome reached makod keeps its end.
+///
+/// # Errors
+///
+/// Propagates database errors; nothing is recorded then.
+pub async fn record_stornierungsantwort(
+    pool: &PgPool,
+    tenant: &str,
+    process_id: Uuid,
+    withdrawn: bool,
+    code: Option<&str>,
+    at: OffsetDateTime,
+) -> anyhow::Result<Vermerkt> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r"WITH vorher AS (
+              SELECT id, $3 AND (status = 'pending' OR
+                     (status IN ('executed', 'failed') AND iftsta_dispatched_at IS NULL)) AS beendet
+              FROM sperr_orders
+              WHERE tenant = $1 AND process_id = $2
+                AND storno_eingegangen_at <= $5 AND storno_beantwortet_at IS NULL
+              FOR UPDATE)
+          UPDATE sperr_orders s
+          SET storno_code = $4, storno_beantwortet_at = $5,
+              status = CASE WHEN vorher.beendet THEN 'cancelled' ELSE s.status END,
+              cancelled_at = CASE WHEN vorher.beendet THEN $5 ELSE s.cancelled_at END,
+              iftsta_faellig_am = CASE WHEN NOT vorher.beendet THEN s.iftsta_faellig_am END,
+              updated_at = now()
+          FROM vorher WHERE s.id = vorher.id
+          RETURNING s.id, s.malo_id, s.lf_mp_id, s.external_ref, s.order_type,
+                    s.executed_at, s.execution_note, vorher.beendet",
+    )
+    .bind(tenant)
+    .bind(process_id.to_string())
+    .bind(withdrawn)
+    .bind(code)
+    .bind(at)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("record the answer to a Stornierung")?;
+    let Some(row) = row else {
+        // An answer ahead of the Stornierung it answers is not known yet.
+        let received: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sperr_orders WHERE tenant = $1 AND process_id = $2 \
+             AND storno_beantwortet_at IS NOT NULL)",
+        )
+        .bind(tenant)
+        .bind(process_id.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .context("look for the answered Stornierung")?;
+        return Ok(if received {
+            Vermerkt::Bekannt
+        } else {
+            Vermerkt::KeinAuftrag
+        });
+    };
+    if row.try_get("beendet")? {
+        let id = row.try_get("id")?;
+        let order = betroffen(&row)?;
+        crate::sperr::events::storniert(&mut tx, tenant, id, &order)
+            .await
+            .context("enqueue de.mako.sperr.storniert")?;
+        if let Some(executed_at) = row.try_get("executed_at")? {
+            let note: Option<String> = row.try_get("execution_note")?;
+            mako_service::outbox::enqueue(
+                &mut tx,
+                &crate::sperr::events::ausfuehrung_nach_storno(
+                    tenant,
+                    id,
+                    &order,
+                    row.try_get("order_type")?,
+                    executed_at,
+                    Some(at),
+                    note.as_deref(),
+                ),
+            )
+            .await
+            .context("enqueue de.mako.sperr.ausfuehrung.nach-storno")?;
+        }
+    }
+    tx.commit()
+        .await
+        .context("commit the answer to a Stornierung")?;
+    Ok(Vermerkt::Neu)
+}
+
+/// Close an order whose outcome makod reports. makod's outcome is the one the
+/// Lieferant was told, so it also settles an order closed here whose own
+/// report makod has not taken: refused there, that report never arrives, and
+/// the correction given at makod directly is the only way it is cleared. An
+/// outcome that says what is recorded here is stamped and announces nothing.
+///
+/// # Errors
+///
+/// Propagates database errors; nothing is recorded then.
+pub async fn record_meldung(
+    pool: &PgPool,
+    tenant: &str,
+    process_id: Uuid,
+    completed_at: Option<OffsetDateTime>,
+) -> anyhow::Result<Vermerkt> {
+    const GEMELDET: &str = "reported at makod";
+    let outcome = match completed_at {
+        Some(at) => Outcome::Executed {
+            at,
+            note: Some(GEMELDET),
+            pruefschritt_code: None,
+        },
+        None => Outcome::Failed {
+            reason: GEMELDET,
+            pruefschritt_code: None,
+            endgueltig: true,
+            msb_refused: false,
+            responsible: None,
+            bisherige_versuche: None,
+        },
+    };
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r"WITH vorher AS (
+              SELECT id, status = $3 AS gleich,
+                     status <> $3 OR executed_at IS DISTINCT FROM $4::TIMESTAMPTZ AS neu
+              FROM sperr_orders
+              WHERE tenant = $1 AND process_id = $2
+                AND (status = 'pending' OR
+                     (status IN ('executed', 'failed') AND iftsta_dispatched_at IS NULL))
+              FOR UPDATE)
+          UPDATE sperr_orders s
+          SET status = $3, executed_at = $4::TIMESTAMPTZ,
+              execution_note = CASE WHEN vorher.gleich THEN s.execution_note
+                                    WHEN $4::TIMESTAMPTZ IS NOT NULL THEN $5 END,
+              fail_reason = CASE WHEN vorher.gleich THEN s.fail_reason
+                                 WHEN $4::TIMESTAMPTZ IS NULL THEN $5 END,
+              pruefschritt_code = CASE WHEN vorher.gleich THEN s.pruefschritt_code END,
+              iftsta_ref = $2, iftsta_dispatched_at = now(), updated_at = now()
+          FROM vorher WHERE s.id = vorher.id
+          RETURNING s.id, s.external_ref, vorher.neu",
+    )
+    .bind(tenant)
+    .bind(process_id.to_string())
+    .bind(outcome.status().as_str())
+    .bind(completed_at)
+    .bind(GEMELDET)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("close an order reported at makod")?;
+    let Some(row) = row else {
+        return unveraendert(&mut tx, tenant, process_id).await;
+    };
+    if !row.try_get::<bool, _>("neu")? {
+        tx.commit().await.context("commit the delivery stamp")?;
+        return Ok(Vermerkt::Bekannt);
+    }
+    let external_ref: Option<String> = row.try_get("external_ref")?;
+    mako_service::outbox::enqueue(
+        &mut tx,
+        &crate::sperr::events::outcome(
+            tenant,
+            row.try_get("id")?,
+            external_ref.as_deref(),
+            &outcome,
+            false,
+        ),
+    )
+    .await
+    .context("enqueue the outcome's announcement")?;
+    tx.commit().await.context("commit the reported outcome")?;
+    Ok(Vermerkt::Neu)
 }
 
 /// Record makod's acceptance of a field report in the command-delivery transaction.
@@ -1131,11 +1795,15 @@ pub enum Cancelled {
         status: OrderStatus,
         executed_at: Option<OffsetDateTime>,
     },
+    /// The Lieferant's order: only its own Stornierung withdraws it.
+    MarktAuftrag,
     /// No order with that id in this tenant.
     NotFound,
 }
 
-/// Withdraw a pending order. Terminal orders cannot be cancelled.
+/// Withdraw a pending order an operator created. The Lieferant's order ends
+/// with an answer, an Auftragsstatus or its own Stornierung (GPKE Teil 2
+/// Kap. 3.5); withdrawn here alone, it leaves the Lieferant waiting.
 ///
 /// # Errors
 ///
@@ -1148,7 +1816,7 @@ pub async fn cancel_order_pg(
     let row = sqlx::query(
         r"UPDATE sperr_orders
           SET status = 'cancelled', cancelled_at = now(), updated_at = now()
-          WHERE id = $1 AND tenant = $2 AND status = 'pending'
+          WHERE id = $1 AND tenant = $2 AND status = 'pending' AND process_id IS NULL
           RETURNING malo_id, lf_mp_id, external_ref",
     )
     .bind(id)
@@ -1157,11 +1825,7 @@ pub async fn cancel_order_pg(
     .await
     .context("cancel_order_pg")?;
     if let Some(r) = row {
-        return Ok(Cancelled::Done(Betroffen {
-            malo_id: r.try_get("malo_id")?,
-            lf_mp_id: r.try_get("lf_mp_id")?,
-            external_ref: r.try_get("external_ref")?,
-        }));
+        return Ok(Cancelled::Done(betroffen(&r)?));
     }
     let closed =
         sqlx::query("SELECT status, executed_at FROM sperr_orders WHERE id = $1 AND tenant = $2")
@@ -1170,13 +1834,16 @@ pub async fn cancel_order_pg(
             .fetch_optional(&mut *conn)
             .await
             .context("read the order a cancel did not reach")?;
-    match closed {
-        Some(r) => Ok(Cancelled::NichtOffen {
-            status: r.try_get("status")?,
-            executed_at: r.try_get("executed_at")?,
-        }),
-        None => Ok(Cancelled::NotFound),
-    }
+    let Some(closed) = closed else {
+        return Ok(Cancelled::NotFound);
+    };
+    Ok(match closed.try_get("status")? {
+        OrderStatus::Pending => Cancelled::MarktAuftrag,
+        status => Cancelled::NichtOffen {
+            status,
+            executed_at: closed.try_get("executed_at")?,
+        },
+    })
 }
 
 /// What [`set_external_ref`] found.
@@ -1224,8 +1891,10 @@ pub struct DueOrder {
     pub malo_id: String,
     pub lf_mp_id: String,
     pub external_ref: Option<String>,
+    pub sparte: Sparte,
     pub order_type: OrderType,
     pub ausfuehrung_am: Option<Date>,
+    pub ausfuehrung_um: Option<OffsetDateTime>,
     pub fruehestens_am: Option<Date>,
     pub ausfuehrung_faellig_am: Option<Date>,
     pub arbeitszeit: Option<Arbeitszeit>,
@@ -1253,8 +1922,8 @@ pub async fn claim_due(
               ORDER BY s.created_at
               LIMIT 100
               FOR UPDATE SKIP LOCKED)
-          RETURNING s.id, s.malo_id, s.lf_mp_id, s.external_ref, s.order_type,
-                    s.ausfuehrung_am, s.fruehestens_am, s.ausfuehrung_faellig_am,
+          RETURNING s.id, s.malo_id, s.lf_mp_id, s.external_ref, s.sparte, s.order_type,
+                    s.ausfuehrung_am, s.ausfuehrung_um, s.fruehestens_am, s.ausfuehrung_faellig_am,
                     s.arbeitszeit, s.treffpunkt_hinweis, s.treffpunkt_strasse,
                     s.treffpunkt_plz, s.treffpunkt_ort, s.treffpunkt_land, s.hinweis"
     )))
@@ -1269,8 +1938,10 @@ pub async fn claim_due(
                 malo_id: r.try_get("malo_id")?,
                 lf_mp_id: r.try_get("lf_mp_id")?,
                 external_ref: r.try_get("external_ref")?,
+                sparte: r.try_get("sparte")?,
                 order_type: r.try_get("order_type")?,
                 ausfuehrung_am: r.try_get("ausfuehrung_am")?,
+                ausfuehrung_um: r.try_get("ausfuehrung_um")?,
                 fruehestens_am: r.try_get("fruehestens_am")?,
                 ausfuehrung_faellig_am: r.try_get("ausfuehrung_faellig_am")?,
                 arbeitszeit: r.try_get("arbeitszeit")?,
@@ -1294,6 +1965,14 @@ pub async fn stats_pg(pool: &PgPool, tenant: &str) -> anyhow::Result<SperrStats>
         r"SELECT
               COUNT(*)                                        AS total,
               COUNT(*) FILTER (WHERE status = 'pending')      AS pending,
+              COUNT(*) FILTER (WHERE status = 'rejected')     AS rejected,
+              COUNT(*) FILTER (WHERE status = 'pending' AND process_id IS NOT NULL
+                                 AND beantwortet_at IS NULL)  AS antwort_offen,
+              COUNT(*) FILTER (WHERE status = 'pending' AND process_id IS NOT NULL
+                                 AND beantwortet_at IS NULL
+                                 AND antwort_faellig_at < now()) AS antwort_ueberfaellig,
+              COUNT(*) FILTER (WHERE storno_eingegangen_at IS NOT NULL
+                                 AND storno_beantwortet_at IS NULL) AS stornierung_offen,
               COUNT(*) FILTER (WHERE status = 'executed')     AS executed,
               COUNT(*) FILTER (WHERE status = 'failed')       AS failed,
               COUNT(*) FILTER (WHERE status = 'cancelled')    AS cancelled,
@@ -1339,6 +2018,10 @@ pub async fn stats_pg(pool: &PgPool, tenant: &str) -> anyhow::Result<SperrStats>
     Ok(SperrStats {
         total: row.try_get("total")?,
         pending: row.try_get("pending")?,
+        rejected: row.try_get("rejected")?,
+        antwort_offen: row.try_get("antwort_offen")?,
+        antwort_ueberfaellig: row.try_get("antwort_ueberfaellig")?,
+        stornierung_offen: row.try_get("stornierung_offen")?,
         executed: row.try_get("executed")?,
         failed: row.try_get("failed")?,
         cancelled: row.try_get("cancelled")?,
@@ -1398,9 +2081,12 @@ mod tests {
         CreateOrderRequest {
             malo_id: "51238696012".to_owned(),
             lf_mp_id: "9900012345678".to_owned(),
+            sparte: Sparte::Strom,
             order_type: OrderType::Sperrung,
             process_id: None,
+            beauftragt_at: None,
             ausfuehrung_am: None,
+            ausfuehrung_um: None,
             fruehestens_am: None,
             arbeitszeit: None,
             treffpunkt: Treffpunkt::default(),
@@ -1423,6 +2109,17 @@ mod tests {
 
         r.ausfuehrung_am = None;
         r.fruehestens_am = Some(date!(2026 - 09 - 03));
+        assert!(r.validate().is_ok());
+    }
+
+    #[test]
+    fn the_hour_belongs_to_the_fixed_day() {
+        let mut r = req();
+        r.ausfuehrung_um = Some(time::macros::datetime!(2026-08-31 22:30 UTC));
+        assert!(r.validate().is_err(), "an hour without its day");
+        r.ausfuehrung_am = Some(date!(2026 - 08 - 31));
+        assert!(r.validate().is_err(), "22:30 UTC is the next day here");
+        r.ausfuehrung_am = Some(date!(2026 - 09 - 01));
         assert!(r.validate().is_ok());
     }
 
@@ -1512,7 +2209,10 @@ mod tests {
                 let c = c.trim();
                 match c.rsplit_once(" AS ") {
                     Some((_, alias)) => alias.trim(),
-                    None => c.trim_start_matches("s.").trim(),
+                    None => c
+                        .trim_start_matches("s.")
+                        .trim_start_matches("naechster.")
+                        .trim(),
                 }
             })
             .collect();
@@ -1524,9 +2224,22 @@ mod tests {
             "order_type",
             "pruefidentifikator",
             "process_id",
+            "beauftragt_at",
             "ausfuehrung_am",
             "fruehestens_am",
             "arbeitszeit",
+            "sparte",
+            "ausfuehrung_um",
+            "vorlauffrist_eingehalten",
+            "vorlauffrist_spaetester_ut",
+            "antwort_faellig_at",
+            "antwortcode",
+            "angenommen",
+            "beantwortet_at",
+            "storno_eingegangen_at",
+            "storno_faellig_at",
+            "storno_code",
+            "storno_beantwortet_at",
             "treffpunkt_hinweis",
             "treffpunkt_strasse",
             "treffpunkt_plz",
@@ -1534,6 +2247,8 @@ mod tests {
             "treffpunkt_land",
             "hinweis",
             "status",
+            "schritt",
+            "schritt_faellig_at",
             "executed_at",
             "execution_note",
             "fail_reason",

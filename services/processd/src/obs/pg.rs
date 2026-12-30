@@ -1,4 +1,4 @@
-//! PostgreSQL implementation of [`ProcessProjectionRepository`].
+//! The process read model in PostgreSQL: [`PgProcessProjectionRepository`].
 
 use sqlx::PgPool;
 use time::{Date, OffsetDateTime};
@@ -7,7 +7,6 @@ use uuid::Uuid;
 use crate::obs::{
     domain::{DeadlineRisk, KpiReport, ObsQuery, ProcessProjection, ProcessState},
     error::ObsError,
-    repository::ProcessProjectionRepository,
 };
 
 /// Terminal `state` literals as they appear in SQL. Pinned to
@@ -134,7 +133,9 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
 ///
 /// **Two measures of the Antwortfrist.** `total_antwortfrist_abgelaufen` counts
 /// rows whose workflow reported the lapse; `total_frist_breached` counts rows
-/// that passed `deadline_at` as the projection measures it. Neither counts an
+/// whose answer — or, where none is recorded, whose end — came after
+/// `deadline_at`. A process that owes more than the answer (the NB still carries
+/// out a confirmed Sperrauftrag) is not late for running on. Neither counts an
 /// APERAK delivery window, which never reaches this read model.
 const KPI_SQL: &str = r"SELECT
       COUNT(*)                                            AS total_initiated,
@@ -146,7 +147,7 @@ const KPI_SQL: &str = r"SELECT
       COUNT(*) FILTER (WHERE deadline_at IS NOT NULL)     AS total_with_frist,
       COUNT(*) FILTER (
           WHERE deadline_at IS NOT NULL
-            AND deadline_at < COALESCE(completed_at, now())
+            AND deadline_at < COALESCE(answered_at, completed_at, now())
       )                                                   AS total_frist_breached,
       AVG(EXTRACT(EPOCH FROM (completed_at - started_at)) / 3600.0)
           FILTER (WHERE completed_at IS NOT NULL)         AS avg_cycle_time_hours,
@@ -196,7 +197,7 @@ const GLEICHBEHANDLUNG_SQL: &str = r"SELECT
       COUNT(*) FILTER (WHERE state = 'rejected')    AS rejected,
       COUNT(*) FILTER (
           WHERE deadline_at IS NOT NULL
-            AND deadline_at < COALESCE(completed_at, now())
+            AND deadline_at < COALESCE(answered_at, completed_at, now())
       )                                             AS frist_breached
   FROM process_projections
   WHERE EXTRACT(YEAR FROM started_at AT TIME ZONE 'Europe/Berlin')::int = $1
@@ -204,6 +205,26 @@ const GLEICHBEHANDLUNG_SQL: &str = r"SELECT
   GROUP BY pid, initiator_is_affiliate
   ORDER BY pid, initiator_is_affiliate";
 
+/// The answer of [`PgProcessProjectionRepository::count_open_processes`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCount {
+    /// Open processes the filter keeps.
+    pub offen: i64,
+    /// Of those, the ones whose Frist falls in the window.
+    pub faellig: i64,
+    /// The earliest such Frist.
+    pub frueheste: Option<OffsetDateTime>,
+}
+
+/// Where a page of [`PgProcessProjectionRepository::open_processes`] ends: the
+/// last row's Frist (`None` sorts last) and its id as the tiebreak.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCursor {
+    pub frist: Option<OffsetDateTime>,
+    pub process_id: Uuid,
+}
+
+/// The store of [`ProcessProjection`] rows.
 #[derive(Clone, Debug)]
 pub struct PgProcessProjectionRepository {
     pool: PgPool,
@@ -244,6 +265,9 @@ impl PgProcessProjectionRepository {
 
     /// Read one projection, scoped to the tenant that owns it.
     ///
+    /// `tenant` is a predicate, not a label: a process ID is a UUID a caller can
+    /// hold without being entitled to the row behind it.
+    ///
     /// # Errors
     ///
     /// [`ObsError::Internal`] when `tenant` is empty, [`ObsError::Database`] on
@@ -264,10 +288,14 @@ impl PgProcessProjectionRepository {
 
         row.map(|r| row_to_projection(&r)).transpose()
     }
-}
 
-impl ProcessProjectionRepository for PgProcessProjectionRepository {
-    async fn upsert(&self, p: &ProcessProjection) -> Result<(), ObsError> {
+    /// Upsert one projection. Re-applying the same event is safe; the rules a
+    /// late or repeated event follows are `UPSERT_SQL`'s.
+    ///
+    /// # Errors
+    ///
+    /// [`ObsError`] when the PID is out of range or the write fails.
+    pub async fn upsert(&self, p: &ProcessProjection) -> Result<(), ObsError> {
         let result = sqlx::query(UPSERT_SQL)
             .bind(p.process_id)
             .bind(super::domain::database_pid(p.pid)?)
@@ -303,7 +331,12 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
         Ok(())
     }
 
-    async fn query(&self, q: &ObsQuery) -> Result<Vec<ProcessProjection>, ObsError> {
+    /// The projections matching the given filters, newest event first.
+    ///
+    /// # Errors
+    ///
+    /// [`ObsError`] when the read fails or `tenant` is empty.
+    pub async fn query(&self, q: &ObsQuery) -> Result<Vec<ProcessProjection>, ObsError> {
         q.validate()?;
         let tenant = require_tenant(q.tenant.as_deref().unwrap_or_default())?;
         let rows = sqlx::query(mako_service::sql::dynamic(format!(
@@ -342,14 +375,6 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
             .collect::<Result<Vec<_>, _>>()
     }
 
-    async fn get(
-        &self,
-        process_id: Uuid,
-        tenant: &str,
-    ) -> Result<Option<ProcessProjection>, ObsError> {
-        PgProcessProjectionRepository::get(self, process_id, tenant).await
-    }
-
     /// KPIs for one PID over a calendar period, bucketed by `started_at`.
     ///
     /// **Two measures of the Antwortfrist.** `total_antwortfrist_abgelaufen`
@@ -360,7 +385,11 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
     /// `total_with_frist` is reported beside the rate because it is the
     /// interesting figure: a bucket where few PIDs carry a published window is
     /// mostly *unmeasured*, which a compliance rate near 1.0 would hide.
-    async fn kpi_report(
+    ///
+    /// # Errors
+    ///
+    /// [`ObsError`] when the read fails or `tenant` is empty.
+    pub async fn kpi_report(
         &self,
         pid: u32,
         from: Date,
@@ -433,7 +462,12 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
         })
     }
 
-    async fn overdue_processes(
+    /// All non-terminal processes of the tenant whose `deadline_at` is in the past.
+    ///
+    /// # Errors
+    ///
+    /// [`ObsError`] when the read fails or `tenant` is empty.
+    pub async fn overdue_processes(
         &self,
         now: OffsetDateTime,
         tenant: &str,
@@ -442,6 +476,7 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
             "SELECT {PROJECTION_COLUMNS}
               FROM process_projections
               WHERE state NOT IN ({TERMINAL_STATE_SQL})
+                AND answered_at IS NULL
                 AND deadline_at IS NOT NULL
                 AND deadline_at < $1
                 AND tenant = $2
@@ -460,12 +495,21 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
             .collect::<Result<Vec<_>, _>>()
     }
 
-    async fn open_processes(
+    /// One page of the tenant's open processes with one of `pids` (any when
+    /// empty) on one of `malos` (any when empty), the earliest Frist first and
+    /// those without one last, strictly after `after` — a keyset page, so a page
+    /// costs the same at any depth and a process closing between two pages
+    /// shifts none.
+    ///
+    /// # Errors
+    ///
+    /// [`ObsError`] when the read fails or `tenant` is empty.
+    pub async fn open_processes(
         &self,
         tenant: &str,
         pids: &[u32],
         malos: &[String],
-        after: Option<&crate::obs::repository::OpenCursor>,
+        after: Option<&OpenCursor>,
         limit: i64,
     ) -> Result<Vec<ProcessProjection>, ObsError> {
         let pids: Vec<i32> = pids
@@ -503,14 +547,20 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
             .map(|row| row_to_projection(&row))
             .collect::<Result<Vec<_>, _>>()
     }
-    async fn count_open_processes(
+    /// What [`Self::open_processes`]'s filter covers in total, and how many of
+    /// those Fristen fall in `[von, bis)`.
+    ///
+    /// # Errors
+    ///
+    /// [`ObsError`] when the read fails or `tenant` is empty.
+    pub async fn count_open_processes(
         &self,
         tenant: &str,
         pids: &[u32],
         malos: &[String],
         von: OffsetDateTime,
         bis: OffsetDateTime,
-    ) -> Result<crate::obs::repository::OpenCount, ObsError> {
+    ) -> Result<OpenCount, ObsError> {
         use sqlx::Row;
         let pids: Vec<i32> = pids
             .iter()
@@ -537,7 +587,7 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
         .await
         .map_err(|e| ObsError::Database(e.to_string()))?;
         let get = |e: sqlx::Error| ObsError::Database(e.to_string());
-        Ok(crate::obs::repository::OpenCount {
+        Ok(OpenCount {
             offen: row.try_get("offen").map_err(get)?,
             faellig: row.try_get("faellig").map_err(get)?,
             frueheste: row.try_get("frueheste").map_err(get)?,
@@ -844,12 +894,6 @@ mod tests {
         ));
         assert!(matches!(
             repo.overdue_processes(OffsetDateTime::now_utc(), "").await,
-            Err(ObsError::Internal(_))
-        ));
-        // The trait shape carries the tenant too, so it refuses the same way
-        // rather than being a second, unscoped door onto the same table.
-        assert!(matches!(
-            ProcessProjectionRepository::get(&repo, id, "").await,
             Err(ObsError::Internal(_))
         ));
     }

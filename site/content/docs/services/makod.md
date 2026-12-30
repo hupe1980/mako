@@ -255,6 +255,7 @@ cedar_policy_dir = "/etc/makod/cedar"           # start from conservative.cedar
 
 [webdienste]
 addr = "0.0.0.0:8090"
+signer_ca_pem_file = "/etc/makod/sm-pki-emt-api-cas.pem"
 
 [engine]
 # deadline_poll_interval_secs = 30
@@ -360,7 +361,6 @@ does not apply).
 | `shutdown_timeout_secs` | `MAKOD_SHUTDOWN_TIMEOUT_SECS` | `--shutdown-timeout-secs` | `30` | Shutdown grace period |
 | `deadline_poll_interval_secs` | `MAKOD_DEADLINE_POLL_INTERVAL_SECS` | `--deadline-poll-interval-secs` | `30` | Deadline scheduler poll (min 1 s). Keep well under the Redispatch 2.0 `AcknowledgementDocument` Frist of 3 minutes |
 | `snapshot_interval` | `MAKOD_SNAPSHOT_INTERVAL` | `--snapshot-interval` | `100` | Events between snapshots; `0` disables |
-| `projection_checkpoint_interval` | `MAKOD_PROJECTION_CHECKPOINT_INTERVAL` | `--projection-checkpoint-interval` | `60` | Seconds between projection cursor writes; `0` stops the projection workers |
 | `worker_threads` | `MAKOD_WORKER_THREADS` | `--worker-threads` | logical CPUs | Tokio worker threads |
 | `marktrollen` | `MAKOD_MARKTROLLEN` | `--marktrollen` | `[[party]]` role union | Roles the command API accepts commands for |
 
@@ -448,27 +448,30 @@ roles = ["MSB"]
 | `tk-gas` | `TK` | `GaBiGasModule` sends NOMINT 70030–70033 and receives NOMRES 70035–70039 (DVGW NOMINT 4.6 ch. 4 pp. 25–29 and NOMRES 4.7 pp. 24–27). |
 | `eiv-strom` | `EIV` | `EivModule` (the five `redispatch-eiv-*` workflows; see [Redispatch 2.0 as Einsatzverantwortlicher](#redispatch-eiv)) |
 
-`WimModule` covers both Sparten. `bkv-strom` is the BKV of MaBiS, which is
-Strom; it makes the `mabis.abrechnung.*` commands licensable. The BKV records
-the MaBiS-ZP the BIKO or ÜNB sends it (55062/55063, 55205/55208, 55211/55214)
-and answers none of them, and its 13003 / 13020 reads the Summenzeitreihe off
-that record; a 13003 for a MaBiS-ZP with no recorded Aktivierung is refused by
-name. A forward that re-uses the request code (Prozessschritt 4: the BK-SZR to
-the BKV, the BG-SZR and the DZÜ to the NB, the NZR to the ÜNB) is recorded by
-the party it is forwarded to, never answered with a 55064
-(Anwendungsübersicht der Prüfidentifikatoren 4.0, lfd. Nr. 7250–7790,
-8040/8090, 19150/19190). The BKV sends its Zuordnungsermächtigung
-(55071/55072) with `mabis.zuordnungsermaechtigung.uebermitteln`; the NB records
-it and answers nothing.
-`RedispatchModule` is NB Strom only — LF, MSB
-and gas-only deployments have no §§ 13/13a obligations (BK6-20-059/060/061 as
-consolidated by BK6-23-241). `EivModule` is the other side of the same
-documents and is loaded by `eiv-strom` alone: no Netzbetreiber deployment
-answers as EIV, and no EIV deployment as Netzbetreiber. `BTR`, the Betreiber
-der technischen Ressource, is a known role without a module: the only
-document any Anwendungstabelle addresses to it is the activation the EIV
-forwards in the Duldungsfall (`ActivationDocument` AWT 1.1f, S. 7), and the
-XML ingest skips a document addressed to `A21` on every deployment.
+`WimModule` covers both Sparten.
+
+**`bkv-strom`** is the BKV of MaBiS, which is Strom; it makes the
+`mabis.abrechnung.*` commands licensable.
+
+- It records the MaBiS-ZP the BIKO or ÜNB sends it (55062/55063, 55205/55208,
+  55211/55214) and answers none of them. Its 13003 / 13020 reads the
+  Summenzeitreihe off that record; a 13003 for a MaBiS-ZP with no recorded
+  Aktivierung is refused by name.
+- A forward that re-uses the request code (Prozessschritt 4: the BK-SZR to the
+  BKV, the BG-SZR and the DZÜ to the NB, the NZR to the ÜNB) is recorded by the
+  party it is forwarded to, never answered with a 55064 (Anwendungsübersicht der
+  Prüfidentifikatoren 4.0, lfd. Nr. 7250–7790, 8040/8090, 19150/19190).
+- It sends its Zuordnungsermächtigung (55071/55072) with
+  `mabis.zuordnungsermaechtigung.uebermitteln`; the NB records it and answers
+  nothing.
+
+**Redispatch.** `RedispatchModule` is NB Strom only: LF, MSB and gas-only
+deployments have no §§ 13/13a obligations (BK6-20-059/060/061 as consolidated by
+BK6-23-241). `EivModule` is the other side of the same documents and is loaded by
+`eiv-strom` alone. `BTR`, the Betreiber der technischen Ressource, is a known role
+without a module: the only document any Anwendungstabelle addresses to it is the
+activation the EIV forwards in the Duldungsfall (`ActivationDocument` AWT 1.1f,
+S. 7), and the XML ingest skips a document addressed to `A21`.
 
 Every build links every domain crate; makod has no role cargo features and
 enables SlateDB through its `mako-engine` dependency, so a plain
@@ -495,7 +498,8 @@ type error prevents startup.
 access; `services/makod/src/cedar/conservative.cedar` is the least-privilege
 starting point and is written for § 6a EnWG role separation.
 `--cedar-permit-all` installs the permit-all baseline, under which additional
-policies can only *remove* access via `forbid`.
+policies can only *remove* access via `forbid`; beside a policy directory that
+grants anything the boot is refused, because those grants restrict nobody.
 
 ### Identity model
 
@@ -507,14 +511,14 @@ MaKo namespace
 ├── AdminMaloRecord    — attrs: tenant, malo_id (optional)
 ├── AdminPartnerRecord — attrs: tenant, gln (optional)
 ├── MetricsEndpoint · McpEndpoint · RechnungEndpoint
-├── MigrationEndpoint · WebdiensteEndpoint · EinrichtungEndpoint
+├── WebdiensteEndpoint · EinrichtungEndpoint
 ├── FormatImpactEndpoint
 └── ProcessRecord      — attrs: tenant, workflow
 
 Actions
 ├── SubmitCommand · RehearseCommand · IngestEdifact
 ├── ActOnBehalf        — a service names a command's actor (never in the baseline)
-├── ReadMetrics · UseMcp · ReadRechnung · AdminMigrations · UseWebdienste
+├── ReadMetrics · UseMcp · ReadRechnung · UseWebdienste
 ├── AdminEinrichtung · ReadFormatImpact
 ├── ReadProcess        — evaluated per workflow (§ 6a EnWG role separation)
 ├── AdminMalo (group)    → AdminMaloRead / Write / Delete / Stats
@@ -531,7 +535,6 @@ Actions
 | `ReadMetrics` | `GET /metrics` |
 | `UseMcp` | `/mcp` (transport only — see [MCP authorization](#mcp-authorization)) |
 | `ReadRechnung` | `GET /api/v1/invoic/{process_id}/rechnung` |
-| `AdminMigrations` | `POST /admin/migrations` — grant to a break-glass principal for the FV cutover only; `conservative.cedar` grants it to nobody |
 | `AdminEinrichtung` | `GET /admin/einrichtung`, `GET /admin/einrichtung/deployment`, `POST /admin/einrichtung/vorschlag`, `GET /api/v1/policy`, MCP `get_policy`, `einrichtung_checkliste` and `einrichtung_vorschlag` — read-only; `conservative.cedar` grants it to `erp-operator` and `admin-readonly` |
 | `ReadFormatImpact` | `GET /api/v1/format-candidates/{fv}/impact`, MCP `get_format_impact` — read-only; it lists the operator's exchanged messages, so `conservative.cedar` grants it to `erp-operator` and `admin-readonly`, as `ReadRechnung` |
 | `UseWebdienste` | every `:8090` route |
@@ -774,6 +777,7 @@ WiM installation orders carry a calendar date in `processDate` and an equipment 
 | `client_root_ca_pem_files` | `MAKOD_WEBDIENSTE_ROOT_CA_PEM` | `--webdienste-root-ca-pem` | Exclusive SM-PKI trust anchors for outbound calls |
 | `signing_key_pem` / `_file` | `MAKOD_WEBDIENSTE_SIGNING_KEY_PEM` | `--webdienste-signing-key-pem` | EMT.API key for content signing |
 | `signing_cert_pem` / `_file` | `MAKOD_WEBDIENSTE_SIGNING_CERT_PEM` | `--webdienste-signing-cert-pem` | Its certificate, sent as `X-BDEW-CERT`; required with the key, and the boot refuses a pair that does not belong together |
+| `signer_ca_pem_file` | `MAKOD_WEBDIENSTE_SIGNER_CA` | `--webdienste-signer-ca` | The SM-PKI root and the Sub-CAs that issue EMT.API signature certificates; required with `addr` |
 | `allow_unauthenticated_client` | `MAKOD_ALLOW_UNAUTHENTICATED_WEBDIENSTE_CLIENT` | `--allow-unauthenticated-webdienste-client` | **Dev/test:** call out without identity or signing key |
 
 - **Outbound identity is required.** The API-Webdienste authenticate callers by
@@ -797,7 +801,10 @@ WiM installation orders carry a calendar date in `processDate` and an equipment 
   `https://{Host}{path?query}`, the canonical body and the `creationDateTime` /
   `transactionId` / `initialTransactionId` headers before any handler runs. An
   unsigned request, a mismatch and a partial or repeated header set are `401`.
-  The ingress proxy must validate the SM-PKI content-signing chain, check revocation and bind the signer to the authenticated Marktpartner. makod checks the signature with the supplied leaf key.
+  The certificate must be issued by a CA in `signer_ca_pem_file` and be inside
+  its validity, and its OU must name the Marktpartner the proxy forwarded; the
+  boot refuses the port without that file. makod does not check the CRL — that
+  stays with the proxy.
 - Control Measures retries share the first attempt’s UUID. Use that UUID to correlate the asynchronous answer (API-Guideline 1.0b §3.4.1, pp. 11–12).
 - **Directory records are verified.** A Verzeichnisdienst record is the
   provider's statement, verifiable against its EMT.API signature certificate
@@ -1027,7 +1034,6 @@ All on the `--http-addr` port.
 | `GET` | `/api/v1/invoic/{process_id}/rechnung` | Bearer · `ReadRechnung` | BO4E billing data of an INVOIC process |
 | `GET` `PUT` `DELETE` | `/admin/partners/{mp_id}` · `GET /admin/partners` · `POST /admin/partners/import` | Bearer · `AdminPartner*` | [Partner registry](#partner-management-admin-partners) |
 | `GET` `PUT` `DELETE` | `/admin/malo/{malo_id}` · `GET /admin/malo/stats` | Bearer · `AdminMalo*` | [MaLo cache](#malo-cache-admin-malo) |
-| `POST` | `/admin/migrations` | Bearer · `AdminMigrations` | Migrate in-flight process streams between format versions while live (`{"from":"FV2025-10-01","to":"FV2026-10-01"}`) |
 | `GET` | `/admin/einrichtung` | Bearer · `AdminEinrichtung` | [Configuration findings](#einrichtung) — the `--check-config --json` body |
 | `GET` | `/admin/einrichtung/deployment` | Bearer · `AdminEinrichtung` | [Deployment checklist](#einrichtung) across `[[einrichtung.dienst]]` |
 | `GET` | `/api/v1/policy` | Bearer · `AdminEinrichtung` | The policy report: `[policy]`, `deployment.rollen`, every `allow_*` posture |
@@ -1405,8 +1411,9 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `geli.sperrung.beauftragen` | `LFG` | GeLi Gas | 17115 | LF orders a gas disconnection from the GNB |
 | `geli.entsperrung.beauftragen` | `LFG` | GeLi Gas | 17117 | LF orders a gas reconnection from the GNB |
 | `geli.sperrung.stornieren` | `LFG` | GeLi Gas | 39000 | LF cancels a gas order the GNB has not carried out (ORDCHG) |
-| `gpke.sperrung.bestaetigen` | `NB` | GPKE | 17115/17117 | NB records successful field execution |
-| `gpke.sperrung.fehlgeschlagen` | `NB` | GPKE | 17115/17117 | NB records a failed field visit and its reason |
+| `gpke.sperrung.beantworten` · `geli.sperrung.beantworten` | `NB` · `GNB` | GPKE · GeLi Gas | 19116/19117 | NB answers the LF's Sperr- or Entsperrauftrag; the code's Cluster picks the PID |
+| `gpke.sperrung.ausfuehrung.melden` · `geli.sperrung.ausfuehrung.melden` | `NB` · `GNB` | GPKE · GeLi Gas | 21039 | NB reports the outcome of a confirmed order to the LF, and a success to the MSB as well |
+| `gpke.sperrung.stornierung.beantworten` · `geli.sperrung.stornierung.beantworten` | `NB` · `GNB` | GPKE · GeLi Gas | 19128/19129 | NB answers the LF's Stornierung (ORDCHG 39000) |
 | `gpke.anfrage-sperrung.beantworten` | `MSB` | GPKE | 19118/19119 | MSB answers the NB's Anfrage Sperrung 17116 out of `E_0488`; the code's Cluster picks the PID, `A02`/`A03` name the problem in `FTX+AAP` |
 | `geli.anfrage-sperrung.beantworten` | `MSB` | GeLi Gas | 19118/19119 | gMSB answers the GNB's Anfrage Sperrung 17116 out of `E_1001` |
 | `gpke.datenabruf.anfordern` | `LF` · `NB` · `MSB` | GPKE | 17004 | Anforderung von Werten to the MSB, keyed on its `BGM` DE 1004; the MSB's ORDRSP 19007 resumes it by `RFF+ON` |
@@ -1507,7 +1514,7 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `wim.ersteinbau.beantworten` | `MSB`, `NMSB`, `AMSB` | WiM | 21030/21031 | wMSB answers the Vorabinformation; the `E_0233` code picks the PID — `A03` 21030, `A01`/`A02`/`A04` 21031 |
 | `wim.weiterverpflichtung.beantworten` | `MSB` · `AMSB` | WiM | 19003/19004 | For the selected `marktrolle` and `melo_id`, give `bestaetigtes_zuordnungsende` and `abmeldegrund` to calculate the answer, or supply `antwortcode`. If several 17002 orders are open, pass an entry from `open_references` as `market_reference`. |
 | `wim.technik-aenderung.beantworten` | `MSB` | WiM | 19005/19006 | MSB answers a received ORDERS 17011 out of `E_0249`/`E_0250` (`Z12`) or `E_0279`/`E_0283` (`Z93`), picked by the Besteller and the Auftrag's `BGM` |
-| `wim.technik-aenderung.ausfuehrung-melden` | `MSB` | WiM | 21025/21027 | Record the field visit against the confirmed 17011. A failed visit queues one IFTSTA to the ordering LF (21025) or NB (21027). Success closes the report duty. |
+| `wim.technik-aenderung.ausfuehrung-melden` | `MSB` | WiM | 21025/21027 | Record the field visit against the confirmed 17011. A failed visit queues one IFTSTA to the ordering LF (21025) or NB (21027). Success closes the report duty. `processd` sends it with the result of the [Feldauftrag](@/docs/services/processd.md#feldauftraege) |
 | `wim.geraetewechselabsicht.anzeigen` | `MSB` · `NMSB` | WiM | 17009 | MSBN announces the Gerätewechsel. Only the addressed MSBA’s 19015/19016 naming the order in `SG1 RFF+ON` resumes it |
 | `wim.geraeteuebernahme.bestellen` | `MSB` · `NMSB` | WiM | 17001 | MSBN orders the offered devices. Only the addressed MSBA’s 19001/19002 naming the order in `SG1 RFF+ON` resumes it |
 | `wim.geraeteuebernahme.beantworten` | `MSB` · `AMSB` | WiM | 19015/19016 · 19001/19002 | MSBA answers a received 17009 or 17001, named by `msbn_mp_id`, `pid` and `dokumentennummer`, out of its Entscheidungsbaum (`antwort_code`); `ansprechpartner`, `lieferadresse` and `eigentuemer_mp_id` where the column makes them Muss. The ORDRSP passes its AHB column before anything is written |
@@ -1767,8 +1774,9 @@ with `dritter_objekt` (`ZW3` / `ZW5`).
 | `gpke.sperrung.beauftragen` · `geli.sperrung.beauftragen` | `malo_id`, `contact`, and exactly one of `earliest_start` (DTM+469) or `court_appointment` (DTM+203). Use an RFC 3339 instant with minute precision. The LF checks the six- or twelve-Werktage lead time (GPKE Teil 2 ch. 3.5.1.2, pp. 105–106; for Gas BDEW-AWH Sperrprozesse Gas V1.0 ch. 3.2.2, p. 8). |
 | `gpke.entsperrung.beauftragen` · `geli.entsperrung.beauftragen` | `malo_id`, `contact`, and `restoration_hours` of `working_hours` or `including_outside_working_hours`. Both orders accept an optional `lf_mp_id` to verify the sender and an optional UUID v4 `order_id` as the original document number. For example, `contact` can be `{"name":"Supply desk","channels":[{"qualifier":"TE","address":"+492211234"}]}` (ORDERS AHB 1.1b ch. 4.3, pp. 25–27). |
 | `gpke.sperrung.stornieren` · `geli.sperrung.stornieren` | `malo_id`, optional `lf_mp_id`, and the original `order_id`, `process_id` or `market_reference` to select the order. The `order_id` also recovers the original after a lost acceptance. The exact process returns `suspension_executed` after the NB reports successful suspension, `suspension_not_executed` for a rejected, failed or cancelled order, or `suspension_outcome_pending` while a cancellation awaits a final outcome. |
-| `gpke.sperrung.bestaetigen` | The original `process_id`, `malo_id`, `lf_mp_id`, `auftragsstatus_qualifier` (`Z37` or `Z38`), `auftragsstatus_code: "Z14"` and the RFC 3339 completion instant `fertigstellung`. |
-| `gpke.sperrung.fehlgeschlagen` | The same original order, parties and operation, with `auftragsstatus_code: "Z13"` and `reason`. Both reports require the matching EBD `pruefschritt_code`. |
+| `gpke.sperrung.beantworten` · `geli.sperrung.beantworten` | `malo_id`, `process_id`, `antwortcode` (Sperrauftrag `E_0470` resp. `E_1000`, Entsperrauftrag `E_0497` resp. `E_1004`), `bemerkung` with a code whose tree requires a reason and with no other. `A09` on a Sperrauftrag announces individual costs and takes `kosten`: `beschreibung` and an optional `spanne` of `mindestbetrag` and `hoechstbetrag` in EUR, decimal strings with at most two decimals (ORDRSP AHB 1.1b ch. 4.3.1) |
+| `gpke.sperrung.ausfuehrung.melden` · `geli.sperrung.ausfuehrung.melden` | `malo_id`, `process_id`, `ergebnis` and optional `msb_mp_id`. `ergebnis.status` is `executed` (`completed_at` as RFC 3339, `code`, optional `note` that stays in mako), `failed` (`code`, `reason`) or `refused` when the MSB's answer rules a Sperrung out (`code`, `reason`). The code comes from `E_0472`/`E_0499`/`E_0501`, for Gas `E_1003`/`E_1005`/`E_1002`. Without `msb_mp_id`, makod reports a success to the MSB marktd assigns to the MaLo on the day of the act; where marktd names no single MSB the LF alone is told and the log carries a warning (IFTSTA AHB 2.1 ch. 7.2, pp. 46–47) |
+| `gpke.sperrung.stornierung.beantworten` · `geli.sperrung.stornierung.beantworten` | `malo_id`, `process_id`, `antwortcode` out of `E_0468` resp. `E_1006`: `A03`–`A05` for a Sperrauftrag, `A01`/`A02` for an Entsperrauftrag, `A06` for an order already refused |
 | `gpke.anfrage-sperrung.beantworten` · `geli.anfrage-sperrung.beantworten` | `malo_id`, `antwortcode` (`E_0488` resp. `E_1001`), `freitext` (with `A02`/`A03`), `market_reference` when several orders are open at the MaLo. Copy an address from the process or `open_references`. ORDERS has no `transaction`. |
 | `gpke.datenabruf.anfordern` | `msb_mp_id`, `lokation_id`, `grund` (`Z46`/`Z47`/`Z49`), `wertzeitpunkt` (`YYYY-MM-DD`), `dokumentennummer` (optional, an..35) |
 | `wim.rechnungsabwicklung.beenden` | `malo_id`, `counterparty_mp_id`, `ausfuehrungsdatum` (`DTM+203`), `grund` (`Z61`/`Z62`/`Z63`, Muss from the MSB, none from the LF). The command envelope’s `marktrolle` selects the issuing party |
@@ -1810,7 +1818,7 @@ with `dritter_objekt` (`ZW3` / `ZW5`).
 | `wim.ersteinbau.beantworten` | `melo_id`, optional `market_reference`, `antwortcode` (`E_0233`) |
 | `wim.ersteinbau.scheitern-melden` | `melo_id`, optional `market_reference`, `grund` (`Z74`/`Z75`), `reason` (optional, audit trail) |
 | `wim.technik-aenderung.beantworten` | `absender_mp_id`, `dokumentennummer` (17011 BGM DE 1004), `besteller` (`NB`/`LF`), `antwortcode`, `ansprechpartner` (`name`, `kommunikation`), `freitext` (with `A99`). Only the addressed MSB can answer. A `Z93` Bestellung excludes `A04` and `A05`. |
-| `wim.technik-aenderung.ausfuehrung-melden` | `absender_mp_id`, `dokumentennummer`, `field_report`, `visit_on`, `outcome` (`ERFOLGREICH`, `KEIN_ZUGANG`, `KEINE_KOMMUNIKATIONSVERBINDUNG`, `MAPPING_NICHT_UMSETZBAR`, `SONSTIGES`), `detail` for `SONSTIGES`. The visit must fall within the accepted period. Record a failure immediately, including when its three-Werktag reporting window has lapsed. |
+| `wim.technik-aenderung.ausfuehrung-melden` | `absender_mp_id`, `dokumentennummer`, `field_report`, `visit_on`, `outcome` (`ERFOLGREICH`, `KEIN_ZUGANG`, `KEINE_KOMMUNIKATIONSVERBINDUNG`, `MAPPING_NICHT_UMSETZBAR`, `SONSTIGES`), `detail` for `SONSTIGES`. The visit may not lie before the accepted period; one after it is recorded with its real day. Record a failure immediately, including when its three-Werktag reporting window has lapsed. |
 | `wim.geraetewechselabsicht.anzeigen` | `msba_mp_id`, `melo_id`, `geraetewechseltermin`, `umfang` (`Z58`/`Z59`), `geraete` (`geraeteart`, `geraetenummern`), `sparte`, `dokumentennummer` (optional) |
 | `wim.geraeteuebernahme.bestellen` | `msba_mp_id`, `angebotsnummer` (the QUOTES' `BGM` DE 1004), `ausfuehrungsdatum`, `ansprechpartner`, `positionen` (the QUOTES' `LIN` numbers), `sparte`, `dokumentennummer` (optional) |
 | `wim.preisanfrage.anfragen` | `pid`, `empfaenger_mp_id`, `melo_id` or `malo_id` |
@@ -2127,34 +2135,40 @@ and LF at once both sides of one EoG run one workflow name (`gpke-eog`,
 lookup by MaLo lists both sides.
 
 Other combined-role pairs (`wim-rechnungsabwicklung` 17005/17006 ↔ 19009/19010,
-the ESA Wertebestellung) follow the same pattern. **Runaway guard:** loopback
-hops are counted per `conversation_id` and the delivery is dead-lettered past
-**32** (in-memory, reset on restart).
+the ESA Wertebestellung) follow the same pattern. **Runaway guard:** makod counts
+the in-process deliveries that led to a message, cause by cause, and dead-letters
+the one past **32** (in memory, reset on restart).
 
-A self-addressed PID with no handler on this side — e.g. an ORDERS whose
-receiving role the deployment does not hold — is acknowledged with a `warn!`; the
-waiting NB workflow continues until its deadline or until the ERP reports the
-outcome:
+A self-addressed message no workflow takes becomes a dead letter: `unknown_pid`
+where the deployment does not hold the receiving role, `not_dispatchable` where
+the workflow does not handle it, `processing_error` where the workflow refuses it.
+The waiting NB workflow continues until its deadline or until the ERP reports
+the outcome:
 
 ```bash
-# Record the field result on the original NB process
+# Report the act on the NB's confirmed order
 curl -X POST http://localhost:8080/api/v1/commands \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: visit-42-reported" \
   -d '{
-    "command": "gpke.sperrung.bestaetigen",
+    "command": "gpke.sperrung.ausfuehrung.melden",
     "marktrolle": "NB",
     "payload": {
       "process_id": "604da3bd-241e-4ab1-b9f0-81d5831bad96",
-      "malo_id": "51238696012", "lf_mp_id": "4012345000023",
-      "auftragsstatus_qualifier": "Z37", "auftragsstatus_code": "Z14",
-      "fertigstellung": "2026-10-02T09:00:00Z", "pruefschritt_code": "A07"
+      "malo_id": "51238696012",
+      "ergebnis": {
+        "status": "executed",
+        "completed_at": "2026-10-02T09:00:00Z",
+        "code": "A07"
+      }
     }
   }'
 ```
 
-`processd`'s Sperrauftrag queue issues both from `PUT /api/v1/sperr-orders/{id}/execute` and `.../fail`.
+`processd` keeps the queue of these orders and issues the three NB commands from its
+`/api/v1/sperr-orders` routes: `…/{id}/answer`, `…/{id}/execute`, `…/{id}/fail` and
+`…/{id}/cancellation-answer`.
 
 ### A Prüfidentifikator two Sparten share
 
@@ -2834,7 +2848,7 @@ spec:
 
 ### Scaling
 
-Run **one writer**. On `local`, the daemon, full `--check` and `migrate` acquire the exclusive lock on `<data-dir>/.makod.lock` before opening SlateDB. Stop the incumbent before a full check or migration. For an online configuration inspection, use `--check-config`. The lock file remains on disk after exit. The kernel releases ownership when the owning process exits. Object-store
+Run **one writer**. On `local`, the daemon and full `--check` acquire the exclusive lock on `<data-dir>/.makod.lock` before opening SlateDB. Stop the incumbent before a full check. For an online configuration inspection, use `--check-config`. The lock file remains on disk after exit. The kernel releases ownership when the owning process exits. Object-store
 backends carry no such lock, so keeping a second instance off the same bucket
 prefix is the deployment's job — one replica with a `Recreate` rollout. AS4
 inbox deduplication and the business-key lock are per instance, and makod has
@@ -2901,7 +2915,6 @@ drains as on `SIGTERM`, logs `event store closed underneath the daemon` and
 | `outbox-worker` | 120 s | Outbound EDIFACT stops |
 | `erp-webhook-worker` | 120 s | ERP stops receiving CloudEvents |
 | `erp-log-worker` | 120 s | Replaces the above without `--erp-webhook-url`; ERP outbox entries accumulate |
-| `projection-worker:mabis-zp-register` | 5 × checkpoint interval (min 300 s) | The MaBiS-ZP register goes stale |
 | `retention-purge-worker` | 26 h | AS4 dedup and `Idempotency-Key` records accumulate |
 
 ---
@@ -2916,10 +2929,9 @@ durable for the next start.
 
 | Worker | Interval | Purpose |
 |--------|----------|---------|
-| **OutboxWorker** | continuous, exponential backoff | Delivers EDIFACT via AS4 (or the webhook substitute) and MaLo callbacks |
+| **OutboxWorker** | continuous; backoff 5 s to 300 s, 72 h from the first attempt | Delivers EDIFACT via AS4 (or the webhook substitute) and MaLo callbacks, up to 16 partners at once and in order per partner |
 | **OutboxErpWorker** | continuous (with `--erp-webhook-url`) | POSTs CloudEvents to the ERP webhook — in a deployment, marktd's `[webhook] inbound_path`, which relays them to its webhook subscribers |
 | **DeadlineScheduler** | `--deadline-poll-interval-secs` (30 s) | Dispatches due deadlines |
-| **MabisZpRegister projection** | `--projection-checkpoint-interval` | Folds the MaBiS-ZP lifecycle into the set of activated Zählpunkte |
 | **retention-purge-worker** | daily | Evicts AS4 dedup entries after 8 days (`asx` 0.24 requires at least 7) and spent `Idempotency-Key` records |
 | JWKS refresh | `oidc.jwks_refresh_secs` | With OIDC enabled |
 
@@ -2934,7 +2946,7 @@ outcomes.
 | Fired deadline | What happens | What the operator sees |
 |---|---|---|
 | A delivery window (APERAK, CONTRL) | No workflow is consulted; the outbox worker discharges it on delivery, so firing means a miss | `ERROR REGULATORY ALERT: delivery window expired …`, `makod_delivery_window_missed_total` |
-| A label not in the workflow's `DEADLINE_LABELS`, or a workflow with no driver in this build | Nothing acts | `ERROR deadline fired under a label its workflow does not own` |
+| A label not in the workflow's `DEADLINE_LABELS`, a workflow with no driver in this build, or a dispatch that fails | The deadline stays registered and is asked again after 15 minutes | `ERROR deadline fired under a label its workflow does not own` for the first two; `makod_deadline_dispatch_failed_total` |
 | An owned label whose window is closed (the answer went out or came in) | Nothing acts | nothing |
 | An owned label whose window is open | The Festlegung's outcome for the silence, or `FristAbgelaufen` where it gives none | `WARN Frist lapsed with its window still open`; for a label in the workflow's `FRIST_LABELS`, `de.mako.engine.antwortfrist.abgelaufen` in the same write (the workflow's own notice where it builds one) — a label in `SCHEDULE_LABELS` announces nothing |
 
@@ -2982,18 +2994,15 @@ The dispatcher counts all three finding classes. A `MIG-` finding alone has no a
 
 For AS4, the signed timestamp on the first accepted receipt starts the Antwortfrist of an inbound Wertebestellung. All routed EDIFACT messages in that transmission share it. Their CloudEvents carry it in `time`. REST and internal loopback use their own arrival times. See GPKE Teil 1, chapter 7, p. 27.
 
-### The MaBiS-ZP register reports a repealed series
+### A MaBiS-ZP of a repealed series
 
 BK6-23-241 Tenorziffer 5 repeals MaBiS Kap. 17.2 with the end of **30.09.2026**,
 and the tägliche Ausfallarbeitsüberführungszeitreihe (55197/55198) is not
 republished in the Anlage zur BilAReM. `ReceiveAnfrage` refuses an Aktivierung
 whose Abrechnungszeitraum starts after the series ends.
 
-Already-activated
-Zählpunkte stay activated; the `MabisZpRegister` projection logs each one whose
-series has ended (Zählpunkt, series, end date, Abrechnungszeitraum) after every
-tick. makod reports and does not send a Deaktivierung — that is the operator's
-call. A family with no Antwort counts as activated on the recorded Anfrage.
+A Zählpunkt activated before that date stays activated: no source says the NB
+owes a Deaktivierung, so makod sends none and the operator decides.
 
 ---
 
@@ -3029,6 +3038,7 @@ address for your scraper.
 | `makod_validation_failed_total` | `message_type`, `release` | A counterparty sends non-conformant messages |
 | `makod_inbound_findings_total` | `class` (`MIG`, `AHB`, `FMT`), `message_type` | Inspect the affected message type and finding class. Coded AHB and FMT findings produce an APERAK. |
 | `makod_formatbedingung_findings_total` | `message_type`, `bedingung` (`950`) | The `FMT` count, by Formatbedingung |
+| **`makod_deadline_dispatch_failed_total`** | `workflow` | **> 0** — a Frist fired and its process could not record it; it stays registered |
 | **`makod_delivery_window_missed_total`** | `label` | **> 0** — an undelivered APERAK (APERAK AHB 1.1 Kap. 2.4.1 Strom / Kap. 2.3.1 Gas) or CONTRL (CONTRL AHB 1.0 Kap. 2.3.1); `label` names the window |
 
 | Gauge | Reads | Alert condition |

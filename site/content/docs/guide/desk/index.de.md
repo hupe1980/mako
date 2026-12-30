@@ -5,7 +5,7 @@ weight = 3
 
 [extra]
 translated_from = "content/docs/guide/desk/index.md"
-source_sha256 = "b0b3fe822b4f32935cf67c5f1f0dcd6440bae192709379fcff4ae3869a026374"
+source_sha256 = "d32240edc0a137d198417570f5f1f51cb2d3bf9d6111ebf25ea153afeed348a0"
 
 +++
 **mako Desk** ist deine Arbeitsoberfläche im Betrieb. Er liest die MCP-Tools
@@ -44,9 +44,10 @@ wie du beim Identity-Provider abgemeldet wirst, hängt von der Konfiguration
 deines Betriebs ab. [Abmeldung bei OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/features/endpoints/#sign-out)
 
 Jeder Dienst prüft dieses Token wie jedes andere, deshalb muss seine
-`[oidc] audience` im `aud` des Tokens stehen — über einen Audience-Mapper beim
-Identity-Provider oder über eine Audience, die alle teilen. Was die Person tun
-darf, entscheidet Cedar; der Desk führt keine eigene Rollenzuordnung. Seine CSP
+`[oidc] audience` im `aud` des Tokens stehen — über einen Audience-Mapper am
+Client des Desks beim Identity-Provider. Kein Client für Kunden bekommt diesen
+Mapper, und ein Token ohne Marktrolle weist jede Route ab, die nicht für Kunden
+gemacht ist. Was die Person tun darf, entscheidet Cedar; der Desk führt keine eigene Rollenzuordnung. Seine CSP
 erlaubt nur das eigene Skript und Stylesheet des Bundles, dazu eine Nonce pro
 Anfrage für die Styles, die React Aria einfügt.
 
@@ -115,20 +116,22 @@ Fristen fehlen in einem früheren Stand, weil sie über ihn nichts sagen. Es ist
 derselbe Lesezugriff, nur mit weniger Zeilen.
 
 Sein **Verlauf** fädelt die Marktnachrichten auf: Empfangene links, gesendete
-rechts, jede mit PID, Berliner Zeit und Dokumentnummer, so wie der Workflow sie
-aufgezeichnet hat. Die Überschrift nennt die Rolle, in der der Prozess läuft —
-„als Lieferant" —, und eine Nachricht zwischen zwei deiner eigenen Rollen, die
-Rechnung des eigenen NB an den eigenen LF, trägt „im Haus". Eine Antwort nennt außerdem ihren Code und den Wortlaut des
-BDEW aus der Liste, die ihn definiert („A02 — Marktlokation … nimmt nicht an der
-Marktkommunikation teil"); wo die Liste keinen Wortlaut für den Code
-veröffentlicht, nennt die Zeile nur die Liste. Schritte zwischen zwei
-Nachrichten falten sich in eine ruhige Zeile („2 interne Schritte"). Offene
-Fristen schließen den Verlauf ab, jede benannt nach dem, was sie ist — eine
-„Eingangsbestätigung (APERAK)", eine „Syntaxquittung (CONTRL)" oder eine „Frist
-des Prozesses". Unter jedem Schritt steht, wer ihn verursacht hat, so wie makod
-es festgehalten hat: „automatisch", „von einer Person" oder — in der Farbe des
-Assistenten, weil ein Vorschlag im Spiel war — „freigegeben, Vorschlag
-unverändert" oder „freigegeben, Vorschlag geändert".
+rechts, jede mit PID, Berliner Zeit und Dokumentnummer.
+
+- Die Überschrift nennt die Rolle, in der der Prozess läuft: „als Lieferant".
+  Eine Nachricht zwischen zwei deiner eigenen Rollen, etwa die Rechnung des
+  eigenen NB an den eigenen LF, trägt „im Haus".
+- Eine Antwort nennt ihren Code und den Wortlaut des BDEW („A02 — Marktlokation …
+  nimmt nicht an der Marktkommunikation teil"). Veröffentlicht die Liste keinen
+  Wortlaut für den Code, nennt die Zeile die Liste.
+- Schritte zwischen zwei Nachrichten falten sich in eine ruhige Zeile
+  („2 interne Schritte").
+- Offene Fristen schließen den Verlauf ab, jede benannt nach dem, was sie ist:
+  eine „Eingangsbestätigung (APERAK)", eine „Syntaxquittung (CONTRL)" oder eine
+  „Frist des Prozesses".
+- Unter jedem Schritt steht, wer ihn verursacht hat: „automatisch", „von einer
+  Person" oder, in der Farbe des Assistenten, „freigegeben, Vorschlag
+  unverändert" oder „freigegeben, Vorschlag geändert".
 
 Die **Frist-Uhr** zeigt, wie weit eine Frist entfernt ist: schlicht, solange sie
 weit weg ist, bernsteinfarben innerhalb eines Tages, rot innerhalb von zwei
@@ -246,7 +249,8 @@ Manche Antworten sendet die Prozessüberwachung nicht von sich aus: eine
 Anmeldung eines verbundenen Lieferanten, die für eine Person zurückgehalten
 wird, oder ein Fall, den ihr Entscheidungsbaum nicht klären konnte.
 **Freigaben** listet sie für die Rolle, die du gerade trägst, die früheste
-Frist zuerst; die Seitenleiste zeigt, wie viele warten.
+Frist zuerst; die Seitenleiste zeigt, wie viele warten. In einer langen Liste
+blätterst du seitenweise oder suchst nach der MaLo-ID.
 
 Bevor du entscheidest, zeigt die Freigabe, was das Freigeben senden würde:
 Die Prozessüberwachung probt die Entscheidung, und die Marktkommunikation
@@ -407,9 +411,9 @@ Jeder Eintrag ist etwas, das ein Dienst für diese Rolle offen hält:
 
 | Rolle | Was Heute listet |
 |---|---|
-| Netz | Freigaben, Klärfälle, empfangene Rechnungen, die an einem offenen Prüfschritt gehalten werden, Korrekturbedarf nach einer negativen Prüfmitteilung |
+| Netz | Freigaben, Klärfälle, Sperraufträge und Stornierungen, die auf deine Antwort warten, Feldaufträge zum Planen, Melden oder Klären, empfangene Rechnungen, die an einem offenen Prüfschritt gehalten werden, Korrekturbedarf nach einer negativen Prüfmitteilung |
 | Lieferant | Anmeldungen, die auf den Netzbetreiber warten, Freigaben, Klärfälle, bestrittene Rechnungen, empfangene Rechnungen, die an einem offenen Prüfschritt gehalten werden, zur Prüfung zurückgehaltene Rechnungen, Buchungen, die das Hauptbuch abgelehnt hat, noch nicht gesendete Anmeldungen, fällige Mahnungen, noch nicht abgerechnete Zeiträume — jeder mit dem Grund in Worten, seinem Fälligkeitstag und den Tagen, die die Abrechnung zählt |
-| Messstelle | Freigaben, Klärfälle, überfällige Ableseaufträge |
+| Messstelle | Freigaben, Klärfälle, Feldaufträge zum Planen, Melden oder Klären, überfällige Ableseaufträge |
 | Energieservice | Freigaben, Klärfälle, empfangene Rechnungen, die an einem offenen Prüfschritt gehalten werden |
 
 Die Liste ist in Bänder gegliedert — **Überfällig**, **Heute**, **Nächste 7
@@ -476,13 +480,17 @@ zum ersten offenen Tag. Öffnest du die Entscheidung, wird der Vorschlag
 sendest und seine Haltezeit endet. Wo die Lesevorgänge es nicht klären, wird
 kein Vorschlag gezeigt.
 
-Ein Korrekturbedarf öffnet nichts: Der Desk hat keine Ansicht für Netzentgelte.
+Ein Korrekturbedarf hat keine eigene Ansicht: Mit <kbd>↵</kbd> liest du den
+nächsten Schritt unter der Zeile.
 
 Ein **Klärfall** bündelt die Meldungen eines Mandanten zur selben Nachricht
 desselben Marktpartners. Du siehst die hinterlegte Ursache, die vorgeschlagene
 Aktion und wie oft der Fall aufgetreten ist. Eine APERAK, ein Dead Letter oder
 eine versäumte Frist können einen Fall eröffnen. Öffne die Zeile, um die
 zuständige Marktrolle zu sehen und den nächsten Schritt zu wählen.
+**Klärfälle** listet jeden offenen Fall. **Häufigste Ursachen** darüber fasst
+sie nach Marktpartner und Ursache zusammen: Wähle eine Gruppe, um nur ihre
+Fälle zu sehen.
 
 Im **Überblick** zählt „Ohne Eingriff" die Prozesse einer PID, die in diesem
 Monat ohne den Handgriff einer Person endeten, so wie die Prozessüberwachung
@@ -593,7 +601,7 @@ CSV herunter.
 [![Die Akte einer Gegenpartei: Kennzahlen, Ablehnungen mit Wortlaut, die Prozesse, Export als Nachweis](gegenpartei-light.png)](gegenpartei-light.png)
 [![Die Akte einer Gegenpartei: Kennzahlen, Ablehnungen mit Wortlaut, die Prozesse, Export als Nachweis](gegenpartei-dark.png)](gegenpartei-dark.png)
 
-## Klärfälle, Zahlungen, Anlagen
+## Klärfälle, Sperraufträge, Feldaufträge, Zahlungen, Anlagen
 
 Öffne bei einem freigegebenen Lieferbeginn Strom den ursprünglichen Klärfall. Unter **Zustellung im Lieferbeginn** siehst du getrennt, ob für die Bestätigung an den neuen Lieferanten und die Meldung an den bisherigen Lieferanten noch ein Nachweis aussteht, ein signierter AS4-Empfangsbeleg vorliegt oder die Nachricht lokal zugestellt wurde. Den vorgesehenen Empfänger siehst du schon, während du wartest. Unter **Nachweisdetails** findest du die Nachrichten-ID und die Kennungen des Nachweises. Nach Abschluss suchst du den Prozess über seinen Geschäftsschlüssel. Falls es bereits eine neue Anmeldung für dieselbe MaLo gibt, suchst du nach der ursprünglichen Prozess-ID. Mit **Ursprünglichen Klärfall öffnen** kommst du zurück zu den Nachweisen.
 
@@ -617,6 +625,49 @@ Antwort verloren, bleibt das Ergebnis unbekannt. Beim nächsten Laden liest
 der Desk den Fall erneut und verlinkt seinen aktuellen Status und Verlauf.
 Dabei sendet er keine Entscheidung. Auch eine andere Person kann den
 Fallstatus geändert haben.
+
+**Sperraufträge** listet für den Netzbetreiber jeden offenen Sperr- und
+Entsperrauftrag, die früheste Frist zuerst. Mit den Schaltflächen über der
+Liste siehst du nur einen Schritt: **Stornierung**, **Antwort**, **Vor Ort**
+oder **Rückmeldung**.
+
+- **Auftrag beantworten.** Wähl **Bestätigen** oder **Ablehnen** und danach den
+  Antwortcode an seinem Wortlaut. Kam der Auftrag zu spät, ist die passende
+  Ablehnung schon gewählt und als Vorschlag markiert; du kannst eine andere
+  wählen. Manche Codes verlangen eine Begründung oder die Kosten.
+- **Stornierung beantworten.** Sie steht vor allem anderen am Auftrag.
+- **Besuch melden.** Sag, ob er ausgeführt wurde, nicht ausgeführt wurde oder
+  der Messstellenbetreiber abgelehnt hat. Vor dem Senden sagt dir der Desk, ob
+  der Auftrag damit endet oder für einen weiteren Besuch offen bleibt.
+
+Jeden Schritt kannst du wie eine Freigabe zurücknehmen, solange er vorgemerkt
+ist. Geht die Antwort verloren, liest der Desk den Auftrag neu, bevor du noch
+einmal entscheidest. Ein Besuch zählt nicht doppelt.
+
+[![Ein Sperrauftrag, der zu spät kam, mit der vorgeschlagenen Ablehnung](sperrauftraege-light.png)](sperrauftraege-light.png)
+[![Ein Sperrauftrag, der zu spät kam, mit der vorgeschlagenen Ablehnung](sperrauftraege-dark.png)](sperrauftraege-dark.png)
+
+**Feldaufträge** listet für den Netzbetreiber und den Messstellenbetreiber die
+Arbeit, für die jemand vor Ort sein muss: einen Zählerwechsel, ein iMSys, eine
+Inbetriebsetzung oder eine Änderung der Technik, die ein Marktpartner bestellt
+hat. Mit den Schaltflächen über der Liste siehst du nur einen Schritt:
+**Planen**, **Vor Ort**, **Melden** oder **Klären**.
+
+- **Termin planen.** Trag den Tag und die Uhrzeiten ein und die Auftragsnummer
+  deines Dienstleisters. Der Desk nennt den letzten Arbeitstag im vereinbarten
+  Zeitraum.
+- **Ergebnis melden.** Sag, ob die Arbeit getan ist, und füll aus, was diese
+  Arbeit verlangt, etwa beide Zähler mit ihren Zählerständen. Fährt noch jemand
+  hin, verschieb den Termin: Mit der Meldung ist der Auftrag beendet.
+- **Stornieren.** Sag, warum. Ein Auftrag eines Marktpartners endet nur mit
+  seinem Ergebnis.
+
+Eine abgewiesene Meldung steht oben, bis sie geklärt ist. Ein angebundenes
+Werkzeug füllt dieselben Aufträge aus, du siehst seine Termine und Ergebnisse
+also hier.
+
+[![Ein Zählerwechsel, dessen Ergebnis fällig ist, mit beiden Zählern zum Ausfüllen](feldauftraege-light.png)](feldauftraege-light.png)
+[![Ein Zählerwechsel, dessen Ergebnis fällig ist, mit beiden Zählern zum Ausfüllen](feldauftraege-dark.png)](feldauftraege-dark.png)
 
 **Zahlungen** listet für den Lieferanten jede Zahlung, die kein Konto
 genommen hat — jede mit dem Konto, das die Kundenkonten vorschlagen, und einer
@@ -816,24 +867,7 @@ Worten. <kbd>⌘/</kbd> listet von überall jede Taste, auf die der Desk reagier
 - **Entscheiden, wer handeln darf** — er bietet jede Aktion an, und die Policy
   des Dienstes antwortet.
 
-## Das Designsystem
-
-Jede Ansicht sitzt in einem Seitencontainer, am Anfang ausgerichtet mit einem
-Rand, in einer von zwei Breiten — Lesebreite (≈720 px) für eine
-dokumentartige Ansicht, Arbeitsbreite für eine Liste oder ein Raster —, damit
-ein Titel zwischen den Ansichten nie springt. Die Schrift folgt der macOS-Skala
-(Large Title 26 pt bis Caption 11 pt, nur Regular und Semibold); ein Status ist
-getönter Text auf seiner eigenen blassen Fläche, und die einzige volle Fläche
-ist der eine primäre Button. Es gibt eine Akzentfarbe, Petrol, für jede Rolle —
-der primäre Button, eine Auswahl, ein Link; der einzige andere Farbton ist das
-Violett des Assistenten, reserviert für das, was ein Modell geschrieben hat:
-aufrechter Text hinter einer dünnen violetten Linie und seinem Funkeln.
-Die Tokens kommen aus der `stack.css` des Plattform-Stacks, mit ihrem Stempel
-kopiert, und dessen eigene Kontrastprüfung hält jede Textfarbe auf jeder
-Fläche, hell und dunkel, bei WCAG AA; `desk/src/design/stack.test.ts` lehnt
-eine Kopie mit anderem Stempel und ein Desk-Token ab, das eines des Stacks
-umdefiniert, und `desk/lint/gestaltung.grit` lehnt eine rohe Farbe, Dauer,
-Rundung oder Schriftgröße außerhalb der Skala ab.
+## Geänderte Dienste und wiederholte Anfragen
 
 Weicht die Schnittstelle eines Dienstes vom Schema des Desk ab, nennt ein
 Banner den Dienst. In der Prozess-, Freigabe- und Klärfallansicht kannst du
@@ -860,14 +894,14 @@ Entscheidungsbaum und Vorabprüfung bestanden hat, lässt sich übernehmen
 Aktion der Leiste ist „Bearbeiten", die die Entscheidung leer öffnet. Die
 Entscheidung selbst wartet nie auf den Assistenten.
 
+## Für Entwickler
+
 `/dev/gallery` (Entwicklungs-Builds) zeigt jedes Farb-Token, die Schriftskala,
 jeden Status und jedes Bedienelement in jedem Zustand, hell und dunkel
 nebeneinander — die Seite, auf der eine Designänderung geprüft wird. Die
 Screenshots auf dieser Seite stammen aus dem Produktions-Build.
 
 [![Die Galerie des Designsystems, hell und dunkel nebeneinander](gallery.png)](gallery.png)
-
-## Für Entwickler
 
 | Befehl | Was er tut |
 |---|---|
@@ -893,10 +927,11 @@ Zwei Lint-Regeln stehen neben `check-desk`: Biomes Plugin
 `src/format/` schon beim Tippen ab — ein Betrag ist ein `Decimal`-String, und
 eine Gleitkommazahl würde einen Cent verlieren oder erfinden —, und
 `desk/scripts/umfang.ts` lässt `desk-check` scheitern, wenn das Einstiegsskript
-oder das Stylesheet sein gzip-Budget überschreitet. Das Drift-Banner vergleicht
-den Fingerabdruck jedes Werkzeugs (`src/data/oberflaeche.ts`), den
-`npm run gen` in `src/data/gen` schreibt, mit dem über die Liste des Dienstes
-berechneten.
+oder das Stylesheet sein gzip-Budget überschreitet. Das Drift-Banner fragt jeden
+Dienst, den die Ansicht liest, mit einem `HEAD` nach seinem Dokument und
+vergleicht die beiden Fingerabdrücke, die er nennt — den des Dokuments (`ETag`)
+und den seiner typisierten Werkzeuge (`mako-mcp-surface`) —, mit denen, die
+`npm run gen` in `src/data` geschrieben hat.
 
 Der Desk wird zum Client der dokumentierten REST-API: `npm run gen` führt
 außerdem jede eingecheckte `services/<dienst>/openapi.json` so zu

@@ -13,7 +13,7 @@
 
 // ── Read ──────────────────────────────────────────────────────────────────────
 //
-// Any authenticated caller may read the receipt store within its own tenant.
+// Any role may read the receipt store within its own tenant.
 permit(
     principal,
     action in [
@@ -26,7 +26,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── Write ─────────────────────────────────────────────────────────────────────

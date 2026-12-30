@@ -322,17 +322,6 @@ async fn dispatch_wim_technik_aenderung_antwort(
     .await
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExecutionBody {
-    absender_mp_id: String,
-    dokumentennummer: String,
-    field_report: String,
-    visit_on: time::Date,
-    outcome: mako_pruefung::msb::technik::TechnikDurchfuehrung,
-    detail: Option<String>,
-}
-
 pub(super) fn cmd_wim_technik_execution<'a>(
     state: &'a CommandsApiState,
     payload: &'a serde_json::Value,
@@ -355,7 +344,9 @@ pub(super) async fn dispatch_wim_execution(
     use mako_wim::technik_aenderung::{
         TechnikAenderungCommand, WORKFLOW_NAME, WimTechnikAenderungWorkflow, auftrag_key,
     };
-    let body: ExecutionBody = parse_body(payload)?;
+    let body: mako_markt::commands::TechnikAusfuehrungMelden = parse_body(payload)?;
+    let outcome = serde_json::from_value(body.outcome.into())
+        .map_err(|e| DispatchError::InvalidPayload(format!("\"outcome\": {e}")))?;
     let own = super::answering_strom_msb(state)?;
     let key = auftrag_key(&body.absender_mp_id, own, &body.dokumentennummer);
     let command = TechnikAenderungCommand::RecordExecution {
@@ -364,7 +355,7 @@ pub(super) async fn dispatch_wim_execution(
         field_report: body.field_report,
         visit_on: body.visit_on,
         recorded_on,
-        outcome: body.outcome,
+        outcome,
         detail: body.detail,
     };
     dispatch_to_process_in_version::<WimTechnikAenderungWorkflow, _>(
@@ -374,7 +365,13 @@ pub(super) async fn dispatch_wim_execution(
         move |current, fv| {
             let out = WimTechnikAenderungWorkflow::handle(current, command.clone())
                 .map_err(|e| DispatchError::Engine(e.into()))?;
-            for entry in &out.outbox {
+            // The notice to the ERP side travels beside the IFTSTA and has no
+            // EDIFACT rendering.
+            for entry in out
+                .outbox
+                .iter()
+                .filter(|e| !crate::core::erp_adapter::is_erp_notification(&e.message_type))
+            {
                 let findings = super::eog_stammdaten::edifact_findings_for_roles(
                     state,
                     entry,

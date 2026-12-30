@@ -69,6 +69,12 @@ class TestCluster:
             "KEINE_AENDERUNG_DER_DATEN",
         }
 
+    def test_the_outcome_of_a_sperrung_grants_nothing(self):
+        """`E_0472` reports what happened on site; it answers no request."""
+        codes = antwort_codes("E_0472")
+        assert {c.cluster for c in codes} == {"ERFOLGREICH", "GESCHEITERT"}
+        assert all(c.ist_zustimmung is None for c in codes)
+
 
 class TestWireCodeliste:
     def test_a_gpke_tree_names_itself_in_de_1131(self):

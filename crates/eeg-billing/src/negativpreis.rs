@@ -48,23 +48,31 @@ const OHNE_TECHNOLOGIE: eeg::Technology = eeg::Technology::Solar(eeg::Solar::Oth
 /// the calendar year in which the plant is fitted with an intelligent metering
 /// system. From then on the plant forgoes payment during negative prices and is
 /// paid 0,6 ct/kWh more for everything else.
-pub const SECT51_OPTIN_ZUSCHLAG_CT_KWH: Decimal = dec!(0.6);
+pub const SECT102_ZUSCHLAG_CT_KWH: Decimal = dec!(0.6);
 
-/// When a §100 opt-in declared on `erklaert_am` takes effect.
+/// Whether a plant's declaration under **§ 102 EEG 2027** puts the supply
+/// period starting `periodenbeginn` under §§ 51 and 51a.
 ///
-/// The earliest possible date is the **end of the calendar year in which the
-/// iMSys is installed** — 1 January of the following year, since a settlement
-/// period either lies wholly inside the new regime or wholly outside it. A plant
-/// with no iMSys has no effective date at all: the declaration is on file and
-/// simply has not started running.
+/// The declaration runs „mit Wirkung frühestens zum Ablauf des Kalenderjahres,
+/// in dem die Anlage mit einem intelligenten Messsystem ausgestattet wird"
+/// (BGBl. 2026 I Nr. 426 S. 46): from 1 January after the iMSys, and for one
+/// given later from the next supply month, the smallest period settled. Without
+/// an iMSys it does not run.
+///
+/// § 104 Abs. 1 names § 102 among the provisions applied only after the
+/// Commission's approval, so a period no record in `genehmigungen` covers
+/// answers `false`, as does every period before 2027.
 #[must_use]
-pub fn optin_wirksam_ab(erklaert_am: Date, imesys_rollout: Option<Date>) -> Option<Date> {
-    let imesys = imesys_rollout?;
-    let nach_imesys_jahr =
-        Date::from_calendar_date(imesys.year() + 1, time::Month::January, 1).ok()?;
-    let nach_erklaerung =
-        Date::from_calendar_date(erklaert_am.year() + 1, time::Month::January, 1).ok()?;
-    Some(nach_imesys_jahr.max(nach_erklaerung))
+pub fn sect102_optin(
+    erklaert_am: Date,
+    imesys_rollout: Option<Date>,
+    periodenbeginn: Date,
+    genehmigungen: &[crate::version::Beihilfegenehmigung],
+) -> bool {
+    imesys_rollout.is_some_and(|imesys| periodenbeginn.year() > imesys.year())
+        && periodenbeginn.year() >= 2027
+        && periodenbeginn > erklaert_am
+        && genehmigungen.iter().any(|g| g.deckt(periodenbeginn))
 }
 
 /// § 51 Abs. 2 Nr. 1 EEG — the day the sub-100-kW exemption lapses.
@@ -148,7 +156,7 @@ impl PilotWindBasis {
 
 /// Which version of §51 governs a plant.
 ///
-/// Use [`NegativpreisRegime::fuer_periode`] with the awarded bid date for a tender.
+/// Use [`NegativpreisRegime::fuer_anlage`] with the awarded bid date for a tender.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
@@ -179,43 +187,11 @@ pub enum MissingTenderDate {
 }
 
 impl NegativpreisRegime {
-    /// The §51 version governing a plant in a given billing period.
-    ///
-    /// `optin_wirksam_ab` is the effective date of a §100 opt-in declaration (see
-    /// [`optin_wirksam_ab`]); from that date the plant is under the
-    /// Solarspitzengesetz regime whatever its vintage, and earns the
-    /// [`SECT51_OPTIN_ZUSCHLAG_CT_KWH`] uplift — once § 100 Abs. 47 EEG 2023 is
-    /// approved ([`crate::version::sect100_abs47_anwendbar`]). Until then the
-    /// declaration moves nothing and the vintage governs.
+    /// The §51 version governing a plant: its cohort, or the current §§ 51 and
+    /// 51a where its § 102 declaration runs for the period ([`sect102_optin`]).
     #[must_use]
-    pub fn fuer_periode(
-        inbetriebnahme: Date,
-        bid_date: Option<Date>,
-        optin_wirksam_ab: Option<Date>,
-        billing_date: Option<Date>,
-    ) -> Self {
-        Self::fuer_periode_bei(
-            inbetriebnahme,
-            bid_date,
-            optin_wirksam_ab,
-            billing_date,
-            crate::version::SECT100_ABS47_GENEHMIGT_AB,
-        )
-    }
-
-    /// [`Self::fuer_periode`] with the § 100 Abs. 47 approval date stated.
-    #[must_use]
-    pub fn fuer_periode_bei(
-        inbetriebnahme: Date,
-        bid_date: Option<Date>,
-        optin_wirksam_ab: Option<Date>,
-        billing_date: Option<Date>,
-        abs47_genehmigt_ab: Option<Date>,
-    ) -> Self {
-        if crate::version::sect100_abs47_anwendbar_ab(abs47_genehmigt_ab, billing_date)
-            && let (Some(ab), Some(bd)) = (optin_wirksam_ab, billing_date)
-            && bd >= ab
-        {
+    pub fn fuer_anlage(inbetriebnahme: Date, bid_date: Option<Date>, sect102_optin: bool) -> Self {
+        if sect102_optin {
             return Self::Solarspitzen;
         }
         // `eeg` reads dates from 1900; an older plant (hydro) has no § 51.
@@ -245,7 +221,7 @@ impl NegativpreisRegime {
     /// The §51 version governing a plant commissioned on `inbetriebnahme`.
     #[must_use]
     pub fn fuer_inbetriebnahme(inbetriebnahme: Date) -> Self {
-        Self::fuer_periode(inbetriebnahme, None, None, None)
+        Self::fuer_anlage(inbetriebnahme, None, false)
     }
 
     const fn regime(self) -> eeg::Regime {
@@ -599,7 +575,7 @@ mod tests {
             (date!(2022 - 12 - 31), online, R::Eeg2021),
         ] {
             assert_eq!(
-                R::fuer_periode(commissioned, Some(bid), None, None),
+                R::fuer_anlage(commissioned, Some(bid), false),
                 expected,
                 "{commissioned} / {bid}"
             );
@@ -1094,78 +1070,51 @@ mod tests {
         assert!(!NegativpreisRegime::Solarspitzen.ist_befreit(None, None, false, None));
     }
 
-    /// §100 opt-in — a Bestandsanlage moves to the Solarspitzengesetz regime, but
-    /// only from the turn of the year after its iMSys was installed.
+    /// The declaration runs from the year after the iMSys, for a supply month
+    /// that begins after it, and only where a recorded approval covers it.
     #[test]
-    fn the_optin_takes_effect_at_the_year_end_after_the_imsys() {
-        assert_eq!(
-            optin_wirksam_ab(date!(2026 - 03 - 01), Some(date!(2026 - 09 - 01))),
-            Some(date!(2027 - 01 - 01))
-        );
-        // Declared long after the iMSys: the declaration is the later of the two.
-        assert_eq!(
-            optin_wirksam_ab(date!(2028 - 05 - 01), Some(date!(2026 - 09 - 01))),
-            Some(date!(2029 - 01 - 01))
-        );
-        // No iMSys, no effective date — the declaration is on file and idle.
-        assert_eq!(optin_wirksam_ab(date!(2026 - 03 - 01), None), None);
+    fn the_sect102_declaration_runs_after_the_imsys_year_and_under_an_approval() {
+        let genehmigt = [crate::version::Beihilfegenehmigung {
+            eingang: date!(2027 - 02 - 15),
+            gilt_ab: date!(2027 - 01 - 01),
+            gilt_bis: Some(date!(2028 - 12 - 31)),
+            bundesanzeiger: "BAnz AT 01.03.2027 B1".into(),
+        }];
+        let erklaert = date!(2026 - 03 - 01);
+        let imesys = Some(date!(2026 - 09 - 01));
+        let am = |erklaert, imesys, d| sect102_optin(erklaert, imesys, d, &genehmigt);
+        assert!(!am(erklaert, imesys, date!(2026 - 12 - 01)));
+        assert!(am(erklaert, imesys, date!(2027 - 01 - 01)));
+        // Fitted in 2027: not before 2028.
+        assert!(!am(
+            erklaert,
+            Some(date!(2027 - 01 - 05)),
+            date!(2027 - 12 - 01)
+        ));
+        assert!(am(
+            erklaert,
+            Some(date!(2027 - 01 - 05)),
+            date!(2028 - 01 - 01)
+        ));
+        // Declared after the iMSys year: from the next supply month.
+        assert!(!am(date!(2027 - 05 - 10), imesys, date!(2027 - 05 - 01)));
+        assert!(am(date!(2027 - 05 - 10), imesys, date!(2027 - 06 - 01)));
+        // Without an iMSys, or outside the approval, it does not run.
+        assert!(!am(erklaert, None, date!(2028 - 01 - 01)));
+        assert!(!am(erklaert, imesys, date!(2029 - 01 - 01)));
+        assert!(!sect102_optin(erklaert, imesys, date!(2027 - 01 - 01), &[]));
     }
 
-    /// Once § 100 Abs. 47 is approved, an effective declaration moves the
-    /// plant to §§ 51/51a; the approval date here stands in for the
-    /// Commission's decision.
     #[test]
-    fn an_effective_optin_moves_a_bestandsanlage_to_the_new_regime() {
+    fn a_running_declaration_moves_a_bestandsanlage_to_the_current_rule() {
         let ibn = date!(2019 - 06 - 01);
-        let ab = Some(date!(2027 - 01 - 01));
-        let genehmigt = Some(date!(2026 - 06 - 01));
         assert_eq!(
-            NegativpreisRegime::fuer_periode_bei(
-                ibn,
-                None,
-                ab,
-                Some(date!(2026 - 12 - 01)),
-                genehmigt
-            ),
-            NegativpreisRegime::Eeg2017,
-            "before the effective date the old regime still governs"
+            NegativpreisRegime::fuer_anlage(ibn, None, false),
+            NegativpreisRegime::Eeg2017
         );
         assert_eq!(
-            NegativpreisRegime::fuer_periode_bei(
-                ibn,
-                None,
-                ab,
-                Some(date!(2027 - 01 - 01)),
-                genehmigt
-            ),
+            NegativpreisRegime::fuer_anlage(ibn, None, true),
             NegativpreisRegime::Solarspitzen
-        );
-        assert_eq!(
-            NegativpreisRegime::fuer_periode_bei(
-                ibn,
-                None,
-                None,
-                Some(date!(2030 - 01 - 01)),
-                genehmigt
-            ),
-            NegativpreisRegime::Eeg2017,
-            "without a declaration the vintage governs for the whole Förderdauer"
-        );
-    }
-
-    /// § 101 Abs. 1 S. 1 EEG 2023: without the Commission's approval of
-    /// § 100 Abs. 47 an effective declaration leaves the plant on its own rule.
-    #[test]
-    fn without_the_abs47_approval_the_vintage_governs() {
-        let ibn = date!(2019 - 06 - 01);
-        let ab = Some(date!(2027 - 01 - 01));
-        assert_eq!(
-            NegativpreisRegime::fuer_periode(ibn, None, ab, Some(date!(2027 - 06 - 01))),
-            NegativpreisRegime::Eeg2017
-        );
-        assert_eq!(
-            NegativpreisRegime::fuer_periode_bei(ibn, None, ab, Some(date!(2027 - 06 - 01)), None),
-            NegativpreisRegime::Eeg2017
         );
     }
 

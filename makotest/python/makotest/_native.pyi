@@ -523,8 +523,7 @@ class AntwortCode:
     cluster: str
     bedeutung: str
     braucht_bemerkung: bool
-    @property
-    def ist_zustimmung(self) -> bool | None: ...
+    ist_zustimmung: bool | None
 
 def decommissioned_nb_refusal(
     malo: str, delivery: str, receipt: str

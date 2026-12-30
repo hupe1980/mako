@@ -843,18 +843,15 @@ pub struct SettleInput {
     /// (validation aid and audit label).
     pub marktwert_kategorie: Option<crate::scheme::MarktpreisKategorie>,
 
-    /// §100 EEG — the date a Bestandsanlage's opt-in into the Solarspitzengesetz
-    /// regime takes effect.
+    /// § 102 EEG 2027 — the declaration of a Bestandsanlage puts this period
+    /// under §§ 51 and 51a. Derive it with
+    /// [`crate::negativpreis::sect102_optin`].
     ///
-    /// The operator declares in Textform to the Netzbetreiber that §§ 51 and 51a
-    /// shall apply; the declaration runs at the earliest from the end of the
-    /// calendar year in which the plant is fitted with an iMSys. Derive it with
-    /// [`crate::negativpreis::optin_wirksam_ab`]. From that date the plant is
-    /// under the Solarspitzengesetz regime and its anzulegender Wert rises by
-    /// [`crate::negativpreis::SECT51_OPTIN_ZUSCHLAG_CT_KWH`].
-    ///
-    /// `None` — the usual case — leaves the plant on its commissioning vintage.
-    pub sect51_optin_wirksam_ab: Option<Date>,
+    /// The plant forgoes payment while the price is negative, and its
+    /// anzulegender Wert rises by
+    /// [`crate::negativpreis::SECT102_ZUSCHLAG_CT_KWH`]. A plant already under
+    /// that rule by its own Fassung is no plant § 102 covers and gets no uplift.
+    pub sect102_optin: bool,
 
     /// §51 Abs. 3 EEG — calendar days of an unreported negative-price period,
     /// for a plant on the **Ausfallvergütung**.
@@ -937,12 +934,7 @@ impl SettleInput {
         if let Some(ibn) = self.inbetriebnahme
             && matches!(implied, None | Some(EegGesetz::Eeg2023))
         {
-            return Ok(R::fuer_periode(
-                ibn,
-                self.gebotstermin,
-                self.sect51_optin_wirksam_ab,
-                self.billing_date,
-            ));
+            return Ok(R::fuer_anlage(ibn, self.gebotstermin, self.sect102_optin));
         }
         Ok(match implied.unwrap_or(self.eeg_gesetz) {
             EegGesetz::Eeg2017 => R::Eeg2017,

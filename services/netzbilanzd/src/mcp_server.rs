@@ -23,8 +23,8 @@
 //! | `list_kostenblatt_gaps` | activations registered but never quantified |
 //! | `get_submission_status` | MaBiS: latest runs + open-Korrekturbedarf and failed counts |
 //! | `list_failed_submissions` | MaBiS: failed runs, newest first, with `attempt_count` |
-//! | `get_submission_run` | MaBiS: one Summenzeitreihe run by UUID |
-//! | `list_korrekturbedarf` | MaBiS: open negative Prüfmitteilungen (Kap. 9.8.1 obligations), typed |
+//! | `get_submission_run` | MaBiS: one run by UUID, with its series per Bilanzkreis |
+//! | `list_korrekturbedarf` | MaBiS: open negative Prüfmitteilungen (Kap. 10.10), typed |
 //! | `list_webhook_endpoints` | the webhook endpoints, as `GET /api/v1/webhooks/endpoints` answers |
 //! | `list_webhook_deliveries` | one endpoint's deliveries, as `GET /api/v1/webhooks/endpoints/{id}/deliveries` answers |
 //!
@@ -53,8 +53,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::mabis::pg::SubmissionRunRow;
-use crate::mabis::server::{rfc3339, rfc3339_opt};
+use crate::mabis::pg::KorrekturbedarfRow;
+use crate::mabis::server::{rfc3339, run_json, run_with_series_json};
 use crate::pg::{self, DraftFilter};
 
 /// Shared state for the MCP tools.
@@ -156,34 +156,6 @@ pub struct ListFailedSubmissionsParams {
 pub struct SubmissionRunParams {
     /// UUID of the submission run.
     pub id: String,
-}
-
-/// One MaBiS run, in the wire shape the REST surface serves — RFC 3339
-/// instants, never `time`'s derived component arrays. `version` matters most:
-/// Kap. 3.8.2 identifies a Summenzeitreihe by it, and the Prüfmitteilung endpoint
-/// parses it back as RFC 3339.
-fn run_json(r: &SubmissionRunRow) -> serde_json::Value {
-    serde_json::json!({
-        "id": r.id,
-        "bilanzierungsgebiet_id": r.bilanzierungsgebiet_id,
-        "period_from": r.period_from.to_string(),
-        "period_to": r.period_to.to_string(),
-        "version": rfc3339(r.version),
-        "abrechnungslauf": r.abrechnungslauf,
-        "phase": r.phase,
-        "datenstatus": r.datenstatus,
-        "status": r.status,
-        "malo_count": r.malo_count,
-        "interval_count": r.interval_count,
-        "total_kwh": r.total_kwh,
-        "has_substituted": r.has_substituted,
-        "triggered_at": rfc3339(r.triggered_at),
-        "submitted_at": rfc3339_opt(r.submitted_at),
-        "acked_at": rfc3339_opt(r.acked_at),
-        "message_ref": r.message_ref,
-        "error_msg": r.error_msg,
-        "attempt_count": r.attempt_count,
-    })
 }
 
 /// The MCP handler.
@@ -448,7 +420,7 @@ impl NetzbilanzMcpHandler {
     }
 
     #[tool(
-        description = "MaBiS submission health snapshot: the most recent Summenzeitreihe runs (with status, Datenstatus and attempt_count), plus failed-run and open-Korrekturbedarf counts. BK6-24-174 Anlage 3 Kap. 3.10: Erstaufschlag closes 10 Werktage after month end, Clearing 30.",
+        description = "MaBiS submission health snapshot: the most recent Summenzeitreihe runs (with status, attempt_count and the MaLos left to the ÜNB), plus failed-run and open-Korrekturbedarf counts. BK6-24-174 Anlage 3 Kap. 3.10: the Erstaufschlag of a BK-SZR closes 12 Werktage after month end, Clearing 30.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -460,10 +432,25 @@ impl NetzbilanzMcpHandler {
         let runs = crate::mabis::pg::list_runs(&self.state.pool, &self.state.tenant, limit)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let failed = runs.iter().filter(|r| r.status == "failed").count();
-        let exhausted = runs
+        // `runs` is newest first: a failure a later run made good is history.
+        let offen = |i: usize, r: &crate::mabis::pg::SubmissionRunRow| {
+            r.status == "failed"
+                && !runs[..i].iter().any(|n| {
+                    (n.period_from, n.corrects_run_id) == (r.period_from, r.corrects_run_id)
+                })
+        };
+        let offene: Vec<_> = runs
             .iter()
-            .filter(|r| r.status == "failed" && r.attempt_count >= 3)
+            .enumerate()
+            .filter(|(i, r)| offen(*i, r))
+            .map(|(_, r)| r)
+            .collect();
+        let failed = offene.len();
+        let exhausted = offene
+            .iter()
+            .filter(|r| {
+                r.corrects_run_id.is_some() || i64::from(r.attempt_count) >= crate::mabis::VERSUCHE
+            })
             .count();
         let korrekturbedarf =
             crate::mabis::pg::open_korrekturbedarf(&self.state.pool, &self.state.tenant)
@@ -474,13 +461,13 @@ impl NetzbilanzMcpHandler {
         ContentBlock::json(serde_json::json!({
             "runs": runs.iter().map(run_json).collect::<Vec<_>>(),
             "failed_count": failed,
-            // Past the scheduler's retry guard — these do not retry themselves.
+            // The scheduler has given these up, or never retries them.
             "retry_exhausted_count": exhausted,
             "open_korrekturbedarf": korrekturbedarf,
             "note": if exhausted > 0 || korrekturbedarf > 0 {
                 "ACTION REQUIRED: retry-exhausted runs or open Korrekturbedarf need an operator"
             } else if failed > 0 {
-                "Failed runs present; the scheduler retries while attempt_count < 3"
+                "A month failed; the scheduler tries it again within the hour while the Erstaufschlag is open"
             } else {
                 "Submission cycle healthy"
             },
@@ -490,7 +477,7 @@ impl NetzbilanzMcpHandler {
     }
 
     #[tool(
-        description = "List failed Summenzeitreihe submission runs, newest first. attempt_count >= 3 means the scheduler has stopped retrying (retry-exhausted) and an operator must act. error_msg carries the aggregation or BIKO submission failure.",
+        description = "List failed Summenzeitreihe submission runs, newest first. attempt_count is which unsuccessful attempt at the month the run was. The scheduler tries a first filing up to three times, an hour apart, while the Erstaufschlag is open; after that, and for every correction, an operator must act. error_msg carries the aggregation or BIKO submission failure.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -515,7 +502,7 @@ impl NetzbilanzMcpHandler {
     }
 
     #[tool(
-        description = "Get a single Summenzeitreihe submission run by UUID, including version (RFC 3339), phase, Datenstatus, MSCONS message_ref and error_msg.",
+        description = "Get a single submission run by UUID, including version (RFC 3339), phase, error_msg and its series: one per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp, each with status, Datenstatus and MSCONS message_ref.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -526,23 +513,24 @@ impl NetzbilanzMcpHandler {
         let Ok(id) = p.id.parse::<uuid::Uuid>() else {
             return Err(McpError::invalid_params("id must be a valid UUID", None));
         };
-        match crate::mabis::pg::get_run(&self.state.pool, id, &self.state.tenant).await {
-            Ok(Some(r)) => ContentBlock::json(run_json(&r))
-                .map(|b| CallToolResult::success(vec![b]))
-                .map_err(|e| McpError::internal_error(e.message, None)),
-            Ok(None) => Err(McpError::invalid_params(
-                format!("run {id} not found"),
-                None,
-            )),
-            Err(e) => Err(McpError::internal_error(e.to_string(), None)),
-        }
+        let internal = |e: sqlx::Error| McpError::internal_error(e.to_string(), None);
+        let run = crate::mabis::pg::get_run(&self.state.pool, id, &self.state.tenant)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| McpError::invalid_params(format!("run {id} not found"), None))?;
+        let series = crate::mabis::pg::list_series(&self.state.pool, id)
+            .await
+            .map_err(internal)?;
+        ContentBlock::json(run_with_series_json(&run, &series))
+            .map(|b| CallToolResult::success(vec![b]))
+            .map_err(|e| McpError::internal_error(e.message, None))
     }
 
     #[tool(
         description = "Open Korrekturbedarf: negative Prüfmitteilungen (BK6-24-174 Anlage 3 \
-Kap. 9.8.1) with no correcting submission yet, the earliest received first. Each is answered by a \
-corrected Summenzeitreihe under a higher version, filed by an operator through \
-POST /api/v1/mabis/sync with corrects_run_id.",
+Kap. 10.10) with no correcting submission yet, the earliest received first. Each concerns one \
+series — one Bilanzkreis and Zeitreihentyp — and is answered by a corrected version of that series \
+alone, filed by an operator through POST /api/v1/mabis/sync with corrects_run_id = run_id.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<KorrekturbedarfListe>()
@@ -569,8 +557,19 @@ POST /api/v1/mabis/sync with corrects_run_id.",
 pub struct Korrekturbedarf {
     /// The negative Prüfmitteilung.
     pub pruefmitteilung_id: String,
-    /// The Bilanzierungsgebiet (EIC) the Summenzeitreihe covers.
+    /// The run that filed the refused series; a correction names it as
+    /// `corrects_run_id`.
+    pub run_id: String,
+    /// The refused series.
+    pub series_id: String,
+    /// The MaBiS-Zählpunkt it was filed under.
+    pub mabis_zp_id: String,
+    /// The Bilanzierungsgebiet (EIC) the series covers.
     pub bilanzierungsgebiet_id: String,
+    /// The Bilanzkreis (EIC) the series settles.
+    pub bilanzkreis_id: String,
+    /// Its Zeitreihentyp, e.g. `LGS`.
+    pub zeitreihentyp: String,
     /// First day of the period the Prüfmitteilung concerns.
     #[schemars(extend("format" = "date"))]
     pub period_from: String,
@@ -584,21 +583,18 @@ pub struct Korrekturbedarf {
 }
 
 impl Korrekturbedarf {
-    fn from_row(
-        (id, gebiet, from, to, version): (
-            Uuid,
-            String,
-            time::Date,
-            time::Date,
-            time::OffsetDateTime,
-        ),
-    ) -> Self {
+    fn from_row(r: KorrekturbedarfRow) -> Self {
         Self {
-            pruefmitteilung_id: id.to_string(),
-            bilanzierungsgebiet_id: gebiet,
-            period_from: from.to_string(),
-            period_to: to.to_string(),
-            version: rfc3339(version).unwrap_or_default(),
+            pruefmitteilung_id: r.pruefmitteilung_id.to_string(),
+            run_id: r.run_id.to_string(),
+            series_id: r.series_id.to_string(),
+            mabis_zp_id: r.mabis_zp_id,
+            bilanzierungsgebiet_id: r.bilanzierungsgebiet_id,
+            bilanzkreis_id: r.bilanzkreis_id,
+            zeitreihentyp: r.zeitreihentyp,
+            period_from: r.period_from.to_string(),
+            period_to: r.period_to.to_string(),
+            version: rfc3339(r.version).unwrap_or_default(),
         }
     }
 }
@@ -868,23 +864,27 @@ impl NetzbilanzMcpHandler {
                 "**MaBiS Summenzeitreihe triage (BK6-24-174 Anlage 3)**\n\n\
                  **Step 1 — Snapshot**\n\
                  Call `get_submission_status`.\n\
-                 - `retry_exhausted_count > 0`: the scheduler has given up (attempt_count >= 3) — go to Step 2.\n\
+                 - `retry_exhausted_count > 0`: the scheduler has used its three attempts, or the run is a correction it never retries — go to Step 2.\n\
                  - `open_korrekturbedarf > 0`: the BIKO objected — go to Step 3.\n\
-                 - only `failed_count > 0`: the scheduler still retries; watch, don't act.\n\n\
+                 - only `failed_count > 0`: the scheduler tries again within the hour while the Erstaufschlag is open; after it, go to Step 2.\n\n\
                  **Step 2 — Failed runs**\n\
                  Call `list_failed_submissions` and read `error_msg` per run:\n\
-                 - Aggregation errors (edmd data missing): check whether the Lastgänge for the \
-                 period exist and are complete before any retry.\n\
+                 - Named MaLos: a missing quarter-hour is edmd's, a missing Bilanzkreis, \
+                 Zeitreihentyp or Aggregationsverantwortung is marktd's Bilanzierung. Complete it \
+                 before any retry.\n\
+                 - A named combination without a MaBiS-Zählpunkt: its activation is not recorded \
+                 in marktd.\n\
                  - BIKO submission errors (makod dispatch): a transport problem — the MSCONS \
-                 never went out, so a retry files the same version safely.\n\
-                 Deadline context: the Erstaufschlag window closes on the 10. Werktag after \
+                 never went out. A retry files the series that did not, under a new version.\n\
+                 Deadline context: the Erstaufschlag window closes on the 12. Werktag after \
                  month end. A version filed later starts as Prüfdaten (needs a positive \
                  Prüfmitteilung) — say so in the escalation.\n\n\
                  **Step 3 — Korrekturbedarf**\n\
-                 Call `list_korrekturbedarf`. Each entry is an open Kap. 9.8.1 obligation: a \
-                 corrected Summenzeitreihe under a higher version, within the Clearing window \
+                 Call `list_korrekturbedarf`. Each entry names one series the BKV refused \
+                 (Kap. 10.10): it is answered by a corrected version of that series alone, within \
+                 the Clearing window \
                  (30 Werktage after month end). The correction itself is an operator action \
-                 (`POST /api/v1/mabis/sync` with `corrects_run_id`) — name the run and the deadline \
+                 (`POST /api/v1/mabis/sync` with `corrects_run_id`) — name the run, the Bilanzkreis and the deadline \
                  in the worklist entry.\n\n\
                  **Output**: { submission_status, retry_exhausted: N, korrekturbedarf: N, action }",
             ),
@@ -932,8 +932,8 @@ impl ServerHandler for NetzbilanzMcpHandler {
              - `get_submission_status(limit)` — MaBiS: recent Summenzeitreihe runs + failed / \
              retry-exhausted / Korrekturbedarf counts\n\
              - `list_failed_submissions(limit)` — MaBiS: failed runs with attempt_count and error_msg\n\
-             - `get_submission_run(id)` — MaBiS: one run, full detail\n\
-             - `list_korrekturbedarf` — MaBiS: open negative Prüfmitteilungen (Kap. 9.8.1)\n\
+             - `get_submission_run(id)` — MaBiS: one run with its series per Bilanzkreis and Zeitreihentyp\n\
+             - `list_korrekturbedarf` — MaBiS: open negative Prüfmitteilungen (Kap. 10.10)\n\
              - `list_webhook_endpoints` — the webhook endpoints and their last delivery status\n\
              - `list_webhook_deliveries(id)` — one endpoint's deliveries\n\n\
              ## Prompts (7)\n\
@@ -942,9 +942,12 @@ impl ServerHandler for NetzbilanzMcpHandler {
              `submission-triage`\n\n\
              ## MaBiS timing (BK6-24-174 Anlage 3 Kap. 3.10)\n\
              Filing a Summenzeitreihe is not exposed here: it is a binding filing with the BIKO \
-             and stays behind the authenticated REST surface. Erstaufschlag: 10 Werktage after \
+             and stays behind the authenticated REST surface. Erstaufschlag: 12 Werktage after \
              month end — a new version becomes Abrechnungsdaten directly. Clearing: 30 Werktage \
-             — a new version is Prüfdaten until a positive Prüfmitteilung. After 30 Werktage: KBKA.",
+             — a new version is Prüfdaten until a positive Prüfmitteilung. After 30 Werktage: KBKA. \
+             A run files one BK-SZR (Kategorie A) per Bilanzierungsgebiet, Bilanzkreis and \
+             Zeitreihentyp; `nicht_enthalten` names what the category also contains and mako does \
+             not file.",
         )
     }
 }
@@ -1009,13 +1012,18 @@ mod tests {
     /// as an RFC 3339 instant — not `time`'s derived serde text.
     #[test]
     fn a_korrekturbedarf_carries_dates_and_an_rfc3339_version() {
-        let k = Korrekturbedarf::from_row((
-            Uuid::nil(),
-            "11YN20---------1".to_owned(),
-            time::macros::date!(2026 - 03 - 01),
-            time::macros::date!(2026 - 03 - 31),
-            time::macros::datetime!(2026-04-14 09:30 UTC),
-        ));
+        let k = Korrekturbedarf::from_row(KorrekturbedarfRow {
+            pruefmitteilung_id: Uuid::nil(),
+            run_id: Uuid::nil(),
+            series_id: Uuid::nil(),
+            mabis_zp_id: "DE0001112223334445556667778889990".to_owned(),
+            bilanzierungsgebiet_id: "11YMAKO-TEST-01U".to_owned(),
+            bilanzkreis_id: "11XSUEDWESTSTRO8".to_owned(),
+            zeitreihentyp: "LGS".to_owned(),
+            period_from: time::macros::date!(2026 - 03 - 01),
+            period_to: time::macros::date!(2026 - 03 - 31),
+            version: time::macros::datetime!(2026-04-14 09:30 UTC),
+        });
         assert_eq!(k.period_from, "2026-03-01");
         assert_eq!(k.period_to, "2026-03-31");
         assert_eq!(k.version, "2026-04-14T09:30:00Z");

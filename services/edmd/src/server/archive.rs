@@ -33,6 +33,8 @@ struct ArchiveStatus {
     cold_tier_enabled: bool,
     backend: &'static str,
     tables: Vec<ArchiveTable>,
+    /// Tables whose status could not be read; the log carries the cause.
+    unreadable: Vec<String>,
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -67,30 +69,34 @@ pub(crate) async fn get_archive_status(
         return ApiError::forbidden(e.to_string()).into_response();
     }
 
-    let status = match state
+    let mut tables = Vec::new();
+    let mut unreadable = Vec::new();
+    for (table, status) in state
         .catalog
         .status(metering::prelude::Timestamp::now())
         .await
     {
-        Ok(status) => status,
-        Err(e) => return ApiError::internal(e).into_response(),
-    };
-    let tables = status
-        .into_iter()
-        .map(|row| ArchiveTable {
-            table: row.table,
-            watermark: row.watermark.to_string(),
-            watermark_lag_seconds: row.watermark_lag_seconds,
-            hot_partitions: row.hot_partitions,
-            partitions_ahead: row.partitions_ahead,
-            invariant_violations: row.invariant_violations,
-            healthy: row.healthy,
-        })
-        .collect();
+        match status {
+            Ok(row) => tables.push(ArchiveTable {
+                table,
+                watermark: row.watermark.to_string(),
+                watermark_lag_seconds: row.watermark_lag_seconds,
+                hot_partitions: row.hot_partitions,
+                partitions_ahead: row.partitions_ahead,
+                invariant_violations: row.invariant_violations,
+                healthy: row.healthy,
+            }),
+            Err(error) => {
+                tracing::error!(%table, %error, "archive status unreadable");
+                unreadable.push(table);
+            }
+        }
+    }
     Json(ArchiveStatus {
         cold_tier_enabled: state.cold_tier_enabled,
         backend: "meterstore",
         tables,
+        unreadable,
     })
     .into_response()
 }
@@ -600,7 +606,7 @@ pub(crate) async fn get_archive_timeseries(
 #[serde(deny_unknown_fields)]
 pub(crate) struct SqlQueryRequest {
     sql: String,
-    /// Maximum rows to return (default: 10_000).
+    /// Maximum rows to return; 10 000 is the default and the ceiling.
     #[serde(default = "default_sql_limit")]
     limit: usize,
     /// Output format: "json" (default) or "arrow_ipc".
@@ -630,8 +636,9 @@ pub(crate) enum SqlOutputFormat {
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
-        (status = 422, description = "Refused on its content", body = mako_service::ApiError),
+        (status = 422, description = "Refused on its content; `sql_timeout` when the statement ran too long", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
+        (status = 503, description = "`store_busy`: repeat the request", body = mako_service::ApiError),
     )
 )]
 pub(crate) async fn post_sql_query(
@@ -689,54 +696,190 @@ pub(crate) async fn post_sql_query(
     }
 
     let limit = req.limit.min(default_sql_limit());
-    match store.query(&req.sql).await {
-        Ok(result) => {
-            let touched_hot = result.touched_hot_tier();
-            let spans = result.spans_tiers();
-            let total = result.num_rows();
-
-            // Analytical clients ask for the columnar stream directly; the tier
-            // provenance rides in headers since the body is binary.
-            if req.format == SqlOutputFormat::ArrowIpc {
-                return match batches_to_arrow_ipc(&result.schema(), result.batches()) {
-                    Ok(bytes) => (
-                        StatusCode::OK,
-                        [
-                            ("content-type", "application/vnd.apache.arrow.stream"),
-                            ("x-meterstore-spans-tiers", bool_str(spans)),
-                            ("x-meterstore-touched-hot-tier", bool_str(touched_hot)),
-                        ],
-                        bytes,
-                    )
-                        .into_response(),
-                    Err(e) => {
-                        ApiError::internal(e.context("SQL result Arrow-IPC serialisation failed"))
-                            .into_response()
-                    }
-                };
+    let answer = tokio::time::timeout(SQL_TIMEOUT, async {
+        // A statement that does not plan is the caller's; one that fails while
+        // it runs is not, and its text can name the warehouse.
+        let (plan, rows) = store.stream(&req.sql).await.map_err(|e| {
+            if e.is_retryable() {
+                store_busy(e)
+            } else {
+                ApiError::bad_request(e.to_string())
             }
+        })?;
+        let (batches, truncated) = first_rows(rows, limit).await.map_err(|e| {
+            let e = meterstore::Error::from(e);
+            if e.is_retryable() {
+                store_busy(e)
+            } else {
+                ApiError::internal(anyhow::Error::from(e).context("SQL execution failed"))
+            }
+        })?;
+        sql_answer(&plan, &batches, truncated, req.format)
+    })
+    .await;
+    match answer {
+        Ok(Ok(response)) => response,
+        Ok(Err(e)) => e.into_response(),
+        Err(_) => ApiError::unprocessable(format!(
+            "the statement ran longer than {} s; narrow its period",
+            SQL_TIMEOUT.as_secs()
+        ))
+        .with_code("sql_timeout")
+        .into_response(),
+    }
+}
 
-            match result.to_json() {
-                Ok(mut rows) => {
-                    let truncated = rows.len() > limit;
-                    rows.truncate(limit);
-                    Json(serde_json::json!({
-                        "row_count": rows.len(),
-                        "total_rows": total,
-                        "truncated": truncated,
-                        "spans_tiers": spans,
-                        "touched_hot_tier": touched_hot,
-                        "rows": rows,
-                    }))
-                    .into_response()
-                }
-                Err(e) => ApiError::internal(
-                    anyhow::Error::from(e).context("SQL result JSON serialisation failed"),
-                )
-                .into_response(),
+/// How long one caller-supplied statement may plan and run.
+const SQL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn store_busy(e: meterstore::Error) -> ApiError {
+    tracing::warn!(error = %e, "caller-supplied SQL met a busy store");
+    ApiError::unavailable("the meter store is busy; repeat the request").with_code("store_busy")
+}
+
+/// The first `limit` rows of `rows`, and whether there were more. Reading stops
+/// there: a statement without a `LIMIT` must not load the archive into memory.
+async fn first_rows<E>(
+    rows: impl futures::Stream<Item = Result<arrow::record_batch::RecordBatch, E>>,
+    limit: usize,
+) -> Result<(Vec<arrow::record_batch::RecordBatch>, bool), E> {
+    use futures::TryStreamExt as _;
+    let mut rows = std::pin::pin!(rows);
+    let mut batches = Vec::new();
+    let mut left = limit;
+    while let Some(batch) = rows.try_next().await? {
+        if batch.num_rows() > left {
+            batches.push(batch.slice(0, left));
+            return Ok((batches, true));
+        }
+        left -= batch.num_rows();
+        batches.push(batch);
+    }
+    Ok((batches, false))
+}
+
+/// The statement's rows as JSON, or as the Arrow IPC stream an analytical
+/// client asks for, whose binary body leaves the provenance to headers.
+fn sql_answer(
+    plan: &meterstore::QueryDescription,
+    batches: &[arrow::record_batch::RecordBatch],
+    truncated: bool,
+    format: SqlOutputFormat,
+) -> ApiResult<axum::response::Response> {
+    if format == SqlOutputFormat::ArrowIpc {
+        let bytes = batches_to_arrow_ipc(&plan.schema(), batches)
+            .map_err(|e| ApiError::internal(e.context("SQL result Arrow IPC")))?;
+        return Ok((
+            [
+                ("content-type", "application/vnd.apache.arrow.stream"),
+                ("x-meterstore-spans-tiers", bool_str(plan.spans_tiers())),
+                (
+                    "x-meterstore-touched-hot-tier",
+                    bool_str(plan.touched_hot_tier()),
+                ),
+                ("x-edmd-truncated", bool_str(truncated)),
+            ],
+            bytes,
+        )
+            .into_response());
+    }
+    let rows =
+        rows_to_json(batches).map_err(|e| ApiError::internal(e.context("SQL result JSON")))?;
+    Ok(Json(serde_json::json!({
+        "row_count": rows.len(),
+        "truncated": truncated,
+        "spans_tiers": plan.spans_tiers(),
+        "touched_hot_tier": plan.touched_hot_tier(),
+        "rows": rows,
+    }))
+    .into_response())
+}
+
+/// Each row as a JSON object, a decimal as its exact text: a JSON number reads
+/// back as a float and loses digits of a settlement figure.
+fn rows_to_json(
+    batches: &[arrow::record_batch::RecordBatch],
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    let mut writer = arrow::json::ArrayWriter::new(Vec::new());
+    for batch in batches.iter().filter(|b| b.num_rows() > 0) {
+        let mut fields = Vec::with_capacity(batch.num_columns());
+        let mut columns = Vec::with_capacity(batch.num_columns());
+        for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+            if field.data_type().is_decimal() {
+                columns.push(arrow::compute::cast(column, &DataType::Utf8)?);
+                fields.push(Field::new(
+                    field.name(),
+                    DataType::Utf8,
+                    field.is_nullable(),
+                ));
+            } else {
+                columns.push(column.clone());
+                fields.push(field.as_ref().clone());
             }
         }
-        // A planning/type error is the caller's SQL, not an edmd fault.
-        Err(e) => ApiError::bad_request(e.to_string()).into_response(),
+        writer.write(&RecordBatch::try_new(
+            Arc::new(Schema::new(fields)),
+            columns,
+        )?)?;
+    }
+    writer.finish()?;
+    Ok(serde_json::from_slice(&writer.into_inner())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{Decimal128Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+
+    fn batch() -> RecordBatch {
+        RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("malo_id", DataType::Utf8, false),
+                Field::new("value", DataType::Decimal128(18, 6), false),
+            ])),
+            vec![
+                Arc::new(StringArray::from(vec!["51238696012"; 3])),
+                Arc::new(
+                    Decimal128Array::from(vec![123_456_789_012_345_678_i128; 3])
+                        .with_precision_and_scale(18, 6)
+                        .unwrap(),
+                ),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// The stream never ends, so reading past the cap hangs the test.
+    #[tokio::test]
+    async fn a_statement_without_a_limit_is_read_only_up_to_the_cap() {
+        let endless = futures::stream::repeat_with(|| Ok::<_, std::convert::Infallible>(batch()));
+        let (batches, truncated) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), first_rows(endless, 7))
+                .await
+                .expect("reading stops at the cap")
+                .unwrap();
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 7);
+        assert!(truncated);
+    }
+
+    #[tokio::test]
+    async fn a_result_that_fits_is_whole() {
+        let two = futures::stream::iter([Ok::<_, std::convert::Infallible>(batch()), Ok(batch())]);
+        let (batches, truncated) = first_rows(two, 6).await.unwrap();
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 6);
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn a_decimal_reaches_json_digit_for_digit() {
+        let rows = rows_to_json(&[batch()]).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["value"], "123456789012.345678");
+        assert_eq!(rows[0]["malo_id"], "51238696012");
+        assert!(rows_to_json(&[]).unwrap().is_empty());
     }
 }

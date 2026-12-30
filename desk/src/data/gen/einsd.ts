@@ -190,6 +190,14 @@ export interface EinsdTools {
       pilot_wind_basis: string | null;
       sect51_optin_erklaert_am: BusinessDate | null;
       /**
+       * § 3 Nr. 36b EEG — the day the Nulleinspeisung was declared.
+       */
+      nulleinspeisung_erklaert_am: BusinessDate | null;
+      /**
+       * The first day the plant no longer runs as a Nulleinspeiseanlage.
+       */
+      nulleinspeisung_beendet_am: BusinessDate | null;
+      /**
        * § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
        */
       verguetungsanspruch_ende_2020: boolean | null;
@@ -208,22 +216,54 @@ export interface EinsdTools {
        * Horizon in days (default 180).
        */
       days?: number | null;
+      /**
+       * At most this many plants (default 50, at most 200).
+       */
+      limit?: number | null;
+      /**
+       * The `weiter` of the previous page.
+       */
+      nach?: string | null;
     };
     output: {
       horizon_days: number;
-      count: number;
-      plants: AnlageRow[];
+      /**
+       * How many plants match, on this page or not.
+       */
+      gesamt: number;
+      plants: AnlageZeile[];
+      /**
+       * Pass as `nach` for the next page; absent on the last.
+       */
+      weiter?: string | null;
     };
   };
   list_plants_without_mastr: {
-    input: {};
-    output: {
-      count: number;
+    input: {
       /**
-       * The sum of `monthly_penalty_eur` over the plants that owe one.
+       * At most this many plants (default 50, at most 200).
+       */
+      limit?: number | null;
+      /**
+       * The `weiter` of the previous page.
+       */
+      nach?: string | null;
+    };
+    output: {
+      /**
+       * How many plants match, on this page or not.
+       */
+      gesamt: number;
+      /**
+       * The sum of `monthly_penalty_eur` over every matching plant that owes
+       * one, on this page or not.
        */
       total_monthly_penalty_eur: Decimal;
       plants: AnlageOhneMastr[];
+      /**
+       * Pass as `nach` for the next page; absent on the last.
+       */
+      weiter?: string | null;
       regulatory_note: string;
     };
   };
@@ -257,12 +297,27 @@ export interface EinsdTools {
     input: {
       billing_year: number;
       billing_month: number;
+      /**
+       * At most this many plants (default 50, at most 200).
+       */
+      limit?: number | null;
+      /**
+       * The `weiter` of the previous page.
+       */
+      nach?: string | null;
     };
     output: {
       billing_year: number;
       billing_month: number;
-      unsettled_count: number;
-      plants: AnlageRow[];
+      /**
+       * How many plants match, on this page or not.
+       */
+      gesamt: number;
+      plants: AnlageZeile[];
+      /**
+       * Pass as `nach` for the next page; absent on the last.
+       */
+      weiter?: string | null;
     };
   };
 }
@@ -280,158 +335,14 @@ export interface Abrechnungsposition {
   eur: Decimal;
 }
 /**
- * Stored plant record returned by GET endpoints.
+ * One plant of a list; `get_plant` answers the whole record.
  */
-export interface AnlageRow {
+export interface AnlageZeile {
   tr_id: string;
-  tenant: string;
   malo_id: string;
-  /**
-   * Qualified feed-in contract reference, when the plant is settled under a contract.
-   */
-  feed_in_contract: string | null;
-  melo_id: string | null;
-  eeg_gesetz: number;
-  inbetriebnahme: BusinessDate;
-  leistung_kwp: Decimal;
   erzeugungsart: string;
-  verguetungssatz_ct: Decimal;
-  verguetungsform: string;
-  /**
-   * The EEG Förderende, or `NULL` for a plant that has none.
-   *
-   * § 25 Abs. 1 EEG 2023 dates the EEG claim in years. § 8 KWKG does not: it
-   * measures the Zuschlag in Vollbenutzungsstunden (Abs. 1–3) and caps each
-   * calendar year separately (Abs. 4), and both are counters against
-   * generation. A KWK plant therefore has no calendar Förderende and this is
-   * `NULL` for it — `kwk_max_kwh` is what ends its Zuschlag.
-   */
+  leistung_kwp: Decimal;
   foerderendedatum: BusinessDate | null;
-  settlement_model: string;
-  direktvermarktung: boolean;
-  direktverm_aw_ct: Decimal | null;
-  direktverm_mp_id: string | null;
-  mieter_zuschlag_ct: Decimal | null;
-  ausschreibungs_zuschlag_id: string | null;
-  ist_repowering: boolean;
-  ursprungs_inbetriebnahme: BusinessDate | null;
-  repowering_datum: BusinessDate | null;
-  parent_tr_id: string | null;
-  kwk_anlagenart: string | null;
-  kwk_verwendung: string | null;
-  /**
-   * § 7 Abs. 1 Satz 2 KWKG — whether the BMWK Feststellung is published.
-   */
-  kwk_bmwk_feststellung: boolean;
-  /**
-   * § 6 Abs. 1 Satz 1 Nr. 1 lit. c aa KWKG — BImSchG-Genehmigung erteilt am.
-   */
-  kwk_bimschg_genehmigung: BusinessDate | null;
-  /**
-   * § 6 Abs. 1 Satz 1 Nr. 1 lit. c bb KWKG — verbindliche Bestellung am.
-   */
-  kwk_verbindliche_bestellung: BusinessDate | null;
-  kwk_kostenanteil: Decimal | null;
-  kwk_foerderdauer_h: number | null;
-  kwk_strom_kwh_gesamt: Decimal | null;
-  kwk_kwh_jahr: Decimal | null;
-  kwk_kwh_jahr_year: number | null;
-  flex_leistung_kw: Decimal | null;
-  flex_praemie_ct_kwh: Decimal | null;
-  status: string;
-  mastr_registriert: boolean;
-  mastr_nummer: string | null;
-  mastr_datum: BusinessDate | null;
-  /**
-   * The operator behind the plant (`einspeiser.einspeiser_id`).
-   */
-  einspeiser_id: string;
-  notes: string | null;
-  inbetriebnahme_typ: string | null;
-  wind_guetegrad: Decimal | null;
-  wind_korrekturfaktor: Decimal | null;
-  /**
-   * A JSON array of `eeg_billing::wind::GuetefaktorReeval` objects; their fields are that crate's and are
-   * not described here.
-   */
-  wind_guetefaktor_reevaluations:
-    | {
-        [k: string]: unknown | undefined;
-      }[]
-    | null;
-  fernsteuerbarkeit_datum: BusinessDate | null;
-  /**
-   * § 9 Abs. 2 Satz 1 Nr. 1 / Nr. 2 lit. a — ferngesteuerte Reduzierung.
-   */
-  sect9_fernsteuerbarkeit: boolean;
-  /**
-   * § 9 Abs. 2 Satz 1 Nr. 2 lit. b / Nr. 3 — 60 % Wirkleistungsbegrenzung.
-   */
-  sect9_begrenzung_60: boolean;
-  /**
-   * Wechselrichterleistung in VA, for the Abs. 2 Satz 4 Steckersolar carve-out.
-   */
-  wechselrichterleistung_va: Decimal | null;
-  settlement_state: string | null;
-  is_biogas_sect51b: boolean;
-  /**
-   * §22 EEG 2023 — the awarded anzulegender Wert (ct/kWh).
-   */
-  zuschlagswert_ct: Decimal | null;
-  /**
-   * Date of the BNetzA award notification.
-   */
-  zuschlag_datum: BusinessDate | null;
-  /**
-   * Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023).
-   */
-  gebotstermin: BusinessDate | null;
-  /**
-   * §39n EEG 2023 — Innovationsausschreibung.
-   */
-  ist_innovationsausschreibung: boolean;
-  /**
-   * §22b EEG 2023 — Bürgerenergiegesellschaft (§3 Nr. 15).
-   */
-  ist_buergerenergie: boolean;
-  zuschlag_erloeschen_datum: BusinessDate | null;
-  mastr_violation_start: BusinessDate | null;
-  /**
-   * § 19 Abs. 3b / 3c EEG 2023 — `KEINE` | `ABGRENZUNG` | `PAUSCHAL`. Anlage 1
-   * Nr. 2 Satz 3 moves a plant claiming either option onto the
-   * Jahresmarktwert whatever its vintage.
-   */
-  speicher_option: string;
-  last_veraeusserungsform_switch: BusinessDate | null;
-  negative_price_qh_gesamt: number;
-  /**
-   * A JSON array of `eeg_billing::CapacityBlock` objects; their fields are that crate's and are
-   * not described here.
-   */
-  capacity_blocks:
-    | {
-        [k: string]: unknown | undefined;
-      }[]
-    | null;
-  biomasse_hauptbrennstoff: string | null;
-  biomasse_guelle_anteil: Decimal | null;
-  biomasse_getreide_mais_anteil: Decimal | null;
-  biogas_quota_kwh_ytd: Decimal;
-  biogas_quota_ytd_year: number | null;
-  imesys_rollout_datum: BusinessDate | null;
-  pilot_wind_basis: string | null;
-  sect51_optin_erklaert_am: BusinessDate | null;
-  /**
-   * § 100 Abs. 7 EEG 2023 — a claim to the Einspeisevergütung on 31.12.2020.
-   */
-  verguetungsanspruch_ende_2020: boolean | null;
-  veraeusserungsform_notification_sent_at: Instant | null;
-  /**
-   * When the 180-day Förderende alert was emitted; NULL until it is.
-   */
-  foerderung_alert_sent_at: Instant | null;
-  created_at: Instant;
-  updated_at: Instant;
 }
 /**
  * One active plant not registered in the MaStR.
@@ -500,4 +411,4 @@ export interface SettlementReceipt {
 export const einsdUntyped = ["check_einspeiseverguetung_anspruch","check_sect44b_quota","get_aw_reduktionen","get_compliance_status","get_epex_monthly_price","get_marktwert","get_policy","get_settlement_state_history","import_epex_monthly_price","import_marktwert","list_plants","lookup_statutory_rate","lookup_verguetungssatz","trigger_settle"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"32f83b95","list_expiring":"3f47611a","list_plants_without_mastr":"1cb26065","list_settlements":"e7651cdf","list_unsettled_plants":"c3e9d47c"};
+export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"30d94723","list_expiring":"732c7a33","list_plants_without_mastr":"52fb8f63","list_settlements":"e7651cdf","list_unsettled_plants":"0921a7d5"};

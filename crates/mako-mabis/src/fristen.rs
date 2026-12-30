@@ -100,6 +100,11 @@ pub const BIKO_DATENSTATUS_WERKTAGE: u32 = 1;
 // and that is worth knowing — but registering a deadline for an obligation this
 // participant does not hold would fire into a workflow with no arm to answer it.
 
+/// Last Werktag of the BK-SZR Erstaufschlag (Kap. 3.10 Tabelle 2, S. 22). A
+/// BK-SZR that reaches the BIKO later starts as
+/// „Prüfdaten".
+pub const BK_SZR_ERSTAUFSCHLAG_WERKTAGE: u32 = 12;
+
 /// Deadline label for the close of the **BKA (ohne KBKA)** clearing window —
 /// the point after which a Summenzeitreihe version enters the KBKA
 /// Clearingphase instead (BK6-24-174 Anlage 3 Kap. 3.10 Tabelle 2, S. 22;
@@ -280,7 +285,7 @@ impl Bilanzierungsmonat {
         }
         let bis = match tabellenzeile(zeitreihe)? {
             Zeile::BgSzr => 10,
-            Zeile::BkSzr => 12,
+            Zeile::BkSzr => BK_SZR_ERSTAUFSCHLAG_WERKTAGE,
             Zeile::Dzue => return None,
             // „Folgetag (täglich)" — the whole obligation is one day wide, and
             // there is no later phase to fall into.

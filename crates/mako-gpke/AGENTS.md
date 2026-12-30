@@ -9,7 +9,7 @@
   under the owning module's own `WORKFLOW_NAME` constant. Read it there; a list
   restated here drifts. `EngineBuilder::build` refuses a name
   `register_pids_with_roles` routes to without a driver, and makod decides
-  deadlines and migrations through the driver — adding a workflow is that one
+  deadlines through the driver — adding a workflow is that one
   line, nothing in makod's deadline dispatch.
 - A GPKE process keeps its creation `WorkflowId`; the inbound message's own FV
   picks the adapter. Every registry must cover every known FV — there is no

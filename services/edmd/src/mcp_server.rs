@@ -503,6 +503,11 @@ impl EdmdMcpHandler {
                     p.malo_id, p.year, p.month
                 ))]));
             }
+            Err(e @ crate::domain::EdmError::IntervalCrossesPeriod { .. }) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                    "interval_crosses_period: {e}"
+                ))]));
+            }
             Err(e) => return Err(McpError::internal_error(e.to_string(), None)),
         };
 
@@ -567,7 +572,7 @@ impl EdmdMcpHandler {
         // The same aggregate `GET /api/v1/billing-period/{malo_id}` serves —
         // one implementation of the period window, the register projection and
         // the cache.
-        let period = self
+        let period = match self
             .state
             .repo
             .billing_period(&crate::domain::BillingPeriodQuery {
@@ -578,7 +583,15 @@ impl EdmdMcpHandler {
                 sparte,
             })
             .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        {
+            Ok(period) => period,
+            Err(e @ crate::domain::EdmError::IntervalCrossesPeriod { .. }) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                    "interval_crosses_period: {e}"
+                ))]));
+            }
+            Err(e) => return Err(McpError::internal_error(e.to_string(), None)),
+        };
         match period {
             Some(period) => ContentBlock::json(
                 serde_json::to_value(period)

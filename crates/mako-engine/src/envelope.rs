@@ -336,7 +336,7 @@ impl NewEvent {
     /// Construct a `NewEvent` from its constituent parts.
     ///
     /// This is the escape hatch for callers that need full control over all
-    /// fields (e.g. test scaffolding, migration tooling, storage-layer tests).
+    /// fields (e.g. test scaffolding, storage-layer tests).
     /// In application code, prefer
     /// [`CommandContext::new_event`][crate::workflow::CommandContext::new_event]
     /// which propagates correlation metadata automatically.
@@ -467,7 +467,7 @@ pub struct EventEnvelope {
     /// Stable, human-readable type discriminant for the domain event
     /// (e.g. `"SupplierChangeInitiated"`).
     ///
-    /// Used for projection routing and observability without deserializing
+    /// Used for event routing and observability without deserializing
     /// the full payload.
     pub event_type: Box<str>,
 
@@ -514,8 +514,8 @@ impl EventEnvelope {
     /// envelope to avoid an extra clone.
     ///
     /// Prefer this over [`EventEnvelope::decode`] when you no longer need
-    /// access to the envelope after decoding (e.g. in one-shot projection
-    /// handlers that transform each event exactly once).
+    /// access to the envelope after decoding (e.g. in a one-shot
+    /// reader that transforms each event exactly once).
     ///
     /// # Errors
     ///

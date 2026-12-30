@@ -19,7 +19,7 @@ use axum::{
 use mako_markt::{
     domain::{MaloId, Sparte},
     error::MdmError,
-    repository::{MaloFilter, PageResult, Rollenzuordnung},
+    repository::{MaloFilter, Rollenzuordnung},
 };
 use mako_service::Json;
 use mako_service::cedar::CedarEnforcer;
@@ -138,11 +138,29 @@ pub struct MaloResponse {
     pub rollenzuordnung: Vec<Rollenzuordnung>,
 }
 
+/// A page of MaLos in `malo_id` order.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MaloListResponse {
+    pub items: Vec<MaloResponse>,
+    /// MaLo-IDs of this page whose stored record is no valid `Marktlokation`:
+    /// they are not in `items`, and a `PUT` of a valid one brings them back.
+    pub undecodable: Vec<String>,
+    /// How many MaLos the filter selects; stated on the first page only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gesamt: Option<i64>,
+    /// Pass as `nach` for the next page; `null` on the last, and always present.
+    #[schema(required)]
+    pub weiter: Option<String>,
+}
+
 #[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub struct ListQuery {
-    #[param(example = "STROM")]
+    /// `STROM` or `GAS`; any other value is a `400`.
+    #[param(value_type = Option<String>, example = "STROM")]
     #[serde(default)]
-    pub sparte: Option<String>,
+    pub sparte: Option<Sparte>,
     /// Filter by `zuordnungstyp` in active role assignments (e.g. `NB`, `LF`).
     #[serde(default)]
     pub zuordnungstyp: Option<String>,
@@ -159,16 +177,13 @@ pub struct ListQuery {
     /// Filter by Regelzone EIC code (e.g. `10YDE-EON------1`).
     #[serde(default)]
     pub regelzone: Option<String>,
-    #[param(example = 0)]
-    #[serde(default)]
-    pub page: u32,
+    /// MaLos per page (default 50, at most 500).
     #[param(example = 50)]
-    #[serde(default = "default_size")]
-    pub size: u32,
-}
-
-fn default_size() -> u32 {
-    50
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// The `weiter` of the previous page.
+    #[serde(default)]
+    pub nach: Option<String>,
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
@@ -395,7 +410,9 @@ pub async fn get_malo(
     params(ListQuery),
     extensions(("x-mcp" = json!({"tool":"list_malo","level":"read","manual":true}))),
     responses(
-        (status = 200, description = "List of Marktlokationen", body = Vec<MaloResponse>),
+        (status = 200, description = "A page of Marktlokationen", body = MaloListResponse),
+        (status = 400, description = "An unknown parameter or Sparte", body = ApiError),
+        (status = 403, description = "Cedar `read-malo` refused", body = ApiError),
     )
 )]
 pub async fn list_malo(
@@ -414,28 +431,33 @@ pub async fn list_malo(
         .into_response();
     }
 
-    let sparte = q.sparte.as_deref().and_then(|s| s.parse::<Sparte>().ok());
     let filter = MaloFilter {
-        sparte,
+        sparte: q.sparte,
         zuordnungstyp: q.zuordnungstyp,
         rollencodenummer: q.rollencodenummer,
         fallgruppe: q.fallgruppe,
         bilanzierungsmethode: q.bilanzierungsmethode,
         regelzone: q.regelzone,
-        page: q.page,
-        size: q.size.min(500),
+        nach: q.nach,
+        limit: q.limit.unwrap_or(50),
     };
 
     match state.malo_repo.list(filter, today_berlin()).await {
         Ok(page) => {
+            let mut undecodable = Vec::new();
             let items: Vec<MaloResponse> = page
                 .items
                 .into_iter()
                 .filter_map(|r| {
                     let malo_id_str = r.malo_id.to_string();
-                    let data = deserialize_stored_malo(r.data, r.malo_id.as_ref())
-                        .map_err(|e| tracing::error!("{e:#}"))
-                        .ok()?;
+                    let data = match deserialize_stored_malo(r.data, r.malo_id.as_ref()) {
+                        Ok(data) => data,
+                        Err(e) => {
+                            tracing::error!("{e:#}");
+                            undecodable.push(malo_id_str);
+                            return None;
+                        }
+                    };
                     Some(MaloResponse {
                         malo_id: malo_id_str,
                         sparte: r.sparte,
@@ -454,11 +476,11 @@ pub async fn list_malo(
                     })
                 })
                 .collect();
-            Json(PageResult {
+            Json(MaloListResponse {
                 items,
-                total: page.total,
-                page: page.page,
-                size: page.size,
+                undecodable,
+                gesamt: page.gesamt,
+                weiter: page.weiter,
             })
             .into_response()
         }

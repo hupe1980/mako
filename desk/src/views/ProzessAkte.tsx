@@ -2,9 +2,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { Label, Slider, SliderOutput, SliderThumb, SliderTrack } from "react-aria-components";
-import { family, freigabeGrund } from "../app/codes";
+import { family } from "../app/codes";
 import { DIENST } from "../app/dienste";
 import { disclosure } from "../app/disclosure";
+import { freigabeGrund, mitGruenden } from "../app/freigabegrund";
 import { useImDrift } from "../app/imDrift";
 import { prozessTitel, zustand } from "../app/prozesse";
 import { nachweise, offeneFristen, type Schritt, schritte } from "../app/prozessStand";
@@ -204,7 +205,9 @@ function useGehalteneFreigaben(processId: string) {
   const q = useQuery({
     queryKey: [rolle, "processd", "list_pending_approvals", marktrolle, processId],
     queryFn: () =>
-      call("processd", "list_pending_approvals", { marktrolle, process_id: processId }),
+      mitGruenden(
+        call("processd", "list_pending_approvals", { marktrolle, process_id: processId }),
+      ),
   });
   return q.data?.freigaben?.filter((x) => x.process_id === processId) ?? [];
 }

@@ -121,10 +121,10 @@ pub use quantities::{
 pub use rates::{
     BEHG_ERSTES_JAHR, RateRefusal, RegulatoryRates, ResolvedRate, behg_ct_per_kwh_for_year,
     behg_ct_per_kwh_from_price, behg_eur_per_t_for_year, behg_rechtsgrundlage_for_year,
-    certificate_price_basis, co2kostaufg_preis_eur_per_t, energiesteuer_gas_for_year,
-    erdgas_emissionsfaktor_kg_per_kwh, missing_certificate_price, mwst_rate_for_gas_waerme_period,
-    mwst_rate_for_period, steuer_stichtage_im_zeitraum, stromsteuer_for_year,
-    stromsteuer_rechtsgrundlage,
+    certificate_price_basis, co2kostaufg_ets_preis_eur_per_t, co2kostaufg_preis_eur_per_t,
+    energiesteuer_gas_for_year, erdgas_emissionsfaktor_kg_per_kwh, missing_certificate_price,
+    mwst_rate_for_gas_waerme_period, mwst_rate_for_period, steuer_stichtage_im_zeitraum,
+    stromsteuer_for_year, stromsteuer_rechtsgrundlage,
 };
 pub use rating::{RatedCharge, RatedPeriod};
 pub use steuer::{
@@ -145,7 +145,8 @@ pub use tariff::{
 pub use providers::{
     ControllableLoadProvider, DynamicElectricityProvider, EegProvider, EinspeisungProvider,
     ElectricityProvider, EmobilityProvider, EnergyShareProvider, GasProvider, HeatProvider,
-    HemsProvider, MwStProvider, ServiceProvider, SolarProvider, WaterProvider,
+    HemsProvider, MwStProvider, NetzentgeltzuschussProvider, ServiceProvider, SolarProvider,
+    WaterProvider,
 };
 
 // The arithmetic core — `Amount<P>` fixed-point money, the `Rounding` modes

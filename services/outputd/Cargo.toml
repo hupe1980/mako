@@ -69,7 +69,7 @@ qrcodegen    = "1.8"
 # Carrier surgery: locating the XMP stream `document::facturx` extends, and
 # reading page text so gates prove mandatory content is printed. Version kept
 # in step with en16931-formats' own lopdf.
-lopdf        = { version = "0.44", default-features = false }
+lopdf        = { version = "0.48", default-features = false }
 
 [dev-dependencies]
 mako-service = { workspace = true, features = ["testing"] }

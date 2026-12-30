@@ -1,4 +1,4 @@
-//! Benchmarks for outbox polling, deadline polling, and projection catch-up.
+//! Benchmarks for outbox and deadline polling.
 //!
 //! These measure the core hot-paths that are directly on the regulatory
 //! critical path:
@@ -10,10 +10,6 @@
 //! - **`bench_deadline_due_now`** — `DeadlineStore::due_now()` at varying
 //!   deadline counts.  Called on every poll cycle of the deadline scheduler.
 //!
-//! - **`bench_projection_catchup`** — `ProjectionRunner::catch_up_persistent`
-//!   replaying a growing stream.  Validates that projection checkpointing keeps
-//!   the cold-start replay time bounded.
-//!
 //! # Running
 //!
 //! ```bash
@@ -22,17 +18,13 @@
 //!
 //! Results are written to `target/criterion/workers/`.
 
-use mako_engine::event_store::{AppendBatch, AtomicAppend};
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use mako_engine::{
     deadline::{Deadline, DeadlineStore as _, InMemoryDeadlineStore},
-    envelope::{EventEnvelope, NewEvent},
-    event_store::{ExpectedVersion, InMemoryEventStore},
     ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId},
     outbox::{InMemoryOutboxStore, OutboxMessage, OutboxStore as _},
-    projection::{GlobalProjectionCheckpoint, Projection, ProjectionRunner},
     version::WorkflowId,
 };
 use tokio::runtime::Runtime;
@@ -80,25 +72,6 @@ fn make_deadline(past: time::OffsetDateTime) -> Deadline {
     )
 }
 
-fn make_event() -> NewEvent {
-    NewEvent::new(
-        CorrelationId::new(),
-        None,
-        ConversationId::new(),
-        ProcessId::new(),
-        TenantId::new(),
-        wid(),
-        "SupplierChangeInitiated",
-        1,
-        serde_json::json!({
-            "pruefidentifikator": 55001,
-            "sender": "4012345000023",
-            "receiver": "9900357000004"
-        }),
-        mako_engine::envelope::Akteur::System,
-    )
-}
-
 /// Seed an outbox store with `depth` pending messages; return the store.
 fn seeded_outbox(rt: &Runtime, depth: usize) -> InMemoryOutboxStore {
     let store = InMemoryOutboxStore::new();
@@ -122,48 +95,6 @@ fn seeded_deadlines_overdue(rt: &Runtime, count: usize) -> InMemoryDeadlineStore
         }
     });
     store
-}
-
-/// Seed an event store with `n` events on a single stream; return the pair.
-fn seeded_events(rt: &Runtime, n: usize) -> (InMemoryEventStore, StreamId) {
-    let store = InMemoryEventStore::new();
-    let stream = StreamId::new("bench/projection-stream");
-    let events: Vec<NewEvent> = (0..n).map(|_| make_event()).collect();
-    rt.block_on(async {
-        store
-            .append(AppendBatch::new(
-                &stream,
-                ExpectedVersion::NoStream,
-                &events,
-            ))
-            .await
-            .expect("seeded append");
-    });
-    (store, stream)
-}
-
-// ── NoopProjection ────────────────────────────────────────────────────────────
-
-/// Minimal no-op projection for benchmarking catch-up overhead in isolation.
-#[derive(Default)]
-struct NopProjection {
-    event_count: u64,
-    last_seq: Option<u64>,
-}
-
-impl Projection for NopProjection {
-    fn name(&self) -> &'static str {
-        "bench-nop"
-    }
-
-    fn handle_event(&mut self, envelope: &EventEnvelope) {
-        self.event_count += 1;
-        self.last_seq = Some(envelope.sequence_number);
-    }
-
-    fn last_sequence(&self) -> Option<u64> {
-        self.last_seq
-    }
 }
 
 // ── Benchmarks ────────────────────────────────────────────────────────────────
@@ -212,50 +143,12 @@ fn bench_deadline_due_now(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmark `ProjectionRunner::catch_up_matching_streams` replaying streams
-/// with `n` events (cold start — empty checkpoint).
-///
-/// Uses `catch_up_matching_streams` which only requires `EventStore` (no
-/// `ProjectionCheckpointStore`), making it suitable for `InMemoryEventStore`.
-/// This validates that projection catch-up is O(new events) and that the
-/// per-event cost stays bounded even at 1 000 events.
-fn bench_projection_catchup(c: &mut Criterion) {
-    let rt = make_rt();
-    let mut group = c.benchmark_group("projection/catch_up_matching_streams");
-
-    for n_events in [10, 100, 500, 1_000] {
-        let (store, _stream) = seeded_events(&rt, n_events);
-        group.bench_with_input(BenchmarkId::new("events", n_events), &n_events, |b, _n| {
-            b.to_async(&rt).iter(|| async {
-                // Cold-start: fresh projection + empty checkpoint each iteration.
-                let mut proj = NopProjection::default();
-                let checkpoint = GlobalProjectionCheckpoint::new();
-                let result = ProjectionRunner::catch_up_matching_streams(
-                    &mut proj,
-                    &store,
-                    None,        // no prefix filter — scan all streams
-                    &checkpoint, // empty checkpoint → full replay
-                )
-                .await
-                .expect("catch_up_matching_streams");
-                black_box(result)
-            });
-        });
-    }
-    group.finish();
-}
-
 // `criterion_group!` (criterion 0.5) expands to an undocumented `pub fn`; a private
 // module keeps the group functions out of the crate's exported items.
 mod groups {
     use super::*;
 
-    criterion_group!(
-        workers,
-        bench_outbox_pending_now,
-        bench_deadline_due_now,
-        bench_projection_catchup,
-    );
+    criterion_group!(workers, bench_outbox_pending_now, bench_deadline_due_now);
 }
 
 criterion_main!(groups::workers);

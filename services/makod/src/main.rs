@@ -63,14 +63,14 @@ mod transport;
 // Flat-path aliases so every historical `crate::<module>` path keeps resolving
 // inside the binary crate (which compiles the module tree independently of the
 // lib target). Mirrors the re-export block in lib.rs.
-use crate::api::{edifact_api, malo_admin_api, migration_api, partner_api};
+use crate::api::{edifact_api, malo_admin_api, partner_api};
 use crate::core::{
     cedar_authz, config, deployment, einrichtung, erp_adapter, health, malo_cache, malo_sync,
     party_registry, preflight, worker_health, zertifikat_monitor,
 };
 use crate::orchestrator::{
     adapters, commands_api, deadline_dispatch, dvgw_ingest, edifact_renderer, ingest_dispatcher,
-    netzzugang, projection_worker,
+    netzzugang,
 };
 use crate::transport::{
     api_bridge, as4_clients, as4_evidence, as4_ingest, as4_sender, contrl_ack, malo_ident_sender,
@@ -418,23 +418,6 @@ struct Cli {
     )]
     snapshot_interval: u64,
 
-    /// How often (in seconds) the projection checkpoint worker persists its
-    /// cursor to SlateDB.
-    ///
-    /// A shorter interval reduces replay time after an unclean restart at the
-    /// cost of more I/O. Set to 0 to disable the projection checkpoint worker.
-    ///
-    /// Defaults to 60 seconds.
-    ///
-    /// Can also be set via the `MAKOD_PROJECTION_CHECKPOINT_INTERVAL` environment variable.
-    #[arg(
-        long,
-        value_name = "SECS",
-        default_value_t = 60,
-        env = "MAKOD_PROJECTION_CHECKPOINT_INTERVAL"
-    )]
-    projection_checkpoint_interval: u64,
-
     /// TCP address on which the API-Webdienste Strom server listens.
     ///
     /// When set, makod exposes the BDEW API-Webdienste Strom endpoints
@@ -512,6 +495,12 @@ struct Cli {
     /// with the key; the boot refuses a pair that does not belong together.
     #[arg(long, env = "MAKOD_WEBDIENSTE_SIGNING_CERT_PEM")]
     webdienste_signing_cert_pem: Option<String>,
+
+    /// PEM file with the SM-PKI root and the Sub-CAs that issue EMT.API
+    /// signature certificates. The certificate that signed an inbound request
+    /// must be issued by one of them; required with `--api-webdienste-addr`.
+    #[arg(long, value_name = "PATH", env = "MAKOD_WEBDIENSTE_SIGNER_CA")]
+    webdienste_signer_ca: Option<std::path::PathBuf>,
 
     /// Server trust anchor (PEM) for outbound API calls. Configured anchors replace platform roots.
     ///
@@ -880,20 +869,6 @@ struct Cli {
 /// When no subcommand is given, `makod` starts the daemon normally.
 #[derive(Debug, Clone, clap::Subcommand)]
 enum CliCommand {
-    /// Run all pending state migrations and exit.
-    ///
-    /// Connects to the configured event store, executes the same migration
-    /// pipeline as `POST /admin/migrations`, prints a JSON report to stdout,
-    /// and exits with status 0 on success or 1 on any migration failure.
-    ///
-    /// Use this as a Kubernetes `initContainer` or Compose `depends_on` step
-    /// to ensure schema migrations are applied before the daemon starts.
-    ///
-    /// Example:
-    /// ```text
-    /// makod --config makod.toml migrate
-    /// ```
-    Migrate,
     /// Render a first ESS schedule from a frozen Flexpool nomination without sending it.
     Fahrplan(fahrplan::Args),
     /// Rehearse a Strom NB occurrence with a private, local capture store.
@@ -1095,6 +1070,7 @@ async fn async_main(
             && cli.webdienste_client_key_pem.is_some(),
         allow_unauthenticated_webdienste_client: cli.allow_unauthenticated_webdienste_client,
         webdienste_signing_key: cli.webdienste_signing_key_pem.is_some(),
+        webdienste_signer_ca: cli.webdienste_signer_ca.as_deref(),
         allow_no_as4_signing: cli.allow_no_as4_signing,
         edifact_outbox_webhook_url: cli.edifact_outbox_webhook_url.as_deref(),
         erp_webhook_secret: cli
@@ -1255,15 +1231,6 @@ async fn async_main(
     } else {
         store
     };
-
-    // `makod migrate` runs pending FV migrations and exits, so an operator can
-    // use it as a Kubernetes initContainer or a Compose `depends_on` step
-    // without starting the HTTP/AS4 servers.
-    if matches!(cli.command, Some(CliCommand::Migrate)) {
-        let migrated = run_migrations(&store).await;
-        store.close_owned().await?;
-        return migrated;
-    }
 
     // ── Dead-letter sink ─────────────────────────────────────────────
     //
@@ -1661,6 +1628,9 @@ async fn async_main(
                     allow_unauthenticated: cli.webdienste_allow_unauthenticated,
                     trust_client_mp_id_header: cli.webdienste_trust_client_mp_id_header
                         || cli.webdienste_allow_unauthenticated,
+                    signers: checked.webdienste_signers.clone().expect(
+                        "preflight requires the signer CAs when --api-webdienste-addr is set",
+                    ),
                 },
             )
             .await?,
@@ -1692,7 +1662,6 @@ async fn async_main(
         marktd_client: marktd_client.clone(),
         snapshot_interval: cli.snapshot_interval,
         deadline_poll_interval_secs: cli.deadline_poll_interval_secs,
-        projection_checkpoint_interval: cli.projection_checkpoint_interval,
         health_state: health_state.clone(),
     })
     .await?;
@@ -2045,6 +2014,9 @@ fn apply_config_file(
                 wd.signing_cert_pem_file.as_ref(),
             )?;
         }
+        if cli.webdienste_signer_ca.is_none() {
+            cli.webdienste_signer_ca = wd.signer_ca_pem_file;
+        }
         if cli.webdienste_root_ca_pem.is_empty()
             && let Some(paths) = wd.client_root_ca_pem_files
         {
@@ -2080,11 +2052,6 @@ fn apply_config_file(
             && let Some(n) = engine.snapshot_interval
         {
             cli.snapshot_interval = n;
-        }
-        if is_default("projection_checkpoint_interval")
-            && let Some(n) = engine.projection_checkpoint_interval
-        {
-            cli.projection_checkpoint_interval = n;
         }
         if is_default("deadline_poll_interval_secs")
             && let Some(n) = engine.deadline_poll_interval_secs
@@ -2240,58 +2207,6 @@ fn apply_config_file(
     }
 
     Ok(())
-}
-
-// ── `makod migrate` ───────────────────────────────────────────────────────────
-
-/// Run every pending format-version migration and return.
-///
-/// Prints a one-line JSON summary on stdout for CI log capture. `workflows`
-/// names what was actually covered — a count alone reads as complete whatever
-/// the migration happens to include.
-///
-/// # Errors
-///
-/// Returns an error when any individual migration reported one, so the exit
-/// code gates the deployment step that invoked it.
-async fn run_migrations(store: &SlateDbStore) -> anyhow::Result<()> {
-    // Migrate FV2025-10-01 → FV2026-10-01 (the only active transition).
-    // When more transitions exist, iterate over them here in order.
-    match migration_api::dispatch_migrations("FV2025-10-01", "FV2026-10-01", store).await {
-        Some((report, workflows)) if report.errors.is_empty() => {
-            // JSON summary on stdout for CI log capture. `workflows` names
-            // what was actually covered — a count alone reads as complete
-            // whatever the migration happens to include.
-            println!(
-                "{{\"migrated\":{},\"skipped\":{},\"workflows\":{},\"errors\":[]}}",
-                report.migrated,
-                report.skipped,
-                serde_json::to_string(&workflows).unwrap_or_else(|_| "[]".to_owned()),
-            );
-            tracing::info!(
-                migrated = report.migrated,
-                skipped = report.skipped,
-                workflows = workflows.len(),
-                "makod migrate: all migrations completed successfully",
-            );
-            Ok(())
-        }
-        Some((report, _workflows)) => {
-            for err in &report.errors {
-                tracing::error!(error = %err, "migration error");
-            }
-            anyhow::bail!(
-                "makod migrate: {} migration error(s) — see log for details",
-                report.errors.len()
-            );
-        }
-        None => {
-            tracing::info!(
-                "makod migrate: no applicable migration found for this transition; nothing to do"
-            );
-            Ok(())
-        }
-    }
 }
 
 // ── ProcessRegistry startup reconciliation ────────────────────────────
@@ -2819,7 +2734,7 @@ roles = ["TK"]"#,
             // The configuration check and its output format, likewise.
             "check_config",
             "json",
-            // Subcommand selector (`makod migrate`).
+            // Subcommand selector (`makod shadow`).
             "command",
             // Populated from the file's `[[party]]` array, not from a flag.
             "parties",

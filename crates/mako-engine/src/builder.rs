@@ -237,9 +237,8 @@ pub trait EngineModule: Send + 'static {
     /// its name.
     ///
     /// A [`WorkflowDriver`] carries what a host needs to treat the workflow by
-    /// name — the labels it owns, and the typed entry points that run a fired
-    /// deadline or a format-version migration — so nothing outside the module
-    /// maps names back to types. [`EngineContext::drivers`] collects them, and
+    /// name — the labels it owns, and the typed entry point that runs a fired
+    /// deadline — so nothing outside the module maps names back to types. [`EngineContext::drivers`] collects them, and
     /// [`EngineContext::registered_workflows`] is their names.
     ///
     /// # The invariant
@@ -661,23 +660,23 @@ pub trait As4Sender: Send + Sync + 'static {
 /// Obtain via [`EngineContext::run_outbox_worker`] and drive by spawning
 /// [`OutboxWorker::run`] in a Tokio task.
 ///
-/// # Polling behaviour
+/// # Lanes
 ///
-/// When the poll returns an empty batch the worker sleeps for `poll_interval`
-/// before polling again.  Non-empty batches are processed immediately.
+/// Each recipient has its own lane, up to [`MAX_LANES`] at a time: messages to
+/// one partner go out one after the other, oldest first, and a partner that
+/// does not answer holds up nobody else. An exchange may take minutes to time
+/// out; an APERAK to another partner is due in 45.
 ///
 /// # Error handling
 ///
 /// Successful sends are acknowledged via [`OutboxStore::acknowledge`].
-/// Failed sends are rescheduled via [`OutboxStore::reschedule`] using
-/// **full-jitter exponential backoff**: `delay = rand(0, min(MAX, BASE * 2^n))`
-/// where `n = attempt_count`. This avoids thundering-herd when multiple
-/// `makod` instances restart simultaneously after a receiver outage.
+/// Failed sends are rescheduled via [`OutboxStore::reschedule`] with
+/// exponential backoff and equal jitter (see `backoff_delay`).
 ///
-/// When `attempt_count >= max_attempts`, the message is **acknowledged** (removed
-/// from the outbox) and a [`DeadLetterReason::OutboxExhausted`] record is written
-/// to the dead-letter sink. This prevents permanently-undeliverable messages
-/// from clogging the outbox forever.
+/// A message is given up when its retry window has elapsed since the first
+/// attempt, or at once when its failure cannot heal: a
+/// [`DeadLetterReason::OutboxExhausted`] record is written to the dead-letter
+/// sink, then the message is removed from the outbox.
 ///
 /// All errors are emitted as structured `tracing` events at `warn` / `error`
 /// level rather than `eprintln!`, so they appear in the application's log
@@ -688,7 +687,9 @@ pub trait As4Sender: Send + Sync + 'static {
 /// ```rust,ignore
 /// use std::time::Duration;
 ///
-/// let worker = ctx.run_outbox_worker(my_sender, 50, Duration::from_secs(1));
+/// let worker = ctx.run_outbox_worker(
+///     my_sender, 50, Duration::from_secs(1), Duration::from_secs(72 * 3600),
+/// );
 /// tokio::spawn(async move { worker.run().await });
 /// ```
 ///
@@ -702,26 +703,17 @@ pub struct OutboxWorker<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> {
     deadline_store: DS,
     batch_size: usize,
     poll_interval: std::time::Duration,
-    /// Maximum total delivery attempts before a message is dead-lettered — a
-    /// runaway belt, not the budget. The budget is [`Self::max_retry_window`]:
-    /// the backoff is full-jitter, so an attempt *count* cannot promise a
-    /// retry *duration*, and the BDEW retry duty is stated in hours.
-    max_attempts: u32,
-    /// Maximum age (from `created_at`) a message is retried for before it is
-    /// dead-lettered. This is what honours a time-stated retry duty (BDEW AS4
-    /// Kommunikationshandbuch: 72 h for unacknowledged messages) — see
-    /// `mako_as4::constants::MAX_RETRY_DURATION_SECS`.
-    ///
-    /// Checked only after at least one attempt: a message that aged in a
-    /// stopped worker still gets its first try rather than being buried
-    /// unsent.
+    /// How long after its first attempt a message is retried before it is
+    /// dead-lettered. The BDEW AS4 retry duty is stated in hours (72 h for
+    /// unacknowledged messages — `mako_as4::constants::MAX_RETRY_DURATION_SECS`),
+    /// so the budget is a duration and not an attempt count.
     max_retry_window: std::time::Duration,
-    /// Sink for messages that exceed `max_attempts` or `max_retry_window`.
+    /// Sink for messages that are given up.
     dead_letter_sink: std::sync::Arc<dyn crate::dead_letter::DeadLetterSink>,
     /// Optional liveness heartbeat — stores the current UTC Unix timestamp
     /// (seconds) after each poll cycle so health probes can detect stale workers.
     heartbeat: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
-    /// Graceful-shutdown signal. When cancelled the worker finishes the message
+    /// Graceful-shutdown signal. When cancelled the worker finishes the messages
     /// it is delivering, then returns from [`OutboxWorker::run`] — see
     /// [`OutboxWorker::with_shutdown`].
     shutdown: Option<tokio_util::sync::CancellationToken>,
@@ -738,7 +730,7 @@ pub struct OutboxWorker<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> {
 /// period, which turns a graceful drain into a SIGKILL.
 ///
 /// Public so that binaries running their own poll-loop workers alongside the
-/// engine's (projection catch-up, webhook delivery, retention purges) can honour
+/// engine's (webhook delivery, retention purges) can honour
 /// the same token and stop before the store is closed.
 pub async fn sleep_or_cancel(
     dur: std::time::Duration,
@@ -754,326 +746,296 @@ pub async fn sleep_or_cancel(
     }
 }
 
-/// Compute a full-jitter exponential backoff delay.
-///
-/// `attempt` is the number of prior attempts (0 = first retry).
-/// `entropy` provides randomness; derive from a stable message identifier
-/// (e.g. hash of `message_id`) rather than the current timestamp — a
-/// timestamp-derived value is deterministic within a single batch, which
-/// defeats jitter when multiple messages fail simultaneously.
-///
-/// | attempt | window (s) | expected delay (s) |
-/// |---------|------------|-------------------|
-/// | 0       | 5          | 2.5               |
-/// | 1       | 10         | 5                 |
-/// | 2       | 20         | 10                |
-/// | 3       | 40         | 20                |
-/// | 4       | 80         | 40                |
-/// | 5+      | 300 (cap)  | 150               |
 /// A deadline the scheduler counts in `makod_delivery_window_missed_total`
 /// when it fires: an APERAK or CONTRL delivery window, still registered.
 fn is_missed_delivery_window(label: &str) -> bool {
     mako_fristen::is_delivery_window(label)
 }
 
-fn backoff_delay(attempt: u32, entropy: u64) -> std::time::Duration {
-    const BASE_SECS: u64 = 5;
-    const MAX_SECS: u64 = 300;
-    // Exponential window: BASE * 2^attempt, capped at MAX.
-    let window = BASE_SECS
-        .saturating_mul(1u64.wrapping_shl(attempt.min(5)))
-        .min(MAX_SECS);
-    // Full jitter: uniform random in [0, window).
-    let jitter_secs = if window == 0 { 0 } else { entropy % window };
-    std::time::Duration::from_secs(jitter_secs)
+/// Exponential backoff with equal jitter: half the window, plus a random share
+/// of the other half. The fixed half keeps a refusing partner from being asked
+/// again at once; the random half spreads messages that failed together.
+///
+/// `attempt` is the number of earlier attempts. The window doubles from 5 s and
+/// stops at 300 s with the sixth.
+fn backoff_delay(attempt: u32) -> std::time::Duration {
+    const BASE_MS: u64 = 5_000;
+    const MAX_MS: u64 = 300_000;
+    let half = (BASE_MS << attempt.min(6)).min(MAX_MS) / 2;
+    std::time::Duration::from_millis(half + rand::random_range(0..=half))
+}
+
+/// Recipients an [`OutboxWorker`] delivers to at the same time.
+pub const MAX_LANES: usize = 16;
+
+/// What became of one message in its lane.
+enum Settled {
+    /// Delivered, rescheduled or given up: the lane goes on.
+    Yes,
+    /// The store refused a write, so the message is still due as it was. The
+    /// lane pauses rather than spin on it.
+    StoreRefused,
 }
 
 impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
     /// Run the outbox drain loop until the shutdown token is cancelled.
     ///
     /// Without a token (see [`OutboxWorker::with_shutdown`]) the loop runs until
-    /// the task is aborted or the process exits. With one, cancellation is
-    /// observed between messages and during the idle sleep, so an in-flight
-    /// delivery is always finished and acknowledged before the worker returns —
-    /// dropping it mid-`send` would risk a duplicate AS4 delivery on restart.
+    /// the task is aborted or the process exits. With one, no further message
+    /// is started and every delivery in flight is finished and acknowledged
+    /// before the worker returns — dropping one mid-`send` would risk a
+    /// duplicate AS4 delivery on restart.
     ///
-    /// # Panics
-    ///
-    /// Panics if `time::Duration::try_from(delay)` overflows (unreachable for
-    /// the delay values produced by `backoff_delay`).
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one linear procedure; splitting it would scatter its steps across helpers used once"
-    )]
+    /// Liveness ticks on every turn of this loop, which no delivery blocks.
     pub async fn run(self) {
+        use futures_util::stream::{FuturesUnordered, StreamExt as _};
+
+        let mut lanes = FuturesUnordered::new();
+        let mut busy: std::collections::HashSet<Box<str>> = std::collections::HashSet::new();
         loop {
-            if self
-                .shutdown
-                .as_ref()
-                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-            {
+            self.tick();
+            let stopping = self.stopping();
+            if stopping && lanes.is_empty() {
                 tracing::info!("outbox worker: shutdown signalled; stopping");
                 return;
             }
-            // Tick liveness at the *start* of every poll cycle, ahead of the
-            // early-`continue` paths below.  An idle worker (empty outbox) and
-            // one retrying after a store error are both alive and must keep
-            // ticking; only a worker genuinely hung inside an `.await` stops.
-            if let Some(ref hb) = self.heartbeat {
-                hb.store(
-                    time::OffsetDateTime::now_utc().unix_timestamp(),
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-            }
-
-            let batch = match self.store.pending(self.batch_size, self.clock.now()).await {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!(error = %e, "outbox worker: store error polling pending messages (will retry)");
-                    if !sleep_or_cancel(self.poll_interval, self.shutdown.as_ref()).await {
-                        return;
+            if !stopping && lanes.len() < MAX_LANES {
+                let wanted = |m: &crate::outbox::OutboxMessage| {
+                    self.sender.handles(m) && !busy.contains(&m.recipient)
+                };
+                let due = self
+                    .store
+                    .pending_where(self.batch_size, self.clock.now(), &wanted)
+                    .await;
+                match due {
+                    Ok(batch) => {
+                        let mut opened = false;
+                        for (recipient, messages) in by_recipient(batch) {
+                            if lanes.len() == MAX_LANES {
+                                break;
+                            }
+                            busy.insert(recipient.clone());
+                            lanes.push(self.lane(recipient, messages));
+                            opened = true;
+                        }
+                        // One partner's backlog can fill the batch: ask again
+                        // for the others while a lane is free.
+                        if opened {
+                            continue;
+                        }
                     }
-                    continue;
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "outbox worker: store error polling pending messages (will retry)",
+                    ),
+                }
+            }
+            let shutdown = async {
+                match &self.shutdown {
+                    Some(token) if !stopping => token.cancelled().await,
+                    _ => std::future::pending().await,
                 }
             };
-
-            if batch.is_empty() {
-                if !sleep_or_cancel(self.poll_interval, self.shutdown.as_ref()).await {
-                    return;
+            tokio::select! {
+                Some(recipient) = lanes.next() => {
+                    busy.remove(&recipient);
                 }
-                continue;
-            }
-
-            // A batch of nothing but other consumers' messages must still sleep.
-            // Polling a queue that is full of another worker's traffic and
-            // looping straight back is a busy spin that burns a core and starves
-            // the runtime — the exact opposite of what the ownership rule is for.
-            let mut handled_any = false;
-            for msg in batch {
-                // Between messages, not inside one: a `send` that is already in
-                // flight must run to its `acknowledge`, or the counterparty
-                // receives a message the outbox still believes is pending and
-                // redelivers it after the restart.
-                if self
-                    .shutdown
-                    .as_ref()
-                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-                {
-                    tracing::info!(
-                        "outbox worker: shutdown signalled mid-batch; \
-                         remaining messages stay queued for the next start"
-                    );
-                    return;
-                }
-                // ── Ownership ─────────────────────────────────────────
-                // Not this sender's message. Leave it exactly as it is:
-                // another consumer of the same outbox owns it, and touching
-                // its attempt count or dead-lettering it here would consume a
-                // retry budget that is not ours to spend.
-                if !self.sender.handles(&msg) {
-                    continue;
-                }
-                handled_any = true;
-                // ── Retry budget ──────────────────────────────────────
-                // `attempt_count` starts at 0 and is incremented on each
-                // `reschedule` call. The message is permanently undeliverable
-                // when the retry *window* has elapsed (the BDEW duty is stated
-                // in hours, and full-jitter backoff makes a count no proxy for
-                // a duration) or the attempt belt is exhausted: acknowledge it
-                // (remove from outbox) and dead-letter it so the regulatory
-                // audit trail is preserved. The window is only consulted after
-                // a first attempt, so a message that aged while the worker was
-                // down still gets tried once.
-                let age = self.clock.now() - msg.created_at;
-                let window_elapsed = msg.attempt_count > 0
-                    && age
-                        >= time::Duration::try_from(self.max_retry_window)
-                            .unwrap_or(time::Duration::hours(72));
-                if msg.attempt_count >= self.max_attempts || window_elapsed {
-                    tracing::error!(
-                        message_id   = %msg.message_id,
-                        message_type = %msg.message_type,
-                        recipient    = %msg.recipient,
-                        attempts     = msg.attempt_count,
-                        max_attempts = self.max_attempts,
-                        age_secs     = age.whole_seconds(),
-                        window_secs  = self.max_retry_window.as_secs(),
-                        "outbox worker: retry budget exhausted; dead-lettering message",
-                    );
-                    let reason = format!("delivery exhausted after {} attempts", msg.attempt_count);
-                    if !self.announce_failure(&msg, &reason).await {
-                        continue;
-                    }
-                    // The entry is deleted only once its dead letter is
-                    // written: acknowledging first would leave nothing of the
-                    // message if the record then failed.
-                    if let Err(e) = self
-                        .dead_letter_sink
-                        .reject(&crate::dead_letter::DeadLetterReason::OutboxExhausted {
-                            message_id: msg.message_id,
-                            message_type: msg.message_type.to_string(),
-                            recipient: msg.recipient.to_string(),
-                            last_error: reason,
-                            attempts: msg.attempt_count,
-                        })
-                        .await
-                    {
-                        tracing::error!(
-                            message_id = %msg.message_id,
-                            error = %e,
-                            "outbox worker: dead letter not written; the message stays in the \
-                             outbox and is dead-lettered on the next poll",
-                        );
-                        continue;
-                    }
-                    if let Err(e) = self.store.acknowledge(msg.message_id).await {
-                        tracing::error!(
-                            message_id = %msg.message_id,
-                            error = %e,
-                            "outbox worker: acknowledge after exhaust failed; message may reappear",
-                        );
-                    }
-                    continue;
-                }
-
-                // ── First-attempt stamp ───────────────────────────────
-                // Recorded durably *before* the first send, so a retry —
-                // after a crash between send and reschedule as well — carries
-                // the same instant. Without the stamp on disk there is no
-                // send: a retry could not reproduce what this attempt signed.
-                let mut msg = msg;
-                if msg.first_attempt_at.is_none() {
-                    match self
-                        .store
-                        .record_first_attempt(msg.message_id, time::OffsetDateTime::now_utc())
-                        .await
-                    {
-                        Ok(Some(at)) => msg.first_attempt_at = Some(at),
-                        // Acknowledged by someone else meanwhile.
-                        Ok(None) => continue,
-                        Err(e) => {
-                            tracing::error!(
-                                message_id = %msg.message_id,
-                                error = %e,
-                                "outbox worker: first attempt not recorded; not sending, the \
-                                 message stays queued",
-                            );
-                            continue;
-                        }
-                    }
-                }
-
-                match self.sender.send(&msg).await {
-                    Ok(()) => {
-                        if let Err(e) = self.store.acknowledge(msg.message_id).await {
-                            tracing::warn!(
-                                message_id = %msg.message_id,
-                                error = %e,
-                                "outbox worker: acknowledge failed",
-                            );
-                        }
-                        // The message is out, so any delivery window that was
-                        // watching for it has been answered — retire it.
-                        //
-                        // Nothing else cancels these. A monitoring deadline that
-                        // outlives the obligation it monitors fires for every
-                        // process, including every one that answered on time,
-                        // and the scheduler cannot tell those apart because a
-                        // deadline reaching `due_now` is late by construction.
-                        // Leaving them registered turns the miss counters into
-                        // counts of *processes started*.
-                        self.discharge_delivery_window(&msg).await;
-                    }
-                    // Permanent error: dead-letter immediately without retrying.
-                    // PartnerUnknown requires operator intervention (configure the partner);
-                    // Serialization errors will never succeed on retry; a missing
-                    // wire-format renderer cannot appear between attempts — its own
-                    // documentation promises immediate dead-lettering, and until this
-                    // arm matched it, that promise was broken and the message burned
-                    // the whole retry budget first.
-                    Err(ref e)
-                        if e.is_partner_unknown()
-                            || e.is_renderer_not_implemented()
-                            || matches!(e, EngineError::Serialization(_)) =>
-                    {
-                        tracing::error!(
-                            message_id   = %msg.message_id,
-                            message_type = %msg.message_type,
-                            recipient    = %msg.recipient,
-                            error        = %e,
-                            "outbox worker: permanent send failure; dead-lettering without retry",
-                        );
-                        if !self.announce_failure(&msg, &e.to_string()).await {
-                            continue;
-                        }
-                        if let Err(de) = self
-                            .dead_letter_sink
-                            .reject(&crate::dead_letter::DeadLetterReason::OutboxExhausted {
-                                message_id: msg.message_id,
-                                message_type: msg.message_type.to_string(),
-                                recipient: msg.recipient.to_string(),
-                                last_error: e.to_string(),
-                                attempts: msg.attempt_count,
-                            })
-                            .await
-                        {
-                            tracing::error!(
-                                message_id = %msg.message_id,
-                                error = %de,
-                                "outbox worker: dead letter not written; the message stays in \
-                                 the outbox and is dead-lettered on the next poll",
-                            );
-                            continue;
-                        }
-                        if let Err(re) = self.store.acknowledge(msg.message_id).await {
-                            tracing::error!(
-                                message_id = %msg.message_id,
-                                error = %re,
-                                "outbox worker: acknowledge after permanent failure failed",
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        // Stable jitter entropy derived from the UUID bytes of
-                        // `message_id`.  Using the last 8 bytes as a `u64` gives
-                        // uniform entropy across message IDs (UUIDs are random in
-                        // all 128 bits for v4) and is stable across Rust versions —
-                        // unlike `DefaultHasher`, whose algorithm is explicitly
-                        // documented as unstable.
-                        let entropy = {
-                            let uuid = msg.message_id.as_uuid();
-                            let bytes = uuid.as_bytes();
-                            u64::from_le_bytes(bytes[8..16].try_into().unwrap())
-                        };
-                        let delay = backoff_delay(msg.attempt_count, entropy);
-                        let retry_at = self.clock.now()
-                            + time::Duration::try_from(delay).unwrap_or(time::Duration::minutes(5));
-                        tracing::warn!(
-                            message_id   = %msg.message_id,
-                            attempt      = msg.attempt_count,
-                            max_attempts = self.max_attempts,
-                            retry_in     = ?delay,
-                            error        = %e,
-                            "outbox worker: send failed; rescheduling with backoff",
-                        );
-                        if let Err(re) = self.store.reschedule(msg.message_id, retry_at).await {
-                            tracing::error!(
-                                message_id = %msg.message_id,
-                                error      = %re,
-                                "outbox worker: reschedule failed; message may be stuck",
-                            );
-                        }
-                    }
-                }
-            }
-
-            // Nothing in this batch was ours: sleep before polling again, or a
-            // queue held by the other consumer turns this loop into a spin.
-            if !handled_any && !sleep_or_cancel(self.poll_interval, self.shutdown.as_ref()).await {
-                return;
+                () = tokio::time::sleep(self.poll_interval) => {}
+                () = shutdown => {}
             }
         }
     }
+
+    fn tick(&self) {
+        if let Some(hb) = &self.heartbeat {
+            hb.store(
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+    }
+
+    fn stopping(&self) -> bool {
+        self.shutdown
+            .as_ref()
+            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+    }
+
+    /// Deliver `messages` to one recipient in order, then hand the recipient
+    /// back. A shutdown is observed between messages; what is left stays queued.
+    async fn lane(
+        &self,
+        recipient: Box<str>,
+        messages: Vec<crate::outbox::OutboxMessage>,
+    ) -> Box<str> {
+        for msg in messages {
+            if self.stopping() {
+                break;
+            }
+            if matches!(self.deliver(msg).await, Settled::StoreRefused) {
+                sleep_or_cancel(self.poll_interval, self.shutdown.as_ref()).await;
+                break;
+            }
+        }
+        recipient
+    }
+
+    async fn deliver(&self, mut msg: crate::outbox::OutboxMessage) -> Settled {
+        // Consulted only after an attempt, so a message that aged while the
+        // worker was down still gets its first try.
+        let window_elapsed = msg.attempt_count > 0
+            && msg.first_attempt_at.is_some_and(|first| {
+                (time::OffsetDateTime::now_utc() - first).unsigned_abs() >= self.max_retry_window
+            });
+        if window_elapsed {
+            let reason = format!("delivery exhausted after {} attempts", msg.attempt_count);
+            return self.give_up(&msg, reason).await;
+        }
+
+        // Recorded durably *before* the first send, so a retry — after a crash
+        // between send and reschedule as well — carries the same instant.
+        // Without the stamp on disk there is no send: a retry could not
+        // reproduce what this attempt signed.
+        if msg.first_attempt_at.is_none() {
+            match self
+                .store
+                .record_first_attempt(msg.message_id, time::OffsetDateTime::now_utc())
+                .await
+            {
+                Ok(Some(at)) => msg.first_attempt_at = Some(at),
+                // Acknowledged by someone else meanwhile.
+                Ok(None) => return Settled::Yes,
+                Err(e) => {
+                    tracing::error!(
+                        message_id = %msg.message_id,
+                        error = %e,
+                        "outbox worker: first attempt not recorded; not sending, the \
+                         message stays queued",
+                    );
+                    return Settled::StoreRefused;
+                }
+            }
+        }
+
+        match self.sender.send(&msg).await {
+            Ok(()) => {
+                let acknowledged = self.store.acknowledge(msg.message_id).await;
+                // The message is out, so any delivery window that was watching
+                // for it has been answered — retire it. Nothing else cancels
+                // these, and the scheduler cannot tell an answered window from
+                // a missed one: a deadline reaching `due_now` is late by
+                // construction.
+                self.discharge_delivery_window(&msg).await;
+                match acknowledged {
+                    Ok(()) => Settled::Yes,
+                    Err(e) => {
+                        tracing::warn!(
+                            message_id = %msg.message_id,
+                            error = %e,
+                            "outbox worker: acknowledge failed",
+                        );
+                        Settled::StoreRefused
+                    }
+                }
+            }
+            // No retry can heal these: an unknown partner needs the operator,
+            // and a payload that does not serialize or has no renderer is the
+            // same on every attempt.
+            Err(e)
+                if e.is_partner_unknown()
+                    || e.is_renderer_not_implemented()
+                    || matches!(e, EngineError::Serialization(_)) =>
+            {
+                self.give_up(&msg, e.to_string()).await
+            }
+            Err(e) => {
+                let delay = backoff_delay(msg.attempt_count);
+                tracing::warn!(
+                    message_id   = %msg.message_id,
+                    attempt      = msg.attempt_count,
+                    retry_in     = ?delay,
+                    error        = %e,
+                    "outbox worker: send failed; rescheduling with backoff",
+                );
+                match self
+                    .store
+                    .reschedule(msg.message_id, self.clock.now() + delay)
+                    .await
+                {
+                    Ok(()) => Settled::Yes,
+                    Err(re) => {
+                        tracing::error!(
+                            message_id = %msg.message_id,
+                            error      = %re,
+                            "outbox worker: reschedule failed; the message is still due",
+                        );
+                        Settled::StoreRefused
+                    }
+                }
+            }
+        }
+    }
+
+    /// Dead-letter `msg` and remove it from the outbox.
+    ///
+    /// The entry is deleted only once its dead letter is written: acknowledging
+    /// first would leave nothing of the message if the record then failed.
+    async fn give_up(&self, msg: &crate::outbox::OutboxMessage, reason: String) -> Settled {
+        tracing::error!(
+            message_id   = %msg.message_id,
+            message_type = %msg.message_type,
+            recipient    = %msg.recipient,
+            attempts     = msg.attempt_count,
+            reason,
+            "outbox worker: giving the message up; dead-lettering",
+        );
+        if !self.announce_failure(msg, &reason).await {
+            return Settled::StoreRefused;
+        }
+        if let Err(e) = self
+            .dead_letter_sink
+            .reject(&crate::dead_letter::DeadLetterReason::OutboxExhausted {
+                message_id: msg.message_id,
+                message_type: msg.message_type.to_string(),
+                recipient: msg.recipient.to_string(),
+                last_error: reason,
+                attempts: msg.attempt_count,
+            })
+            .await
+        {
+            tracing::error!(
+                message_id = %msg.message_id,
+                error = %e,
+                "outbox worker: dead letter not written; the message stays in the \
+                 outbox and is dead-lettered on the next poll",
+            );
+            return Settled::StoreRefused;
+        }
+        if let Err(e) = self.store.acknowledge(msg.message_id).await {
+            tracing::error!(
+                message_id = %msg.message_id,
+                error = %e,
+                "outbox worker: acknowledge after giving up failed; message may reappear",
+            );
+            return Settled::StoreRefused;
+        }
+        Settled::Yes
+    }
+}
+
+/// Split `batch` by recipient, keeping the order within each and the order in
+/// which the recipients first appear.
+fn by_recipient(
+    batch: Vec<crate::outbox::OutboxMessage>,
+) -> Vec<(Box<str>, Vec<crate::outbox::OutboxMessage>)> {
+    let mut lanes: Vec<(Box<str>, Vec<crate::outbox::OutboxMessage>)> = Vec::new();
+    for msg in batch {
+        match lanes.iter_mut().find(|(r, _)| *r == msg.recipient) {
+            Some((_, messages)) => messages.push(msg),
+            None => lanes.push((msg.recipient.clone(), vec![msg])),
+        }
+    }
+    lanes
 }
 
 impl<ES, SS, OS, DS, PR> EngineContext<ES, SS, OS, DS, PR>
@@ -1086,19 +1048,15 @@ where
     /// `batch_size` — messages fetched per poll cycle.
     /// `poll_interval` — sleep duration when the batch is empty.
     ///
-    /// `max_attempts` — attempt belt against runaway loops; the real budget is
-    /// `max_retry_window`, the message age after which delivery is abandoned.
-    /// The BDEW AS4 retry duty is stated in *hours* (72 h for unacknowledged
-    /// messages — `mako_as4::constants::MAX_RETRY_DURATION_SECS`), and the
-    /// full-jitter backoff makes an attempt count no proxy for a duration, so
-    /// both are taken and either exhausts the message.
+    /// `max_retry_window` — how long after its first attempt a message is
+    /// retried before it is given up. The BDEW AS4 retry duty is 72 h for
+    /// unacknowledged messages (`mako_as4::constants::MAX_RETRY_DURATION_SECS`).
     ///
     /// ```rust,ignore
     /// use std::time::Duration;
     ///
     /// let worker = ctx.run_outbox_worker(
-    ///     my_sender, 50, Duration::from_secs(1),
-    ///     10_000, Duration::from_secs(72 * 3600),
+    ///     my_sender, 50, Duration::from_secs(1), Duration::from_secs(72 * 3600),
     /// );
     /// tokio::spawn(async move { worker.run().await });
     /// ```
@@ -1108,7 +1066,6 @@ where
         sender: S,
         batch_size: usize,
         poll_interval: std::time::Duration,
-        max_attempts: u32,
         max_retry_window: std::time::Duration,
     ) -> OutboxWorker<OS, S, DS>
     where
@@ -1121,7 +1078,6 @@ where
             deadline_store: self.deadline_store.clone(),
             batch_size,
             poll_interval,
-            max_attempts,
             max_retry_window,
             dead_letter_sink: self.dead_letter_sink.clone(),
             heartbeat: None,
@@ -1134,7 +1090,7 @@ impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
     /// Attach a liveness heartbeat to this worker.
     ///
     /// The worker will store the current UTC Unix timestamp (seconds) into
-    /// `heartbeat` at the end of every poll cycle.  Pass the same
+    /// `heartbeat` on every turn of its loop.  Pass the same
     /// `Arc<AtomicI64>` to the health endpoint so it can detect stale workers.
     #[must_use]
     pub fn with_heartbeat(
@@ -1147,8 +1103,8 @@ impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
 
     /// Attach a graceful-shutdown token.
     ///
-    /// Cancelling it makes [`OutboxWorker::run`] return at the next message
-    /// boundary or immediately out of its idle sleep. Await the worker's
+    /// Cancelling it makes [`OutboxWorker::run`] return once the deliveries in
+    /// flight are settled, or immediately out of its idle sleep. Await the worker's
     /// `JoinHandle` afterwards: the point of the token is that the caller can
     /// close the event store *after* the worker has stopped writing to it.
     #[must_use]
@@ -1157,20 +1113,6 @@ impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
         self
     }
 
-    /// Retire the delivery window `msg` was being watched by, if one is open.
-    ///
-    /// A delivery-window deadline exists to answer one question: *did this
-    /// message go out in time?* Once it has gone out the question is settled,
-    /// and leaving the deadline registered only guarantees a false alarm later.
-    /// [`fristen::discharges_delivery_window`] decides which labels a given
-    /// message type answers for; deadlines that merely share the stream (a
-    /// process-response window, say) are left alone.
-    ///
-    /// Best-effort: a failure here costs a spurious alert at the window's close,
-    /// never a lost or duplicated message, so it is logged rather than
-    /// propagated — the delivery itself has already been acknowledged.
-    ///
-    /// [`fristen::discharges_delivery_window`]: mako_fristen::discharges_delivery_window
     /// Enqueue the [`PROCESS_FAILED`](crate::outbox::PROCESS_FAILED) notice for
     /// `msg`, whose delivery is being given up. `false` when it could not be
     /// written: the caller then leaves `msg` queued, so the next poll gives it
@@ -1199,6 +1141,20 @@ impl<OS: OutboxStore, S: As4Sender, DS: DeadlineStore> OutboxWorker<OS, S, DS> {
         }
     }
 
+    /// Retire the delivery window `msg` was being watched by, if one is open.
+    ///
+    /// A delivery-window deadline exists to answer one question: *did this
+    /// message go out in time?* Once it has gone out the question is settled,
+    /// and leaving the deadline registered only guarantees a false alarm later.
+    /// [`fristen::discharges_delivery_window`] decides which labels a given
+    /// message type answers for; deadlines that merely share the stream (a
+    /// process-response window, say) are left alone.
+    ///
+    /// Best-effort: a failure here costs a spurious alert at the window's close,
+    /// never a lost or duplicated message, so it is logged rather than
+    /// propagated.
+    ///
+    /// [`fristen::discharges_delivery_window`]: mako_fristen::discharges_delivery_window
     async fn discharge_delivery_window(&self, msg: &crate::outbox::OutboxMessage) {
         let open = match self.deadline_store.for_stream(&msg.stream_id).await {
             Ok(deadlines) => deadlines,
@@ -1347,8 +1303,8 @@ impl As4Sender for LogAs4Sender {
 /// The `dispatch` function receives a fired [`Deadline`] and returns a future
 /// that dispatches the appropriate timeout command to the process. The function
 /// is responsible for resuming the correct workflow and calling `run_timeout`.
-/// After the future completes, the scheduler cancels the deadline from the
-/// store regardless of the dispatch outcome (to prevent re-firing).
+/// `Ok` cancels the deadline. An `Err` leaves it registered and postpones it: a
+/// Frist nobody decided must not disappear.
 ///
 /// ```rust,ignore
 /// use std::time::Duration;
@@ -1386,6 +1342,9 @@ pub struct DeadlineScheduler<DS: DeadlineStore> {
     /// Graceful-shutdown signal — see [`DeadlineScheduler::with_shutdown`].
     shutdown: Option<tokio_util::sync::CancellationToken>,
 }
+
+/// How long a deadline waits after a dispatch that no retry is known to heal.
+const FAILED_DISPATCH_RETRY: std::time::Duration = std::time::Duration::from_mins(15);
 
 impl<DS: DeadlineStore> DeadlineScheduler<DS> {
     /// Run the deadline poll loop until the shutdown token is cancelled.
@@ -1464,7 +1423,9 @@ impl<DS: DeadlineStore> DeadlineScheduler<DS> {
                 // says nothing about compliance — it was the reason this counter
                 // once tracked "Strom processes started" rather than "APERAKs
                 // missed". The discharge is what carries the meaning.
-                if is_missed_delivery_window(&label) {
+                //
+                // Once per window: a postponed one was counted when it came due.
+                if is_missed_delivery_window(&label) && !deadline.is_retry() {
                     let now = self.clock.now();
                     crate::metrics::EngineMetrics::global().delivery_window_missed(&label);
                     tracing::error!(
@@ -1479,36 +1440,41 @@ impl<DS: DeadlineStore> DeadlineScheduler<DS> {
                     );
                 }
 
-                let should_cancel = match (self.dispatch)(deadline).await {
-                    Ok(()) => true,
-                    Err(ref e) if e.is_version_conflict() => {
-                        // The process was modified concurrently; the timeout
-                        // command will be retried on the next poll cycle.
-                        // Do NOT cancel — let the deadline remain due so it
-                        // fires again until a non-conflict dispatch succeeds.
-                        tracing::warn!(
-                            deadline_id = %id,
-                            label       = %label,
-                            "deadline scheduler: VersionConflict; will retry on next poll",
-                        );
-                        false
-                    }
+                let workflow = deadline.workflow_id().name.clone();
+                let settled = match (self.dispatch)(deadline).await {
+                    Ok(()) => self.store.cancel(id).await,
                     Err(e) => {
-                        tracing::warn!(
-                            deadline_id = %id,
-                            label       = %label,
-                            error       = %e,
-                            "deadline scheduler: dispatch failed (permanent); cancelling",
-                        );
-                        true
+                        // A conflict or a store that is briefly away heals by
+                        // itself; anything else waits for an operator, and is
+                        // asked again so that the repair needs no restart.
+                        let wait = if e.is_version_conflict() || e.is_transient() {
+                            self.poll_interval
+                        } else {
+                            crate::metrics::EngineMetrics::global()
+                                .deadline_dispatch_failed(&workflow);
+                            tracing::error!(
+                                deadline_id = %id,
+                                workflow    = %workflow,
+                                label       = %label,
+                                error       = %e,
+                                "deadline scheduler: the workflow could not decide this \
+                                 deadline; it stays registered. Counter: \
+                                 makod_deadline_dispatch_failed_total",
+                            );
+                            FAILED_DISPATCH_RETRY
+                        };
+                        self.store.postpone(id, self.clock.now() + wait).await
                     }
                 };
-                if should_cancel && let Err(e) = self.store.cancel(id).await {
+                if let Err(e) = settled {
                     tracing::error!(
                         deadline_id = %id,
                         error       = %e,
-                        "deadline scheduler: cancel failed; deadline may fire again",
+                        "deadline scheduler: could not settle the deadline; it is still due",
                     );
+                    if !sleep_or_cancel(self.poll_interval, self.shutdown.as_ref()).await {
+                        return;
+                    }
                 }
             }
 
@@ -2668,7 +2634,6 @@ mod tests {
             // Far longer than the timeout below: the point is that cancellation
             // interrupts the idle sleep rather than being noticed after it.
             poll_interval: std::time::Duration::from_mins(5),
-            max_attempts: 48,
             max_retry_window: std::time::Duration::from_hours(72),
             dead_letter_sink: std::sync::Arc::new(crate::dead_letter::LogDeadLetterSink),
             heartbeat: None,
@@ -2731,7 +2696,6 @@ mod tests {
             deadline_store: InMemoryDeadlineStore::new(),
             batch_size: 10,
             poll_interval: std::time::Duration::from_millis(5),
-            max_attempts: 48,
             max_retry_window: std::time::Duration::from_hours(72),
             dead_letter_sink: std::sync::Arc::new(crate::dead_letter::LogDeadLetterSink),
             heartbeat: None,
@@ -2821,7 +2785,6 @@ mod tests {
             deadline_store: deadlines.clone(),
             batch_size: 10,
             poll_interval: std::time::Duration::from_millis(5),
-            max_attempts: 48,
             max_retry_window: std::time::Duration::from_hours(72),
             dead_letter_sink: std::sync::Arc::new(crate::dead_letter::LogDeadLetterSink),
             heartbeat: None,
@@ -2998,7 +2961,6 @@ mod tests {
             deadline_store: InMemoryDeadlineStore::new(),
             batch_size: 10,
             poll_interval: std::time::Duration::from_millis(5),
-            max_attempts: 48,
             max_retry_window: std::time::Duration::from_hours(72),
             dead_letter_sink: std::sync::Arc::new(std::sync::Arc::clone(&sink)),
             heartbeat: None,
@@ -3010,8 +2972,7 @@ mod tests {
 
     /// `RendererNotImplemented` is documented as permanent — the worker must
     /// dead-letter it on the *first* attempt, not burn the retry budget on a
-    /// failure that cannot heal between attempts. Until the permanent arm
-    /// matched it, this promise was broken.
+    /// failure that cannot heal between attempts.
     #[tokio::test(start_paused = true)]
     async fn a_missing_renderer_dead_letters_without_retrying() {
         let stream_id = crate::ids::StreamId::new("test-renderer-missing");
@@ -3042,15 +3003,13 @@ mod tests {
         );
     }
 
-    /// The retry budget is a *window*, not a count: a message whose age has
-    /// exceeded it after at least one attempt is dead-lettered even though the
-    /// attempt belt is nowhere near exhausted — full-jitter backoff makes a
-    /// count no proxy for the 72 h duty.
+    /// A message whose first attempt lies further back than the retry window is
+    /// dead-lettered.
     #[tokio::test(start_paused = true)]
     async fn an_aged_message_with_a_prior_attempt_is_dead_lettered() {
         let stream_id = crate::ids::StreamId::new("test-window-exhausted");
         let mut msg = outbox_message(&stream_id, "UTILMD");
-        msg.created_at = time::OffsetDateTime::now_utc() - time::Duration::hours(73);
+        msg.first_attempt_at = Some(time::OffsetDateTime::now_utc() - time::Duration::hours(73));
         msg.attempt_count = 1;
         let (outbox, sink) = drive_worker(AlwaysDelivers, msg).await;
 
@@ -3066,7 +3025,7 @@ mod tests {
         assert_eq!(
             rejections,
             vec![1],
-            "the window, not the attempt belt, must have dead-lettered it",
+            "the elapsed window must have dead-lettered it",
         );
     }
 
@@ -3110,7 +3069,6 @@ mod tests {
                 deadline_store: InMemoryDeadlineStore::new(),
                 batch_size: 10,
                 poll_interval: std::time::Duration::from_millis(5),
-                max_attempts: 48,
                 max_retry_window: std::time::Duration::from_hours(72),
                 dead_letter_sink: std::sync::Arc::new(
                     std::sync::Arc::new(RecordingSink::default()),
@@ -3165,5 +3123,211 @@ mod tests {
                 .is_empty(),
             "delivery, not dead-lettering: age alone must never bury a message",
         );
+    }
+
+    fn worker_over<S: As4Sender>(
+        outbox: &InMemoryOutboxStore,
+        sender: S,
+    ) -> OutboxWorker<InMemoryOutboxStore, S, InMemoryDeadlineStore> {
+        OutboxWorker {
+            clock: crate::clock::BusinessClock::Real,
+            store: outbox.clone(),
+            sender,
+            deadline_store: InMemoryDeadlineStore::new(),
+            batch_size: 2,
+            poll_interval: std::time::Duration::from_millis(5),
+            max_retry_window: std::time::Duration::from_hours(72),
+            dead_letter_sink: std::sync::Arc::new(crate::dead_letter::LogDeadLetterSink),
+            heartbeat: None,
+            shutdown: None,
+        }
+    }
+
+    fn message_to(recipient: &str) -> crate::outbox::OutboxMessage {
+        let mut msg = outbox_message(&crate::ids::StreamId::new("lanes"), "UTILMD");
+        msg.recipient = recipient.into();
+        msg
+    }
+
+    /// Never answers for `silent`; records every delivery to anyone else.
+    struct OneSilentPartner {
+        silent: &'static str,
+        delivered: std::sync::Arc<std::sync::Mutex<Vec<crate::ids::OutboxMessageId>>>,
+    }
+    impl As4Sender for OneSilentPartner {
+        async fn send(&self, msg: &crate::outbox::OutboxMessage) -> Result<(), EngineError> {
+            if &*msg.recipient == self.silent {
+                std::future::pending::<()>().await;
+            }
+            self.delivered.lock().unwrap().push(msg.message_id);
+            Ok(())
+        }
+        fn handles(&self, msg: &crate::outbox::OutboxMessage) -> bool {
+            &*msg.message_type != crate::outbox::PROCESS_FAILED
+        }
+    }
+
+    /// A partner that never answers, with a backlog longer than the batch, and
+    /// another worker's backlog in the same outbox hold up nobody else — and
+    /// the worker stays visibly alive.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_partner_does_not_hold_up_the_others() {
+        let outbox = InMemoryOutboxStore::new();
+        let mut queue: Vec<_> = (0..5).map(|_| message_to("9900000000001")).collect();
+        for _ in 0..5 {
+            let mut foreign = message_to("erp");
+            foreign.message_type = crate::outbox::PROCESS_FAILED.into();
+            queue.push(foreign);
+        }
+        let others = [
+            message_to("9900000000002"),
+            message_to("9900000000003"),
+            message_to("9900000000002"),
+        ];
+        let expected: std::collections::HashSet<_> = others.iter().map(|m| m.message_id).collect();
+        queue.extend(others);
+        for (age, msg) in queue.iter_mut().rev().enumerate() {
+            msg.created_at -= time::Duration::seconds(i64::try_from(age).unwrap());
+        }
+        outbox.enqueue(&queue).await.unwrap();
+
+        let delivered = std::sync::Arc::default();
+        let beat = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let worker = worker_over(
+            &outbox,
+            OneSilentPartner {
+                silent: "9900000000001",
+                delivered: std::sync::Arc::clone(&delivered),
+            },
+        )
+        .with_heartbeat(std::sync::Arc::clone(&beat));
+        let running = tokio::spawn(worker.run());
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        beat.store(0, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        assert_eq!(
+            delivered
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>(),
+            expected,
+        );
+        assert_ne!(
+            beat.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "an open exchange must not stop the liveness tick",
+        );
+        running.abort();
+    }
+
+    /// Records how many deliveries to one recipient overlap, and their order.
+    #[derive(Clone, Default)]
+    struct Overlap {
+        open: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        order: std::sync::Arc<std::sync::Mutex<Vec<crate::ids::OutboxMessageId>>>,
+    }
+    impl As4Sender for Overlap {
+        async fn send(&self, msg: &crate::outbox::OutboxMessage) -> Result<(), EngineError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            assert_eq!(
+                self.open.fetch_add(1, SeqCst),
+                0,
+                "one exchange per partner"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            self.open.fetch_sub(1, SeqCst);
+            self.order.lock().unwrap().push(msg.message_id);
+            Ok(())
+        }
+    }
+
+    /// Messages to one partner go out one at a time, oldest first.
+    #[tokio::test(start_paused = true)]
+    async fn one_partners_messages_keep_their_order() {
+        let outbox = InMemoryOutboxStore::new();
+        let mut queue: Vec<_> = (0..5).map(|_| message_to("9900000000001")).collect();
+        for (i, msg) in queue.iter_mut().enumerate() {
+            msg.created_at += time::Duration::milliseconds(i64::try_from(i).unwrap() - 10);
+        }
+        outbox.enqueue(&queue).await.unwrap();
+        let sender = Overlap::default();
+        let running = tokio::spawn(worker_over(&outbox, sender.clone()).run());
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(!running.is_finished());
+        running.abort();
+        assert_eq!(
+            *sender.order.lock().unwrap(),
+            queue.iter().map(|m| m.message_id).collect::<Vec<_>>(),
+        );
+    }
+
+    /// The delay never collapses to nothing, reaches the 300 s cap's window,
+    /// and differs between two messages that failed together.
+    #[test]
+    fn the_backoff_has_a_floor_a_cap_and_jitter() {
+        for (attempt, window_ms) in [
+            (0, 5_000),
+            (1, 10_000),
+            (5, 160_000),
+            (6, 300_000),
+            (99, 300_000),
+        ] {
+            for _ in 0..50 {
+                let delay = u64::try_from(backoff_delay(attempt).as_millis()).unwrap();
+                assert!(
+                    (window_ms / 2..=window_ms).contains(&delay),
+                    "{attempt}: {delay}"
+                );
+            }
+        }
+        let drawn: std::collections::HashSet<_> = (0..20).map(|_| backoff_delay(6)).collect();
+        assert!(drawn.len() > 1);
+    }
+
+    /// A dispatch that fails for good leaves the Frist registered, with its
+    /// `due_at` unchanged, and it is decided once the cause is repaired.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_dispatch_keeps_its_deadline() {
+        let deadlines = InMemoryDeadlineStore::new();
+        let stream_id = crate::ids::StreamId::new("frist");
+        let msg = outbox_message(&stream_id, "UTILMD");
+        let mut deadline = deadline_on(&stream_id, &msg, "antwortfrist");
+        let due_at = time::OffsetDateTime::now_utc() - time::Duration::seconds(1);
+        deadline = Deadline::new(
+            stream_id.clone(),
+            deadline.process_id(),
+            deadline.tenant_id(),
+            deadline.workflow_id().clone(),
+            "antwortfrist",
+            due_at,
+        );
+        deadlines.register(&deadline).await.unwrap();
+
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = std::sync::Arc::clone(&calls);
+        let scheduler = DeadlineScheduler {
+            clock: crate::clock::BusinessClock::Real,
+            store: deadlines.clone(),
+            dispatch: Box::new(move |_| {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Box::pin(async { Err(EngineError::deadline("undecidable")) })
+            }),
+            batch_size: 10,
+            poll_interval: std::time::Duration::from_millis(5),
+            heartbeat: None,
+            shutdown: None,
+        };
+        let running = tokio::spawn(scheduler.run());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        running.abort();
+
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let left = deadlines.for_stream(&stream_id).await.unwrap();
+        assert_eq!(left.len(), 1, "a Frist nobody decided must not disappear");
+        assert_eq!(left[0].due_at(), due_at);
+        assert!(left[0].fires_at() > time::OffsetDateTime::now_utc());
     }
 }

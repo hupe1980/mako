@@ -6,7 +6,25 @@
       "type": "string",
       "format": "uuid"
     },
+    "run_id": {
+      "type": "string",
+      "description": "The run that filed the refused series; a correction names it.",
+      "format": "uuid"
+    },
+    "series_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "mabis_zp_id": {
+      "type": "string"
+    },
     "bilanzierungsgebiet_id": {
+      "type": "string"
+    },
+    "bilanzkreis_id": {
+      "type": "string"
+    },
+    "zeitreihentyp": {
       "type": "string"
     },
     "period_from": {
@@ -37,7 +55,12 @@
   },
   "required": [
     "pruefmitteilung_id",
+    "run_id",
+    "series_id",
+    "mabis_zp_id",
     "bilanzierungsgebiet_id",
+    "bilanzkreis_id",
+    "zeitreihentyp",
     "period_from",
     "period_to",
     "version",

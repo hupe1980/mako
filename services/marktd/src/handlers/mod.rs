@@ -11,7 +11,6 @@
 
 pub mod bilanzierung;
 pub mod bundesland;
-pub mod correlation;
 pub mod device;
 pub mod einwilligung;
 pub mod event_ingest;
@@ -29,6 +28,7 @@ pub mod msb_rahmenvertrag;
 pub mod nb_contract;
 pub mod nb_energiemix;
 pub mod nelo;
+pub mod netzanschluss;
 pub mod netzzugang;
 pub mod paket_assignment;
 pub mod partner;
@@ -69,7 +69,8 @@ pub fn mdm_error(e: MdmError) -> ApiError {
         e @ (MdmError::InvalidMaloId { .. }
         | MdmError::InvalidMeloId { .. }
         | MdmError::InvalidMpId { .. }
-        | MdmError::Unprocessable { .. }) => ApiError::unprocessable(e.to_string()).with_code(code),
+        | MdmError::Unprocessable { .. }
+        | MdmError::MakodRefused { .. }) => ApiError::unprocessable(e.to_string()).with_code(code),
         e @ MdmError::NotFound { .. } => ApiError::not_found(e.to_string()).with_code(code),
         e @ (MdmError::VersionConflict { .. } | MdmError::ConfirmationReceiptPending) => {
             ApiError::precondition_failed(e.to_string()).with_code(code)

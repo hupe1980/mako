@@ -119,6 +119,10 @@ sqlx               = { workspace = true }
 mako-engine        = { workspace = true }
 # The proposal fingerprint: SHA-256 over the RFC 8785 canonical body.
 serde_jcs          = "0.1"
+# The result of a Feldauftrag is checked against the schema its kind publishes.
+jsonschema         = { workspace = true }
+# The public holidays of the Land a visit takes place in.
+metering           = { workspace = true, features = ["serde"] }
 sha2               = "0.11"
 # The OpenAPI document of every `/api/v1` route, served at
 # `/api/v1/openapi.json` and committed as `openapi.json`; `utoipa-axum` mounts a

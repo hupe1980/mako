@@ -16,7 +16,13 @@
         "pid": 55001,
         "malo_id": "51238696012",
         "marktrolle": "NB",
-        "grund": "Eskaliert: die Marktlokation ist im Netz nicht bekannt",
+        "grund": {
+          "code": "check_undecided",
+          "params": {
+            "ebd": "E_0622"
+          },
+          "finding": "Die Marktlokation ist im Netz nicht bekannt"
+        },
         "art": "eskalation",
         "antwort": null,
         "codes_freigeben": null,

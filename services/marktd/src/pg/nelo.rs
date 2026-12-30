@@ -8,6 +8,17 @@ use mako_markt::{
 use sqlx::{PgPool, Row, postgres::PgRow};
 use std::str::FromStr as _;
 
+/// The most rows one page carries.
+const MAX_PAGE: u32 = 500;
+
+/// A Marktlokation of the NB's grid that no Netzlokation is assigned to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+pub struct MaloOhneNelo {
+    pub malo_id: String,
+    /// The NB-internal grid area of the Marktlokation, when recorded.
+    pub netzgebiet: Option<String>,
+}
+
 /// PostgreSQL-backed NeLo repository.
 ///
 /// One row per `(nelo_id, tenant)`.
@@ -215,8 +226,8 @@ impl PgNeLoRepository {
         page: u32,
         size: u32,
     ) -> Result<PageResult<NeLoRecord>, MdmError> {
-        let offset = i64::from(page * size);
-        let limit = i64::from(size);
+        let limit = i64::from(size.clamp(1, MAX_PAGE));
+        let offset = i64::from(page) * limit;
         let total: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM nelo WHERE tenant = $1 AND nb_mp_id = $2")
                 .bind(tenant)
@@ -251,6 +262,60 @@ impl PgNeLoRepository {
         })
     }
 
+    /// The Strom Marktlokationen in `nb_mp_id`'s grid with no Netzlokation
+    /// assigned on `am`, and how many there are.
+    pub async fn malos_ohne_nelo(
+        &self,
+        nb_mp_id: &str,
+        tenant: &str,
+        am: time::Date,
+        page: u32,
+        size: u32,
+    ) -> Result<PageResult<MaloOhneNelo>, MdmError> {
+        let limit = i64::from(size.clamp(1, MAX_PAGE));
+        let offset = i64::from(page) * limit;
+        // An edge may name the Marktlokation at either end. The count is of the
+        // same snapshot as the page, and is there for a page past the end.
+        let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
+            r"WITH fehlend AS (
+                 SELECT g.malo_id, g.netzgebiet FROM malo_grid g
+                 WHERE g.tenant = $1 AND g.nb_mp_id = $2 AND g.sparte = 'STROM'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM lokationszuordnungen z
+                     WHERE z.tenant = g.tenant
+                       AND ((z.von_id = g.malo_id AND z.nach_typ = 'NELO')
+                         OR (z.nach_id = g.malo_id AND z.von_typ = 'NELO'))
+                       AND (z.valid_from IS NULL OR z.valid_from <= $3)
+                       AND (z.valid_to IS NULL OR z.valid_to > $3)))
+               SELECT n.anzahl, s.malo_id, s.netzgebiet
+               FROM (SELECT COUNT(*) AS anzahl FROM fehlend) n
+               LEFT JOIN (SELECT * FROM fehlend ORDER BY malo_id LIMIT $4 OFFSET $5) s ON true
+               ORDER BY s.malo_id",
+        )
+        .bind(tenant)
+        .bind(nb_mp_id)
+        .bind(am)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| MdmError::Internal(e.to_string()))?;
+        Ok(PageResult {
+            total: rows.first().map_or(0, |r| r.0.unsigned_abs()),
+            items: rows
+                .into_iter()
+                .filter_map(|(_, malo_id, netzgebiet)| {
+                    Some(MaloOhneNelo {
+                        malo_id: malo_id?,
+                        netzgebiet,
+                    })
+                })
+                .collect(),
+            page,
+            size,
+        })
+    }
+
     /// Return all NeLos for a tenant (paged).
     pub async fn list_by_tenant(
         &self,
@@ -258,8 +323,8 @@ impl PgNeLoRepository {
         page: u32,
         size: u32,
     ) -> Result<PageResult<NeLoRecord>, MdmError> {
-        let offset = i64::from(page * size);
-        let limit = i64::from(size);
+        let limit = i64::from(size.clamp(1, MAX_PAGE));
+        let offset = i64::from(page) * limit;
         let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nelo WHERE tenant = $1")
             .bind(tenant)
             .fetch_one(&self.pool)

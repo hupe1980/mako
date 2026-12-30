@@ -47,9 +47,9 @@ impl Daemon for Netzbilanzd {
     /// Fail closed before anything is bound. Every route moves money or
     /// discloses the § 147 AO record, and the REMADV webhook closes a
     /// receivable on an inbound event, so an unauthenticated deployment is a
-    /// posture the operator has to ask for by name. An unimplemented submission
-    /// target and a Bilanzierungsgebiet that is not one are refused while the
-    /// window is still open, and so is a missing or too-short Zahlungsziel.
+    /// posture the operator has to ask for by name. A MaBiS
+    /// schedule outside the Erstaufschlag is refused while the window is still
+    /// open, and so is a missing or too-short Zahlungsziel.
     fn validate(cfg: &NetzbilanzConfig) -> Vec<mako_service::Befund> {
         let mut out = cfg.mabis_befunde();
         if let Some(h) = &cfg.hydrogen {
@@ -165,7 +165,10 @@ impl Daemon for Netzbilanzd {
         }
         let doc = openapi_document(doc);
         let app = app
-            .merge(mako_service::openapi::serve(doc.clone()))
+            .merge(mako_service::openapi::serve_with_mcp(
+                doc.clone(),
+                include_str!("../mcp.snapshot.json"),
+            ))
             // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
             // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
             .merge(mako_service::setup::router(ctx.einrichtung.clone()))
@@ -221,10 +224,7 @@ fn mabis_state(
         pool.clone(),
         shutdown.clone(),
     );
-    info!(
-        bilanzierungsgebiet_id = %settings.mabis.bilanzierungsgebiet_id,
-        "netzbilanzd: MaBiS Summenzeitreihe scheduler started"
-    );
+    info!("netzbilanzd: MaBiS Summenzeitreihe scheduler started");
     Some(mabis::server::ServerState {
         pool: pool.clone(),
         engine,

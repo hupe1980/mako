@@ -52,11 +52,14 @@ dev-ui:
 # Each miss is named with the command that fixes it; then one line per daemon's
 # configuration, ready or blocked.
 #
+# `just doctor --gate` checks what `just ci` needs instead: cargo-deny,
+# cargo-machete, cargo-hack, Python, Node and Poppler.
+#
 # Can this machine run `just dev`?
 [group('start')]
-doctor:
-    deploy/dev/doctor.sh
-    {{ just_executable() }} setup --tabelle
+doctor *args:
+    deploy/dev/doctor.sh {{ args }}
+    {{ if args =~ '--gate' { "true" } else { just_executable() + " setup --tabelle" } }}
 
 # The deployment checklist: every demo daemon's `--check-config --json`
 # (deploy/demo/<service>.toml), folded across daemons — identities,
@@ -82,7 +85,7 @@ setup *args:
     target="${CARGO_TARGET_DIR:-target}"
     for s in $services; do
         var="$(echo "$s" | tr 'a-z-' 'A-Z_')_CONFIG"
-        ( export "$var=$PWD/deploy/demo/$s.toml"; "$target/debug/$s" --check-config --json >"$out/$s.json" 2>"$out/$s.err" ) || true
+        ( export MAKO_DEMO=1 "$var=$PWD/deploy/demo/$s.toml"; "$target/debug/$s" --check-config --json >"$out/$s.json" 2>"$out/$s.err" ) || true
     done
     cargo xtask setup --berichte "$out" {{ args }}
 
@@ -158,15 +161,17 @@ check:
 # Warnings are denied exactly as CI denies them (`RUSTFLAGS` in
 # .github/workflows/ci.yml), so a warning that only one feature set raises fails
 # here and not first on CI. An explicit `RUSTFLAGS` in the environment wins.
+# The tools come first: without cargo-deny the run fails after the compile.
 #
 # The gate: every check CI runs, warnings denied
 [group('gate')]
 ci:
+    @deploy/dev/doctor.sh --gate --quiet
     RUSTFLAGS="${RUSTFLAGS:--D warnings}" {{ just_executable() }} _ci
 
 [private]
 [group('gate')]
-_ci: check check-fuzz test test-doc check-features machete examples regulatories check-publishable check-publish-order check-stack-boundaries clippy clippy-roles smoke-roles fmt-check deny no-version-alias check-bo4e-coverage check-bo4e-discriminants check-bo4e-examples check-routes check-market-references check-crate-lints check-db-suites check-expected-tenant check-vorlauf-consulted check-behg-prices check-referenzreihen check-runner-disk check-docker-build check-runner-routes check-wire-timestamps check-business-dates check-workflow-purity check-workflow-interpolation check-outbox-notify check-openapi-routes api-catalog-check event-catalog-check check-atomic-spawn check-command-constructors check-approval-commands check-occupancy check-event-payloads check-event-verlauf check-cedar-roles check-tenant-predicate check-tenant-not-mp-id check-as4-controls check-citations check-known-wrong check-quotations check-policy-settings check-frist-literals check-controls-consulted check-rounding check-pid-coverage check-release-coverage check-action-pins check-ci-guards check-clippy-bans check-vex check-malo-ids check-bo4e-attributes check-ledger-drafts check-dynamic-sql check-request-bodies check-thin-main check-config-findings check-sts-codes check-desk desk-check check-error-tuples check-process-verdict check-event-durability check-prompt-tools check-tool-grants check-eval-cases check-translations check-mcp-surface check-answer-commands doc-check validate-profiles import-profiles-check validate-ebd-codes lint-makotest test-makotest test-recovery-checkpoint
+_ci: check check-fuzz test test-doc check-features machete examples regulatories check-publishable check-publish-order check-stack-boundaries clippy clippy-roles smoke-roles fmt-check deny no-version-alias check-bo4e-coverage check-bo4e-discriminants check-bo4e-examples check-routes check-market-references check-crate-lints check-db-suites check-expected-tenant check-vorlauf-consulted check-behg-prices check-referenzreihen check-runner-disk check-docker-build check-runner-routes check-wire-timestamps check-business-dates check-workflow-purity check-workflow-interpolation check-outbox-notify check-openapi-routes check-openapi-quality api-catalog-check event-catalog-check check-atomic-spawn check-command-constructors check-approval-commands check-occupancy check-event-payloads check-event-verlauf check-cedar-roles check-tenant-predicate check-tenant-not-mp-id check-as4-controls check-citations check-known-wrong check-quotations check-policy-settings check-frist-literals check-controls-consulted check-rounding check-pid-coverage check-release-coverage check-action-pins check-ci-guards check-clippy-bans check-vex check-malo-ids check-bo4e-attributes check-ledger-drafts check-dynamic-sql check-request-bodies check-thin-main check-config-findings check-sts-codes check-desk desk-check check-error-tuples check-process-verdict check-event-durability check-prompt-tools check-tool-grants check-eval-cases check-translations check-mcp-surface check-answer-commands doc-check validate-profiles import-profiles-check validate-ebd-codes lint-makotest test-makotest test-recovery-checkpoint
 
 # `--all-targets` so bench targets are built and their `main` runs in test mode;
 # without it a panicking Criterion bench is invisible to `just ci`. Under
@@ -637,7 +642,7 @@ test-marktd-db:
     cargo test -p marktd --test it -- --include-ignored --test-threads=1 \
         versorgung_integration:: melo_graph_integration:: \
         esa_integration:: registries_integration:: \
-        webhooks_integration:: mabis_zp_integration:: \
+        webhooks_integration:: mabis_zp_integration:: netzanschluss:: \
         zuordnungsermaechtigung_integration:: \
         temporal_constraints_integration:: tenant_isolation_integration:: \
         overlap_is_a_client_error:: konfigurationsprodukte_body:: \
@@ -658,14 +663,15 @@ test-invoicd-db:
 
 # netzbilanzd's invoice-draft store — numbering series, Abschlag deduction,
 # the Storno chain and the tenant scoping of every read and transition — and
-# its MaBiS submission schema: the per-run series ledger the BIKO acks against,
-# and the constraints that stop a retry re-filing an acked series.
+# its MaBiS filing: one BK-SZR per Bilanzkreis and Zeitreihentyp end to end, the
+# per-run series ledger the BIKO acks against, and the constraints that stop a
+# retry re-filing an acked series.
 #
 # netzbilanzd's invoice drafts and its MaBiS submission ledger
 [group('database')]
 test-netzbilanzd-db:
     cargo test -p netzbilanzd --test it -- --include-ignored --test-threads=1 \
-        invoice_drafts_pg:: mabis::schema_pg:: hydrogen_pg:: bilanzausgleich_pg::
+        invoice_drafts_pg:: mabis::schema_pg:: mabis::filing_pg:: hydrogen_pg:: bilanzausgleich_pg::
 
 # The shared transactional outbox: atomicity with the caller's write, the retry
 # schedule and the dead-letter hand-off. Every service that emits depends on it.
@@ -704,8 +710,8 @@ test-policy-db:
 test-processd-db:
     cargo test -p processd --no-default-features --features integrated --test it -- \
         --include-ignored --test-threads=1 \
-        sql_integration:: obs:: sperr:: klaerfall:: shadow_review::
-    cargo test -p makod --lib ersteinbau_recipient_outbox_reaches_processd -- --ignored
+        sql_integration:: obs:: sperr:: feld:: klaerfall:: shadow_review::
+    cargo test -p makod --lib reaches_processd -- --ignored
 
 # Every real-PostgreSQL suite is `#[ignore]`d and named by a `test-*-db` recipe.
 #
@@ -849,12 +855,24 @@ check-outbox-notify:
     cargo xtask check-outbox-notify
 
 # Refuse a bare `.route("/api/v1…")` beyond each service's ratchet: an /api/v1
-# route is mounted through `OpenApiRouter`, so the OpenAPI document lists it.
+# route is mounted through `OpenApiRouter`, so the OpenAPI document lists it. Two
+# types of one service that share a component name are refused too: the document
+# keeps one, and every operation of the other describes a body it never answers.
 #
-# Refuse an /api/v1 route mounted outside the OpenAPI router
+# Refuse an /api/v1 route or a component the OpenAPI document cannot hold
 [group('guards')]
 check-openapi-routes:
     cargo xtask check-openapi-routes
+
+# Counts, per committed `services/<svc>/openapi.json`, the 2xx answers typed as a
+# bare JSON value and the operations without a summary or a description. The
+# ceilings in `xtask/openapi-ceilings.json` only fall: after a fix, `cargo xtask
+# check-openapi-quality --bless` writes the lower number.
+#
+# An OpenAPI document leaves no more unsaid than its ceiling allows
+[group('guards')]
+check-openapi-quality:
+    cargo xtask check-openapi-quality
 
 # Every committed `services/<svc>/openapi.json` is published byte for byte under
 # site/static/api/, with one reference page linking each; refuse a stale one.
@@ -1333,15 +1351,6 @@ check-publishable:
 [group('release')]
 check-publish-order:
     cargo xtask check-publish-order
-
-# A report, not a gate: a pin behind the registry is often a decision, and
-# `just ci` must not need the network. Pass `--recorded <file>` to read a saved
-# crates.io response instead of querying it.
-#
-# Report each direct dependency's pin against crates.io (network)
-[group('release')]
-dep-age *args:
-    cargo xtask dep-age {{ args }}
 
 # Assemble the release evidence pack; a section without its input reads `not measured`
 [group('release')]

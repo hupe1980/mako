@@ -96,7 +96,8 @@ rows.
 
 The demo configurations set `[oidc] mode = "demo"`: a service accepts tokens
 signed by the published development key, and its configuration check reports
-that as a warning. The Desk's account menu switches between the personas; on the
+that as a warning. A service starts in this mode only with `MAKO_DEMO=1` in its
+environment, which `just dev`, `just demo` and `just setup` set. The Desk's account menu switches between the personas; on the
 command line, `just token` prints one:
 
 | Persona | Roles |

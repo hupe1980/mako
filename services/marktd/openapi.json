@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "marktd — Master Data Manager",
-    "description": "REST API for the `marktd` master-data daemon (Marktlokation, Messlokation, Verträge, Partner, Webhooks, Process Correlation, VersorgungsStatus, PRICAT).",
+    "description": "REST API for the `marktd` master-data daemon (Marktlokation, Messlokation, Verträge, Partner, Webhooks, VersorgungsStatus, PRICAT).",
     "contact": {
       "name": "hupe1980"
     },
@@ -10,33 +10,71 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
-    "/api/v1/bilanzierungsgebiete/{eic}/mabis-zp": {
+    "/api/v1/bilanzierungen": {
       "get": {
         "tags": [
-          "mabis-zp"
+          "bilanzierung"
         ],
-        "summary": "`GET /api/v1/bilanzierungsgebiete/{eic}/mabis-zp`",
-        "operationId": "get_mabis_zp",
+        "summary": "`GET /api/v1/bilanzierungen?von=&bis=` — the Strom Bilanzierungen in force\nat some instant of the period.",
+        "operationId": "list_bilanzierungen",
         "parameters": [
           {
-            "name": "eic",
-            "in": "path",
-            "description": "EIC of the Bilanzierungsgebiet",
+            "name": "von",
+            "in": "query",
+            "description": "Start of the period (RFC 3339), inclusive.",
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "bis",
+            "in": "query",
+            "description": "End of the period (RFC 3339), exclusive.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "nach",
+            "in": "query",
+            "description": "The `weiter` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "MaLos per page (default and at most 5000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "A page of Bilanzierungen",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter does not parse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
               }
             }
           },
@@ -60,8 +98,8 @@
               }
             }
           },
-          "404": {
-            "description": "Not found",
+          "422": {
+            "description": "The period is empty",
             "content": {
               "application/json": {
                 "schema": {
@@ -71,13 +109,15 @@
             }
           }
         }
-      },
+      }
+    },
+    "/api/v1/bilanzierungsgebiete/{eic}/mabis-zp": {
       "put": {
         "tags": [
           "mabis-zp"
         ],
-        "summary": "`PUT /api/v1/bilanzierungsgebiete/{eic}/mabis-zp` — upsert the assignment.",
-        "description": "Requires the `write-mabis-zp` action in the Cedar policy. Idempotent.",
+        "summary": "`PUT /api/v1/bilanzierungsgebiete/{eic}/mabis-zp` — record an activation.",
+        "description": "Keyed on the Bilanzierungsgebiet, `bilanzkreis`, `zeitreihentyp` and\n`aktiviert_ab`; a second call with the same four replaces the entry.",
         "operationId": "put_mabis_zp",
         "parameters": [
           {
@@ -124,7 +164,7 @@
             }
           },
           "422": {
-            "description": "The request was refused; `code` names the rule",
+            "description": "An identifier, date or window is refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -133,136 +173,6 @@
               }
             }
           }
-        }
-      }
-    },
-    "/api/v1/correlations": {
-      "get": {
-        "tags": [
-          "correlation"
-        ],
-        "summary": "`GET /api/v1/correlations`",
-        "operationId": "list_correlations",
-        "parameters": [
-          {
-            "name": "erp_order_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "malo_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "401": {
-            "description": "No valid credentials",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Cedar refused the action",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/correlations/{id}": {
-      "get": {
-        "tags": [
-          "correlation"
-        ],
-        "summary": "`GET /api/v1/correlations/:process_id`",
-        "operationId": "get_correlation",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Identifier of the resource",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "401": {
-            "description": "No valid credentials",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Cedar refused the action",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "x-mcp": {
-          "tool": "get_correlation",
-          "level": "read",
-          "manual": true
         }
       }
     },
@@ -1674,8 +1584,19 @@
         "tags": [
           "mabis-zp"
         ],
-        "summary": "`GET /api/v1/mabis-zp` — every assignment for the tenant.",
+        "summary": "`GET /api/v1/mabis-zp?stichtag=` — the tenant's MaBiS-Zählpunkte.",
         "operationId": "list_mabis_zp",
+        "parameters": [
+          {
+            "name": "stichtag",
+            "in": "query",
+            "description": "Only the Zählpunkte active on this day (`YYYY-MM-DD`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -1719,12 +1640,10 @@
           {
             "name": "sparte",
             "in": "query",
+            "description": "`STROM` or `GAS`; any other value is a `400`.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "example": "STROM"
           },
@@ -1734,10 +1653,7 @@
             "description": "Filter by `zuordnungstyp` in active role assignments (e.g. `NB`, `LF`).",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           {
@@ -1746,10 +1662,7 @@
             "description": "Filter by `rollencodenummer` (GLN) in active role assignments.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           {
@@ -1758,10 +1671,7 @@
             "description": "Filter by Gas GaBi RLM Fallgruppe (e.g. `GABI_RLM_MIT_TAGESBAND`).\nGas only — Strom MaLos have no Fallgruppe.",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           {
@@ -1770,10 +1680,7 @@
             "description": "Filter by billing mode (e.g. `RLM`, `SLP`, `IMS`).",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           {
@@ -1782,26 +1689,13 @@
             "description": "Filter by Regelzone EIC code (e.g. `10YDE-EON------1`).",
             "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           {
-            "name": "page",
+            "name": "limit",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            },
-            "example": 0
-          },
-          {
-            "name": "size",
-            "in": "query",
+            "description": "MaLos per page (default 50, at most 500).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -1809,18 +1703,44 @@
               "minimum": 0
             },
             "example": 50
+          },
+          {
+            "name": "nach",
+            "in": "query",
+            "description": "The `weiter` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "List of Marktlokationen",
+            "description": "A page of Marktlokationen",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/MaloResponse"
-                  }
+                  "$ref": "#/components/schemas/MaloListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown parameter or Sparte",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `read-malo` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -4214,6 +4134,82 @@
         }
       }
     },
+    "/api/v1/nelos/missing": {
+      "get": {
+        "tags": [
+          "nelo"
+        ],
+        "summary": "GET /api/v1/nelos/missing",
+        "description": "The Strom Marktlokationen in the Netzbetreiber's grid that no Netzlokation is\nassigned to today — the work list for the NeLo-ID every Netzlokation carries\nfrom `required_from`.",
+        "operationId": "list_missing_nelos",
+        "parameters": [
+          {
+            "name": "nb_mp_id",
+            "in": "query",
+            "description": "The Netzbetreiber whose grid is listed.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "9900357000004"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "example": 0
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "example": 50
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NeLoMissingResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/nelos/{id}": {
       "get": {
         "tags": [
@@ -4333,6 +4329,345 @@
           },
           "422": {
             "description": "The request was refused; `code` names the rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/netzanschluss/begehren": {
+      "get": {
+        "tags": [
+          "netzanschluss"
+        ],
+        "summary": "The Netzanschlussbegehren, the most urgent first, each with the answers owed\non it, their due dates and whether one is late.",
+        "operationId": "list_begehren",
+        "parameters": [
+          {
+            "name": "offen",
+            "in": "query",
+            "description": "Only Begehren on which an answer is still owed. Default `true`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "ab",
+            "in": "query",
+            "description": "How many to skip; a page holds 200.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page and the total",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BegehrenListe"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-mcp": {
+          "tool": "list_netzanschlussbegehren",
+          "level": "read"
+        }
+      },
+      "post": {
+        "tags": [
+          "netzanschluss"
+        ],
+        "summary": "Record a Netzanschlussbegehren and open every answer owed on it.",
+        "operationId": "post_begehren",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NeuesBegehren"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Recorded, with every answer owed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Begehren"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Needs the NB role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`begehren_existiert`: the reference is taken; `id` names the Begehren",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The class or a window cannot be stated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/netzanschluss/begehren/{id}": {
+      "get": {
+        "tags": [
+          "netzanschluss"
+        ],
+        "summary": "One Netzanschlussbegehren with every answer owed on it.",
+        "operationId": "get_begehren",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the Begehren",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Begehren",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Begehren"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-mcp": {
+          "tool": "get_netzanschlussbegehren",
+          "level": "read"
+        }
+      }
+    },
+    "/api/v1/netzanschluss/begehren/{id}/antworten": {
+      "post": {
+        "tags": [
+          "netzanschluss"
+        ],
+        "summary": "Record that an owed answer was sent. mako does not send it: the answer goes\nout through the Netzbetreiber's portal or by post.",
+        "operationId": "post_antwort",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the Begehren",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BegehrenAntwort"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The Begehren as it now stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Begehren"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Needs the NB role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pflicht_nicht_offen` or `zurueckgezogen`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`ergebnis_unvollstaendig` with `fehlende_nummern`, `pflicht_unbekannt` or `datum_ausserhalb`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/netzanschluss/begehren/{id}/ereignisse": {
+      "post": {
+        "tags": [
+          "netzanschluss"
+        ],
+        "summary": "Record what happened to a Begehren: a window it starts is dated from it.",
+        "operationId": "post_ereignis",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the Begehren",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ereignis"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The Begehren as it now stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Begehren"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Needs the NB role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`zurueckgezogen`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`datum_ausserhalb`: before the Eingang or in the future",
             "content": {
               "application/json": {
                 "schema": {
@@ -5526,85 +5861,10 @@
         }
       }
     },
-    "/api/v1/pricat/{nb_mp_id}/dispatch": {
-      "post": {
-        "summary": "`POST /api/v1/pricat/{nb_mp_id}/dispatch`",
-        "description": "Enqueue immediate (re-)dispatch of the latest PRICAT version for the given NB\nto all currently active LF partners.\n\nThe actual dispatch happens asynchronously in the background. Returns `202\nAccepted` with the version ID that was queued.\n\nUse this endpoint to manually trigger dispatch after an AS4 connectivity\nincident, or to force re-distribution to newly on-boarded LF partners without\nwaiting for the next scheduled scan.",
-        "operationId": "post_pricat_dispatch",
-        "parameters": [
-          {
-            "name": "nb_mp_id",
-            "in": "path",
-            "description": "NB GLN to dispatch PRICAT for",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "Dispatch enqueued"
-          },
-          "403": {
-            "description": "Forbidden"
-          },
-          "404": {
-            "description": "No PRICAT version found for this NB"
-          }
-        }
-      }
-    },
-    "/api/v1/pricat/{nb_mp_id}/dispatch-log/{version_id}": {
-      "get": {
-        "summary": "`GET /api/v1/pricat/{nb_mp_id}/dispatch-log/{version_id}`",
-        "description": "Returns the dispatch audit log for a specific PRICAT version — one entry per\nLF partner that was reached (or attempted).",
-        "operationId": "get_dispatch_log",
-        "parameters": [
-          {
-            "name": "nb_mp_id",
-            "in": "path",
-            "description": "NB GLN",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "version_id",
-            "in": "path",
-            "description": "PRICAT version UUID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Dispatch log entries",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DispatchLogEntry"
-                  }
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden"
-          }
-        }
-      }
-    },
     "/api/v1/pricat/{nb_mp_id}/history": {
       "get": {
         "summary": "`GET /api/v1/pricat/{nb_mp_id}/history`",
-        "description": "Returns all versioned PRICAT snapshots for the given NB GLN, newest first.\nEach entry includes dispatch state so operators can monitor the pipeline.",
+        "description": "Returns all versioned PRICAT snapshots for the given NB GLN, newest first.",
         "operationId": "get_pricat_history",
         "parameters": [
           {
@@ -6275,7 +6535,7 @@
           "device"
         ],
         "summary": "`DELETE /api/v1/steuerbare-ressourcen/{sr_id}/konfigurationsprodukte/{produktcode}`",
-        "description": "Remove a single `Konfigurationsprodukt` from the contracted list for an\nexisting `SteuerbareRessource` by its `produktcode`.\n\nThis is an atomic read-modify-write: the current list is fetched, the\nmatching entry removed, and the result written back via\n`replace_sr_konfigurationsprodukte`.\n\nReturns `204 No Content` on success (even when the `produktcode` was not\nin the list — idempotent), `404` when the SR is unknown.",
+        "description": "Remove a single `Konfigurationsprodukt` from the contracted list for an\nexisting `SteuerbareRessource` by its `produktcode`.\n\nThis is an atomic read-modify-write: the current list is fetched, the\nmatching entry removed, and the result written back via\n`replace_sr_konfigurationsprodukte_tx`.\n\nReturns `204 No Content` on success (even when the `produktcode` was not\nin the list — idempotent), `404` when the SR is unknown.",
         "operationId": "delete_konfigurationsprodukt",
         "parameters": [
           {
@@ -8319,6 +8579,17 @@
           }
         }
       },
+      "Anlagenart": {
+        "type": "string",
+        "description": "What is to be connected.",
+        "enum": [
+          "solar",
+          "ee_sonstige",
+          "kwk",
+          "speicher",
+          "verbrauch"
+        ]
+      },
       "ApiError": {
         "type": "object",
         "description": "The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.",
@@ -8350,6 +8621,147 @@
           }
         },
         "additionalProperties": true
+      },
+      "Begehren": {
+        "type": "object",
+        "description": "A recorded Netzanschlussbegehren with every answer owed on it.",
+        "required": [
+          "id",
+          "nb_mp_id",
+          "referenz",
+          "anlagenart",
+          "leistung_gesamt_kw",
+          "klasse",
+          "eingang_am",
+          "pflichten"
+        ],
+        "properties": {
+          "anlagenart": {
+            "type": "string",
+            "description": "What is to be connected."
+          },
+          "eingang_am": {
+            "type": "string",
+            "format": "date",
+            "description": "The day it arrived."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The id mako gave it."
+          },
+          "informationen_vollstaendig_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The day the required information was complete."
+          },
+          "klasse": {
+            "type": "string",
+            "description": "`kleine_anlage`, `solar_bis_100_kw`, `anlage` or `ohne_eeg`."
+          },
+          "leistung_gesamt_kw": {
+            "type": "string",
+            "description": "Installed power in kW, in total."
+          },
+          "nb_mp_id": {
+            "type": "string",
+            "description": "The Netzbetreiber the Begehren reached."
+          },
+          "pflichten": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PflichtStand"
+            },
+            "description": "Every answer owed, the next due first."
+          },
+          "referenz": {
+            "type": "string",
+            "description": "The portal's or the operator's own reference."
+          },
+          "unterlagen_fehlen_seit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The day documents were found missing."
+          },
+          "verknuepfungspunkt_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The day the Verknüpfungspunkt was fixed."
+          },
+          "zurueckgezogen_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The day it was withdrawn; nothing is owed after it."
+          }
+        }
+      },
+      "BegehrenAntwort": {
+        "type": "object",
+        "description": "`POST /api/v1/netzanschluss/begehren/{id}/antworten`.",
+        "required": [
+          "pflicht",
+          "uebermittelt_am",
+          "dokument"
+        ],
+        "properties": {
+          "dokument": {
+            "type": "string",
+            "description": "Where the sent document is kept."
+          },
+          "nummern": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "For an `ergebnis` under the EEG: the numbered items of § 8 Abs. 6\nSatz 1 or Abs. 7 Satz 4 EEG the document carries."
+          },
+          "pflicht": {
+            "type": "string",
+            "description": "Which owed answer was sent: `eingangsbestaetigung`, `nachforderung`,\n`zeitplan`, `statusinformation`, `ergebnis` or `einspeiseort`."
+          },
+          "uebermittelt_am": {
+            "type": "string",
+            "format": "date",
+            "description": "The day it was sent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BegehrenListe": {
+        "type": "object",
+        "description": "`GET /api/v1/netzanschluss/begehren`.",
+        "required": [
+          "begehren",
+          "gesamt"
+        ],
+        "properties": {
+          "begehren": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Begehren"
+            },
+            "description": "The Begehren, the most urgent first."
+          },
+          "gesamt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many match in all."
+          }
+        }
       },
       "Delivery": {
         "type": "object",
@@ -8402,7 +8814,7 @@
               "string",
               "null"
             ],
-            "description": "The last attempt's failure."
+            "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
           },
           "last_status": {
             "type": [
@@ -8441,6 +8853,19 @@
           }
         }
       },
+      "DeliveryError": {
+        "type": "string",
+        "description": "Why an attempt did not deliver, as the endpoint's owner sees it.\n\nA code and never the client's error text: that names what a host name\nresolves to inside the deployment's network, and an endpoint's owner may be\na sales partner. The text is logged.",
+        "enum": [
+          "endpoint_not_allowed",
+          "connect_failed",
+          "timeout",
+          "request_failed",
+          "http_status",
+          "endpoint_gone",
+          "internal"
+        ]
+      },
       "DeliveryFilter": {
         "type": "string",
         "description": "Which deliveries the log lists.",
@@ -8459,45 +8884,6 @@
           "delivered",
           "dead_lettered"
         ]
-      },
-      "DispatchLogEntry": {
-        "type": "object",
-        "description": "One dispatch audit entry.",
-        "required": [
-          "id",
-          "lf_mp_id",
-          "dispatched_at",
-          "outcome"
-        ],
-        "properties": {
-          "dispatched_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "error_detail": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "lf_mp_id": {
-            "type": "string"
-          },
-          "outcome": {
-            "type": "string"
-          },
-          "process_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          }
-        }
       },
       "Endpoint": {
         "type": "object",
@@ -8683,6 +9069,37 @@
           }
         },
         "additionalProperties": false
+      },
+      "Ereignis": {
+        "type": "object",
+        "description": "`POST /api/v1/netzanschluss/begehren/{id}/ereignisse`.",
+        "required": [
+          "art",
+          "am"
+        ],
+        "properties": {
+          "am": {
+            "type": "string",
+            "format": "date",
+            "description": "On which day."
+          },
+          "art": {
+            "$ref": "#/components/schemas/EreignisArt",
+            "description": "What happened."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EreignisArt": {
+        "type": "string",
+        "description": "Something that happened to a Begehren.",
+        "enum": [
+          "unterlagen_fehlen",
+          "informationen_vollstaendig",
+          "netzdaten_verlangt",
+          "verknuepfungspunkt_festgelegt",
+          "zurueckgezogen"
+        ]
       },
       "Format": {
         "type": "string",
@@ -8876,6 +9293,64 @@
             "items": {
               "$ref": "#/components/schemas/Lokationsbuendelstruktur"
             }
+          }
+        }
+      },
+      "MaloListResponse": {
+        "type": "object",
+        "description": "A page of MaLos in `malo_id` order.",
+        "required": [
+          "items",
+          "undecodable",
+          "weiter"
+        ],
+        "properties": {
+          "gesamt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many MaLos the filter selects; stated on the first page only."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MaloResponse"
+            }
+          },
+          "undecodable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "MaLo-IDs of this page whose stored record is no valid `Marktlokation`:\nthey are not in `items`, and a `PUT` of a valid one brings them back."
+          },
+          "weiter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `nach` for the next page; `null` on the last, and always present."
+          }
+        }
+      },
+      "MaloOhneNelo": {
+        "type": "object",
+        "description": "A Marktlokation of the NB's grid that no Netzlokation is assigned to.",
+        "required": [
+          "malo_id"
+        ],
+        "properties": {
+          "malo_id": {
+            "type": "string"
+          },
+          "netzgebiet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The NB-internal grid area of the Marktlokation, when recorded."
           }
         }
       },
@@ -9397,6 +9872,39 @@
         },
         "additionalProperties": false
       },
+      "NeLoMissingResponse": {
+        "type": "object",
+        "description": "The Marktlokationen the NB has yet to assign a NeLo-ID to.",
+        "required": [
+          "required_from",
+          "total",
+          "page",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MaloOhneNelo"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "required_from": {
+            "type": "string",
+            "format": "date",
+            "description": "The day from which none may be missing."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "NeLoUpsertRequest": {
         "type": "object",
         "description": "PUT body — the BO4E `Netzlokation` in `data`, plus what the BO does not carry.\n\n`nb_mp_id` is the one envelope field: it is an indexed column and\n`Netzlokation` declares no Netzbetreiber. `sparte` is indexed too, but the\nBO declares it, so it is derived from the payload and required by the\nendpoint's profile.",
@@ -9412,6 +9920,53 @@
           "nb_mp_id": {
             "type": "string",
             "description": "Owning Netzbetreiber MP-ID (indexed column, required for filtering).\n\nmako's own: `Netzlokation` declares no Netzbetreiber field, so this is\nnot a restatement of anything the BO carries."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NeuesBegehren": {
+        "type": "object",
+        "description": "`POST /api/v1/netzanschluss/begehren`.",
+        "required": [
+          "nb_mp_id",
+          "referenz",
+          "eingang_am",
+          "anlagenart",
+          "leistung_gesamt_kw",
+          "bestehender_anschluss"
+        ],
+        "properties": {
+          "anlagenart": {
+            "$ref": "#/components/schemas/Anlagenart",
+            "description": "What is to be connected."
+          },
+          "bestehender_anschluss": {
+            "type": "boolean",
+            "description": "Whether the Grundstück already has a Netzanschluss."
+          },
+          "eingang_am": {
+            "type": "string",
+            "format": "date",
+            "description": "The day it arrived."
+          },
+          "kapazitaet_ausreichend": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the total stays within the capacity of that connection.\nRequired for solar above 30 kW and up to 100 kW on such a Grundstück."
+          },
+          "leistung_gesamt_kw": {
+            "type": "string",
+            "description": "Installed power in kW, in total: an extension counts with what is\nalready installed at the Verknüpfungspunkt."
+          },
+          "nb_mp_id": {
+            "type": "string",
+            "description": "The Netzbetreiber the Begehren reached."
+          },
+          "referenz": {
+            "type": "string",
+            "description": "The portal's or the operator's own reference, unique per Netzbetreiber.\nNot a name or an address."
           }
         },
         "additionalProperties": false
@@ -9576,7 +10131,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The last attempt's failure."
+                  "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
                 },
                 "last_status": {
                   "type": [
@@ -9973,6 +10528,71 @@
         },
         "additionalProperties": false
       },
+      "PflichtStand": {
+        "type": "object",
+        "description": "One answer owed on a Begehren.",
+        "required": [
+          "pflicht",
+          "lfd_nr",
+          "grundlage",
+          "faelligkeit",
+          "zustand",
+          "folgen"
+        ],
+        "properties": {
+          "dokument": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the sent document is kept."
+          },
+          "faellig_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The last day, where the statute names one."
+          },
+          "faelligkeit": {
+            "type": "string",
+            "description": "`am` (see `faellig_am`), `unverzueglich`, `wartet_auf_informationen` or\n`ohne_frist`."
+          },
+          "folgen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the Anschlussbegehrende may do because this answer is late."
+          },
+          "grundlage": {
+            "type": "string",
+            "description": "Where the duty is written."
+          },
+          "lfd_nr": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Counts the repeated Statusinformationen; 1 for every other answer."
+          },
+          "pflicht": {
+            "type": "string",
+            "description": "`eingangsbestaetigung`, `nachforderung`, `zeitplan`,\n`statusinformation`, `ergebnis` or `einspeiseort`."
+          },
+          "uebermittelt_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The day it was sent."
+          },
+          "zustand": {
+            "$ref": "#/components/schemas/Zustand",
+            "description": "How it stands today."
+          }
+        }
+      },
       "PreisblattDlUpsertRequest": {
         "type": "object",
         "required": [
@@ -10143,7 +10763,6 @@
           "valid_from",
           "bo4e_version",
           "source",
-          "dispatch_state",
           "created_at",
           "updated_at"
         ],
@@ -10154,16 +10773,6 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "dispatch_error": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "dispatch_state": {
-            "type": "string",
-            "description": "Dispatch state: `pending` | `queued` | `done` | `error`."
           },
           "id": {
             "type": "string",
@@ -10446,11 +11055,15 @@
             "description": "Whether the endpoint answered 2xx."
           },
           "error": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why it was not delivered."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryError",
+                "description": "Why it was not delivered."
+              }
+            ]
           },
           "latency_ms": {
             "type": [
@@ -11011,9 +11624,32 @@
           "Aktiv",
           "Abgeloest"
         ]
+      },
+      "Zustand": {
+        "type": "string",
+        "description": "How an owed answer stands today.",
+        "enum": [
+          "offen",
+          "faellig_bald",
+          "versaeumt",
+          "erfuellt",
+          "verspaetet_erfuellt"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An access token of the issuer named in `[oidc]`, sent as `Authorization: Bearer <token>`. Its roles decide what it reaches."
       }
     }
   },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
     {
       "name": "malo",
@@ -11028,10 +11664,6 @@
       "description": "Webhook endpoints, deliveries, replay and the event feed"
     },
     {
-      "name": "correlations",
-      "description": "Process correlation index"
-    },
-    {
       "name": "partners",
       "description": "Trading partner directory"
     },
@@ -11041,7 +11673,11 @@
     },
     {
       "name": "pricat",
-      "description": "PRICAT 27003 version history and dispatch"
+      "description": "PRICAT 27003 version history"
+    },
+    {
+      "name": "netzanschluss",
+      "description": "Netzanschlussbegehren and the answers owed on them (§ 17d EnWG, §§ 8, 8b EEG)"
     },
     {
       "name": "netzzugang",

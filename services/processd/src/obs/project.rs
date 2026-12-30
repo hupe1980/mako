@@ -16,7 +16,6 @@ use crate::obs::{
     domain::{AnswerContext, DeadlineRisk, ProcessProjection, ProcessState},
     error::ObsError,
     pg::PgProcessProjectionRepository,
-    repository::ProcessProjectionRepository,
 };
 
 /// What the projection needs to know about the deployment.
@@ -99,6 +98,17 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
 
     let data = &event["data"];
 
+    // The Stornierung of a Sperr- or Entsperrauftrag runs inside the order's
+    // process. Its notices are the queue's and say nothing about the order: projected,
+    // they would name 39000 as the process's PID and count its answer as the order's.
+    if matches!(
+        ce_type,
+        mako_events::mako::PROCESS_INITIATED | mako_events::mako::PROCESS_ANSWERED
+    ) && data["pid"] == mako_engine::sperrung_nb::STORNIERUNG_PID
+    {
+        return Ok(Projected::Ignored);
+    }
+
     let pid = mako_service::webhook::event_pid(event)
         .map_err(|_| ObsError::InvalidPid)?
         .unwrap_or(0);
@@ -138,7 +148,13 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         .as_str()
         .or_else(|| data["error_code"].as_str())
         .map(str::to_owned);
-    let (antwort_code, antwort_codeliste) = antwort_of(data);
+    // A withdrawal ends on the answer to the Stornierung, which is no answer to
+    // the request: taken for one, it would date the answer to the withdrawal.
+    let (antwort_code, antwort_codeliste) = if state_val == ProcessState::Cancelled {
+        (None, None)
+    } else {
+        antwort_of(data)
+    };
 
     // Look up existing projection to preserve started_at. A read failure is not
     // "no row": treating it as one re-anchors the deadline on this event.

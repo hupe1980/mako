@@ -118,7 +118,8 @@ export interface BillingdTools {
          */
         id: string;
         /**
-         * The last attempt's failure.
+         * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+         * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
          */
         last_error?: string | null;
         /**
@@ -596,4 +597,4 @@ export interface DeadlineSummaryRow {
 export const billingdUntyped = ["check_billing_anomaly","explain_invoice_position","get_billing_record","get_billing_summary","get_policy","get_xrechnung","list_billing_records","list_corrections","list_product_categories","list_vpp_settlements","preview_billing","validate_tariff_config"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const billingdOberflaeche: Record<string, string> = {"list_review_queue":"e071e211","list_unbilled_periods":"21d2786a","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","recompute_invoice":"2fb4dd92","summarize_billing_deadlines":"9b743edb"};
+export const billingdOberflaeche: Record<string, string> = {"list_review_queue":"e071e211","list_unbilled_periods":"21d2786a","list_webhook_deliveries":"8eb9690d","list_webhook_endpoints":"834d761c","recompute_invoice":"2fb4dd92","summarize_billing_deadlines":"9b743edb"};

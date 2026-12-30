@@ -109,67 +109,13 @@ impl EdifactIngestDispatcher {
                     }),
                 }
             }
-            // ── GeLi Gas Sperrung — NB side ───────────────────────────────────
-            // PIDs 17115/17117: Gas-Sperrauftrag (LFG → GNB) — spawn.
-            "geli-gas-sperrung-nb" => match pid {
-                17115 | 17117 => {
-                    let cmd = adapters::geli_gas_sperrung_nb_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    // The GNB's answer: „spätester ÜT ist der 1. WT nach dem ÜT
-                    // von Nr. 1". GeLi Gas 3.0 holds no Sperrprozess, so the
-                    // Sparte-neutral 17115 / 17117 rows of
-                    // `mako_fristen::antwort` (GPKE Teil 2 Kap. 3.5.1.2 /
-                    // 3.5.2.2 Nr. 2) are the window — the one the LF side
-                    // registers for the same Auftrag.
-                    let due_at = antwort_due_at(pid, received_at);
-                    let key = received_suspension_key(msg, pid).unwrap_or_default();
-                    let _guard = self.key_locks.acquire(malo_id.as_str()).await;
-                    self.spawn_or_resume_keyed::<GeliGasSperrungNbWorkflow>(
-                        inbound,
-                        &key,
-                        "geli-gas-sperrung-nb",
-                        cmd,
-                        &fv,
-                        &[(
-                            mako_geli_gas::GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL,
-                            due_at,
-                        )],
-                        &[malo_id.as_str()],
-                        Some(occupied_by_own_reference),
-                    )
-                    .await
-                }
-                // ORDRSP 19118/19119: the gMSB's Bestätigung/Ablehnung of the
-                // Anfrage Sperrung the GNB forwarded.
-                19118 | 19119 => {
-                    let cmd =
-                        adapters::geli_gas_sperrung_nb_response_registry().dispatch(raw, &fv)?;
-                    let key = blocking_order_reply_key(msg, pid, mako_engine::types::Sparte::Gas);
-                    self.resume_by_key::<GeliGasSperrungNbWorkflow>(
-                        inbound,
-                        &key,
-                        "geli-gas-sperrung-nb",
-                        cmd,
-                    )
-                    .await
-                }
-                39000 => {
-                    let cmd =
-                        adapters::geli_gas_sperrung_nb_stornierung_registry().dispatch(raw, &fv)?;
-                    let order_ref = received_suspension_key(msg, pid).unwrap_or_default();
-                    self.resume_by_key::<GeliGasSperrungNbWorkflow>(
-                        inbound,
-                        &order_ref,
-                        "geli-gas-sperrung-nb",
-                        cmd,
-                    )
-                    .await
-                }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: "geli-gas-sperrung-nb",
-                    reason: "pid_not_in_dispatch_table",
-                }),
-            },
+            // ── Gas-Sperrung — NB side ────────────────────────────────────────
+            "geli-gas-sperrung-nb" => {
+                self.receive_sperrung_nb::<mako_geli_gas::sperrung_nb::SperrenGas>(
+                    msg, pid, inbound,
+                )
+                .await
+            }
             // ── GeLi Gas Sperrung — LF side ───────────────────────────────────
             "geli-gas-sperrung-lf" => {
                 let registry = adapters::geli_gas_sperrung_lf_registry();

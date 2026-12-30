@@ -8,21 +8,25 @@ import { useRouter, useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Button as AriaButton, GridList, GridListItem } from "react-aria-components";
 import { fokussieren } from "../app/aktionen";
-import { freigabeGrund } from "../app/codes";
 import { DIENST, nichtErreichbar } from "../app/dienste";
 import { Entscheidungsstand } from "../app/Entscheidungsstand";
+import { freigabeGrund } from "../app/freigabegrund";
 import { NAECHSTE, VORIGE } from "../app/keys";
 import { ROLLEN, useRolle } from "../app/rollen";
 import type { Freigabe } from "../data/gen/processd";
 import { call, ServiceUnavailable } from "../data/mcp";
+import { Button } from "../design/Button";
+import { Eingabefeld } from "../design/Eingabe";
 import { FristUhr } from "../design/FristUhr";
 import { Icon } from "../design/Icon";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
+import { Rohtext } from "../design/Rohtext";
+import { Seiten } from "../design/Seiten";
 import { Skeleton } from "../design/Skeleton";
-import { formatCount } from "../format/count";
 import { formatInstant } from "../format/date";
-import { eintrag, useT } from "../i18n";
+import { eintrag, useT, useWorte } from "../i18n";
+import { freigaben } from "../i18n/ansichten/freigaben";
 import { useVorschlaege } from "../inbox/quellen";
 import { Entscheiden, ROW, useFreigaben } from "./Freigaben";
 import { Verlauf } from "./Verlauf";
@@ -33,6 +37,8 @@ function Detail({ f }: { f: Freigabe }) {
   const client = useQueryClient();
   const router = useRouter();
   const grund = freigabeGrund(f.grund);
+  const { nach, malo } = useSearch({ from: "/freigaben" });
+  const seite = { ...(nach && { nach }), ...(malo && { malo }) };
   const [erledigt, setErledigt] = useState(false);
   if (erledigt || f.status !== "Pending") {
     return (
@@ -65,21 +71,18 @@ function Detail({ f }: { f: Freigabe }) {
   return (
     <div className="flex flex-col gap-4">
       <Panel className="flex flex-col gap-3 p-5">
-        <div className="flex items-start gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
           <div className="min-w-0 flex-1">
             <p className="m-0 text-caption font-semibold text-text-2">
               {eintrag(k.art, f.art)} · PID <span>{f.pid}</span>
               {f.request_document && <> · {k.requestDocument(f.request_document)}</>}
             </p>
             <h2 className="m-0 mt-1 text-title2 font-semibold">{grund}</h2>
-            {grund !== f.grund && (
-              <details className="mt-2 text-callout text-text-2">
-                <summary className="cursor-pointer">{t.refusal.details}</summary>
-                <p lang="en">{f.grund}</p>
-              </details>
-            )}
+            <div className="mt-2">
+              <Rohtext text={[f.grund.code, f.grund.finding].filter(Boolean).join(": ")} />
+            </div>
           </div>
-          <span className="flex flex-col items-end gap-1 text-caption text-text-2">
+          <span className="flex flex-col gap-1 text-caption text-text-2 sm:items-end">
             {k.entscheidenBis}
             <span className="flex items-center gap-2">
               <Entscheidungsstand ding={{ art: "freigabe", f }} fehlschlag={false} />
@@ -103,7 +106,7 @@ function Detail({ f }: { f: Freigabe }) {
         f={f}
         onDone={() => {
           setErledigt(true);
-          void router.navigate({ to: "/freigaben", search: { id: f.id } });
+          void router.navigate({ to: "/freigaben", search: { ...seite, id: f.id } });
           void client.invalidateQueries({ queryKey: ["processd", "list_pending_approvals"] });
           void client.invalidateQueries();
         }}
@@ -125,8 +128,12 @@ export function FreigabenView() {
   const t = useT();
   const k = t.freigabenAnsicht;
   const router = useRouter();
-  const { id } = useSearch({ from: "/freigaben" });
-  const list = useFreigaben();
+  const w = useWorte(freigaben);
+  const { id, nach, malo } = useSearch({ from: "/freigaben" });
+  // Which part of the queue is on screen; choosing an entry keeps it.
+  const seite = { ...(nach && { nach }), ...(malo && { malo }) };
+  const list = useFreigaben({ nach, malo });
+  const [suche, setSuche] = useState(malo ?? "");
   const rows = list.data?.freigaben ?? [];
   const { rolle } = useRolle();
   const inQueue = id ? rows.find((f) => f.id === id) : rows[0];
@@ -140,10 +147,7 @@ export function FreigabenView() {
   const recorded = decided.data;
   const selected =
     inQueue ??
-    (id &&
-    recorded?.id === id &&
-    recorded.status !== "Pending" &&
-    recorded.marktrolle === ROLLEN[rolle].marktrolle
+    (id && recorded?.id === id && recorded.marktrolle === ROLLEN[rolle].marktrolle
       ? recorded
       : undefined);
   const vorschlaege = useVorschlaege({ freigabe: rows.slice(0, 100).map((f) => f.id) }).freigabe;
@@ -172,11 +176,11 @@ export function FreigabenView() {
       e.preventDefault();
       const at = rows.findIndex((f) => f.id === selected?.id);
       const next = rows[Math.min(rows.length - 1, Math.max(0, at + step))];
-      if (next) router.navigate({ to: "/freigaben", search: { id: next.id } });
+      if (next) router.navigate({ to: "/freigaben", search: { ...seite, id: next.id } });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rows, selected?.id, router]);
+  });
 
   return (
     <Page width="work" title={k.titel} subtitle={k.untertitel(DIENST.processd)}>
@@ -196,9 +200,37 @@ export function FreigabenView() {
         <Notice tone="refusal" title={k.missing} />
       )}
       {rows.length === 0 && selected && <Detail key={selected.id} f={selected} />}
+      {(malo || nach || list.data?.weiter) && (
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const m = suche.trim();
+            void router.navigate({ to: "/freigaben", search: m ? { malo: m } : {} });
+          }}
+        >
+          <Eingabefeld label={w.malo} value={suche} onChange={setSuche} maxLength={33} />
+          <Button type="submit">{w.suchen}</Button>
+          {malo && (
+            <Button
+              variant="ghost"
+              onPress={() => {
+                setSuche("");
+                void router.navigate({ to: "/freigaben", search: {} });
+              }}
+            >
+              {w.alle}
+            </Button>
+          )}
+        </form>
+      )}
       {list.data && rows.length === 0 && !selected && !id && (
         <Panel>
-          <EmptyState title={k.leer}>{k.leerText(DIENST.processd)}</EmptyState>
+          {malo ? (
+            <EmptyState title={w.keineZu(malo)} />
+          ) : (
+            <EmptyState title={k.leer}>{k.leerText(DIENST.processd)}</EmptyState>
+          )}
         </Panel>
       )}
       {rows.length > 0 && (
@@ -215,7 +247,8 @@ export function FreigabenView() {
                 selectedKeys={selected ? [selected.id] : []}
                 onSelectionChange={(keys) => {
                   const next = [...keys][0];
-                  if (next) router.navigate({ to: "/freigaben", search: { id: String(next) } });
+                  if (next)
+                    router.navigate({ to: "/freigaben", search: { ...seite, id: String(next) } });
                 }}
               >
                 {rows.map((f) => (
@@ -251,10 +284,13 @@ export function FreigabenView() {
                 ))}
               </GridList>
             </Panel>
-            {list.data?.saturated && (
-              <p className="m-0 px-1 text-caption text-text-2">
-                {k.ersten(formatCount(rows.length))}
-              </p>
+            {list.data && (nach || list.data.weiter) && (
+              <Seiten
+                gesamt={list.data.gesamt}
+                anfang={nach ? { ...(malo && { malo }) } : null}
+                weiter={list.data.weiter ? { ...(malo && { malo }), nach: list.data.weiter } : null}
+                to="/freigaben"
+              />
             )}
           </section>
           {selected && <Detail key={selected.id} f={selected} />}

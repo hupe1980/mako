@@ -63,6 +63,7 @@ use uuid::Uuid;
 use mako_markt::domain::Sparte;
 use secrecy::SecretString;
 
+use crate::freigabe::{ApprovalReason, ApprovalReasonCode};
 use crate::pg::abmeldeanfrage::{AbmeldeanfrageRecord, PgAbmeldeanfrageRepository, Waiting};
 use crate::pg::anmeldung::{AnmeldungDecision, AnmeldungDecisionRecord, PgAnmeldungRepository};
 use crate::pg::approval::{ApprovalQueueEntry, PgApprovalQueue};
@@ -769,7 +770,7 @@ pub async fn evaluate_and_decide(
                     queue,
                     config,
                     &payload_meta,
-                    "Lieferantenwechsel (E03) on a MaLo whose Netznutzer is the                      Letztverbraucher itself (Selbstzahler). GPKE Teil 1, Vorbemerkung,                      takes the LF's Lieferantenwechsel-Meldungen out of the role the                      Selbstzahler otherwise steps into, so the automatic path does not                      apply — the operator decides",
+                    ApprovalReasonCode::SelfSupplierHeld.into(),
                     None,
                     answer_command(reader, &payload_meta, &result, None, None).await?,
                 )
@@ -784,11 +785,8 @@ pub async fn evaluate_and_decide(
                     queue,
                     config,
                     &payload_meta,
-                    &format!(
-                        "§20 EnWG affiliate Anmeldung (LF {lf_mp_id} is affiliated with this operator) — \
-                         `mako-pruefung` says Accept, but an affiliate may not take the \
-                         automatic path a third party does not get"
-                    ),
+                    ApprovalReason::from(ApprovalReasonCode::AffiliateHeld)
+                        .with("supplier", &lf_mp_id),
                     None,
                     answer_command(reader, &payload_meta, &result, None, None).await?,
                 )
@@ -803,8 +801,7 @@ pub async fn evaluate_and_decide(
                     queue,
                     config,
                     &payload_meta,
-                    "`mako-pruefung` says Accept; auto_accept is off, so the \
-                     Bestätigung is dispatched on operator approval",
+                    ApprovalReasonCode::AcceptHeld.into(),
                     None,
                     answer_command(reader, &payload_meta, &result, None, None).await?,
                 )
@@ -818,6 +815,7 @@ pub async fn evaluate_and_decide(
         }
         NbEntscheidung::Escalate { reason } => {
             warn!(%process_id, pid, %malo_id, %reason, "processd NB: Escalate — operator action required");
+            let reason = ApprovalReason::of_check(reason, payload_meta.baum);
             enqueue_for_operator(queue, config, &payload_meta, reason).await?;
         }
         // ── SD Lieferbeginn Nr. 3 ─────────────────────────────────────────
@@ -1417,8 +1415,8 @@ pub async fn resume_after_lfa_antwort(
                     queue,
                     config,
                     &meta,
-                    "§ 20 EnWG affiliate Anmeldung — the LFA released the Marktlokation, but \
-                     an affiliate may not take the automatic path a third party does not get",
+                    ApprovalReason::from(ApprovalReasonCode::AffiliateHeld)
+                        .with("supplier", &meta.lf_mp_id),
                     beendigung,
                     answer_command(reader, &meta, &result, dritter.as_ref(), fall_b).await?,
                 )
@@ -1441,8 +1439,7 @@ pub async fn resume_after_lfa_antwort(
                     queue,
                     config,
                     &meta,
-                    "the LFA released the Marktlokation and E_0623 confirms; auto_accept is \
-                     off, so the Bestätigung is dispatched on operator approval",
+                    ApprovalReasonCode::AcceptHeld.into(),
                     beendigung,
                     answer_command(reader, &meta, &result, dritter.as_ref(), fall_b).await?,
                 )
@@ -1467,6 +1464,7 @@ pub async fn resume_after_lfa_antwort(
             .await?;
         }
         NbEntscheidung::Escalate { reason } => {
+            let reason = ApprovalReason::of_check(reason, meta.baum);
             enqueue_for_operator(queue, config, &meta, reason).await?;
         }
         NbEntscheidung::AnfrageErforderlich { .. } => {
@@ -1476,8 +1474,7 @@ pub async fn resume_after_lfa_antwort(
                 queue,
                 config,
                 &meta,
-                "E_0623 demanded a second Anfrage zur Beendigung der Zuordnung after the LFA \
-                 had already answered — the Anmeldung needs an operator",
+                ApprovalReasonCode::InquiryRepeated.into(),
             )
             .await?;
         }
@@ -1770,7 +1767,7 @@ async fn enqueue_for_operator(
     queue: &PgApprovalQueue,
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
-    reason: &str,
+    reason: ApprovalReason,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     enqueue_for_operator_with_followup(queue, config, meta, reason, None).await
 }
@@ -1782,7 +1779,7 @@ async fn enqueue_held_accept(
     queue: &PgApprovalQueue,
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
-    reason: &str,
+    reason: ApprovalReason,
     followup: Option<(&'static str, serde_json::Value, OffsetDateTime)>,
     answer: ForwardCommand,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -1800,7 +1797,7 @@ async fn enqueue_for_operator_with_followup(
     queue: &PgApprovalQueue,
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
-    reason: &str,
+    reason: ApprovalReason,
     followup: Option<(&'static str, serde_json::Value, OffsetDateTime)>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     enqueue_entry(queue, config, meta, reason, followup, None).await
@@ -1811,7 +1808,7 @@ async fn enqueue_entry(
     queue: &PgApprovalQueue,
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
-    reason: &str,
+    reason: ApprovalReason,
     followup: Option<(&'static str, serde_json::Value, OffsetDateTime)>,
     answer: Option<serde_json::Value>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -1831,7 +1828,7 @@ async fn enqueue_entry(
 fn queue_entry(
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
-    reason: &str,
+    reason: ApprovalReason,
     followup: Option<(&'static str, serde_json::Value, OffsetDateTime)>,
     answer: Option<serde_json::Value>,
 ) -> ApprovalQueueEntry {
@@ -1841,10 +1838,7 @@ fn queue_entry(
         meta.process_id,
         meta.pid as i32,
         Some(meta.malo_id.clone()),
-        format!(
-            "{reason} (Antwortfrist {}: {})",
-            window.deadline, window.source
-        ),
+        reason,
         window.expires_at,
         config.tenant.clone(),
         "nb-module",
@@ -2093,10 +2087,8 @@ async fn decide_abmeldung(
                     queue,
                     config,
                     &meta,
-                    &format!(
-                        "§ 20 EnWG affiliate Abmeldung (LF {lf_mp_id} is affiliated with this operator) — \
-                         E_0607 says Accept, but an affiliate may not take the automatic path"
-                    ),
+                    ApprovalReason::from(ApprovalReasonCode::AffiliateHeld)
+                        .with("supplier", &lf_mp_id),
                     None,
                     answer_command(reader, &meta, &result, None, None).await?,
                 )
@@ -2110,8 +2102,7 @@ async fn decide_abmeldung(
                     queue,
                     config,
                     &meta,
-                    "E_0607 says Accept; auto_accept is off, so the Bestätigung is \
-                     dispatched on operator approval",
+                    ApprovalReasonCode::AcceptHeld.into(),
                     None,
                     answer_command(reader, &meta, &result, None, None).await?,
                 )
@@ -2125,6 +2116,7 @@ async fn decide_abmeldung(
         }
         NbEntscheidung::Escalate { reason } => {
             warn!(%process_id, pid, %malo_id, %reason, "processd NB: Abmeldung escalated");
+            let reason = ApprovalReason::of_check(reason, meta.baum);
             enqueue_for_operator(queue, config, &meta, reason).await?;
         }
         // `E_0607` / `E_3019` has no Abmeldeanfrage leg: the Abmeldung *is* the
@@ -2135,8 +2127,7 @@ async fn decide_abmeldung(
                 queue,
                 config,
                 &meta,
-                "the Abmeldung tree answered AnfrageErforderlich, which E_0607 / E_3019 does \
-                 not publish — the Abmeldung is itself the release of the Marktlokation",
+                ApprovalReasonCode::InquiryUnexpected.into(),
             )
             .await?;
         }
@@ -3888,7 +3879,13 @@ mod tests {
             received_at: time::macros::datetime!(2026-09-30 10:00 UTC),
             baum: None,
         };
-        let entry = queue_entry(&nb_config(), &meta, "operator review", None, None);
+        let entry = queue_entry(
+            &nb_config(),
+            &meta,
+            ApprovalReasonCode::AcceptHeld.into(),
+            None,
+            None,
+        );
         assert_eq!(entry.marktrolle.as_deref(), Some("GNB"));
     }
 
@@ -3917,7 +3914,13 @@ mod tests {
             received_at,
             baum: Some(baum),
         };
-        let entry = queue_entry(&nb_config(), &meta, "escalated", None, None);
+        let entry = queue_entry(
+            &nb_config(),
+            &meta,
+            ApprovalReasonCode::CheckUndecided.into(),
+            None,
+            None,
+        );
         assert_eq!(entry.ablehnung_ebd.as_deref(), Some("E_0622"));
         assert!(entry.answer_payload.is_none());
 

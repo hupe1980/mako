@@ -120,7 +120,10 @@ impl Daemon for Vertragd {
 
         let (routes, doc) = handlers::documented(&subs);
         let app = handlers::layered(
-            routes.merge(mako_service::openapi::serve(doc.clone())),
+            routes.merge(mako_service::openapi::serve_with_mcp(
+                doc.clone(),
+                include_str!("../mcp.snapshot.json"),
+            )),
             handler_ctx,
             enforcer,
         )

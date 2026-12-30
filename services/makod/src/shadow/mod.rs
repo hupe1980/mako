@@ -221,13 +221,7 @@ async fn workers(store: Arc<SlateDbStore>, parties: Arc<MpIdRegistry>) -> Result
         platform: edi_energy::Platform::with_all_profiles(),
     };
     let outbox = ctx
-        .run_outbox_worker(
-            sender,
-            50,
-            interval,
-            startup::OUTBOX_MAX_ATTEMPTS,
-            startup::OUTBOX_RETRY_WINDOW,
-        )
+        .run_outbox_worker(sender, 50, interval, startup::OUTBOX_RETRY_WINDOW)
         .with_shutdown(cancel.clone());
     let deadlines = crate::deadline_dispatch::build_scheduler(&ctx, store.clone(), 100, interval)
         .with_shutdown(cancel.clone());

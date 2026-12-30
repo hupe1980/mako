@@ -50,7 +50,7 @@ pub fn api_router() -> (Router<Arc<AppState>>, utoipa::openapi::OpenApi) {
 /// The document as served.
 #[must_use]
 pub fn document() -> serde_json::Value {
-    serde_json::to_value(api_router().1).unwrap_or_default()
+    serde_json::to_value(mako_service::openapi::published(api_router().1)).unwrap_or_default()
 }
 
 #[cfg(test)]

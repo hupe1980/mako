@@ -917,7 +917,7 @@ pub(crate) async fn get_zeitreihe(
                 group.iter().map(|r| read_to_zeitreihenwert(r)).collect();
             Zeitreihe {
                 bezeichnung: Some(bezeichnung),
-                einheit: Some(edm_sparte_to_einheit(group[0].sparte)),
+                einheit: read_einheit(group[0]),
                 medium: Some(medium),
                 messart: Some(Messart::Mittelwert),
                 werte: Some(werte),

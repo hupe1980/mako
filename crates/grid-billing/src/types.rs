@@ -822,7 +822,7 @@ pub enum BillingPositionKind {
     /// Funds the reduced individual network charges granted under §19 Abs. 2
     /// StromNEV. Rate depends on the Letztverbrauchergruppe (EnFG).
     Sect19StromNevUmlage,
-    /// Offshore-Netzumlage (§17f EnWG).
+    /// Offshore-Netzumlage (§17f EnWG until 31.12.2026, §17i EnWG after).
     ///
     /// Funds offshore connection cost and the compensation owed to offshore
     /// wind farms for unavailable connections.

@@ -17,7 +17,7 @@ use netzbilanzd::mabis::server::{
 async fn serve() -> String {
     let peer = crate::router_builds::peer().await;
     let app = mako_service::build_for_test::<netzbilanzd::Netzbilanzd>(
-        crate::router_builds::mabis_config(&peer, "biko-bilateral"),
+        crate::router_builds::mabis_config(&peer),
     )
     .await
     .expect("the router builds");
@@ -42,7 +42,7 @@ async fn post(base: &str, path: &str, body: serde_json::Value) -> (u16, serde_js
 
 fn version_ref() -> serde_json::Value {
     serde_json::json!({
-        "bilanzierungsgebiet_id": "11YMAKO-TEST-01U",
+        "mabis_zp_id": "DE0001112223334445556667778889990",
         "period_from": "2026-05-01", "period_to": "2026-05-31",
         "version": "2026-06-15T05:00:00Z",
     })
@@ -107,7 +107,7 @@ async fn an_unknown_key_is_refused_on_every_mabis_write() {
             with(
                 version_ref(),
                 serde_json::json!({
-                    "positiv": false, "sender_mp_id": "9900077000006", "pid": 21000,
+                    "positiv": false, "sender_mp_id": "9900077000006", "pid": 21003,
                     "begruendung": "x", "reason": "x",
                 }),
             ),
@@ -124,7 +124,7 @@ async fn a_pruefmitteilung_names_its_sender_and_an_inbound_pid() {
     for (case, extra) in [
         (
             "no sender",
-            serde_json::json!({ "positiv": false, "pid": 21000 }),
+            serde_json::json!({ "positiv": false, "pid": 21003 }),
         ),
         (
             "no pid",
@@ -132,10 +132,14 @@ async fn a_pruefmitteilung_names_its_sender_and_an_inbound_pid() {
         ),
         (
             "empty sender",
-            serde_json::json!({ "positiv": false, "sender_mp_id": " ", "pid": 21000 }),
+            serde_json::json!({ "positiv": false, "sender_mp_id": " ", "pid": 21003 }),
         ),
         (
-            "21005 is the NB's own, to the BIKO",
+            "21000 answers a LF-SZR",
+            serde_json::json!({ "positiv": false, "sender_mp_id": "9900077000006", "pid": 21000 }),
+        ),
+        (
+            "21005 is the BKV's, to the BIKO",
             serde_json::json!({ "positiv": false, "sender_mp_id": "9900077000006", "pid": 21005 }),
         ),
     ] {
@@ -144,16 +148,12 @@ async fn a_pruefmitteilung_names_its_sender_and_an_inbound_pid() {
     }
 }
 
-/// The inbound set is the published Prüfmitteilung PIDs less the one the NB sends.
+/// A Prüfmitteilung to a BK-SZR (Kategorie A) reaches the Netzbetreiber through
+/// the BIKO alone (Kap. 10.10.2): a PID of another series' answer recorded here
+/// opens a Korrekturbedarf nobody raised.
 #[test]
-fn the_inbound_pruefmitteilung_pids_are_published_ones() {
-    for pid in INBOUND_PRUEFMITTEILUNG_PIDS {
-        let pid = u32::try_from(pid).expect("positive");
-        assert!(
-            mako_mabis::bilanzkreisabrechnung::IFTSTA_PRUEFMITTEILUNG_PIDS.contains(&pid),
-            "{pid}"
-        );
-    }
+fn a_pruefmitteilung_arrives_on_the_bikos_weiterleitung_only() {
+    assert_eq!(INBOUND_PRUEFMITTEILUNG_PIDS, [21_003]);
 }
 
 /// The operator guide's MaBiS examples parse into the typed bodies.
@@ -168,7 +168,13 @@ fn the_documented_mabis_bodies_parse() {
         "corrects_run_id": "550e8400-e29b-41d4-a716-446655440000",
     }))
     .unwrap();
-    assert!(correction.corrects_run_id.is_some());
+    assert!(correction.corrects_run_id.is_some() && correction.series_ids.is_none());
+    let own_initiative: SyncRequest = serde_json::from_value(serde_json::json!({
+        "corrects_run_id": "550e8400-e29b-41d4-a716-446655440000",
+        "series_ids": ["0d1c2f6e-6f0f-4c39-9a7e-1f1d0c1b2a39"],
+    }))
+    .unwrap();
+    assert_eq!(own_initiative.series_ids.map(|s| s.len()), Some(1));
     let _: DatenstatusRequest = serde_json::from_value(with(
         version_ref(),
         serde_json::json!({ "datenstatus": "Abrechnungsdaten" }),
@@ -177,7 +183,7 @@ fn the_documented_mabis_bodies_parse() {
     let pm: PruefmitteilungRequest = serde_json::from_value(with(
         version_ref(),
         serde_json::json!({
-            "positiv": false, "sender_mp_id": "9900077000006", "pid": 21000,
+            "positiv": false, "sender_mp_id": "9900077000006", "pid": 21003,
             "begruendung": "Abweichung MaLo 51238696012",
         }),
     ))

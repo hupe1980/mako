@@ -9,8 +9,6 @@ correlation keys in one atomic write. The engine routes inbound messages by
 Prüfidentifikator and schedules deadlines. It parses no EDIFACT (that is
 `edi-energy`) and holds no process rule — those live in the domain crates.
 
-A format migration checks that the target workflow can reconstruct the migrated state from the event stream before saving a snapshot.
-
 ## Example
 
 ```rust

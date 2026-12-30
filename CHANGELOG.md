@@ -2,6 +2,165 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.61.0] — 2026-12-30
+
+### Breaking
+
+- netzbilanzd files the Netzbetreiber's BK-SZR (Kategorie A), one per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp, to the BIKO instead of one BG-SZR per Bilanzierungsgebiet (BK6-24-174 Anlage 3 Tabelle 1, S. 8 f.). A run refuses by name when a Bilanzkreis, a Zeitreihentyp, an active MaBiS-Zählpunkt or a quarter-hour is missing. Run, Korrekturbedarf and MCP answers, `de.mako.mabis.korrekturbedarf.opened` and `de.mako.mabis.submission.failed` have new shapes, and the MaBiS tables new keys.
+- `[mabis] bilanzierungsgebiet_id` and `submission_target` are gone; `erstaufschlag_werktag` is 1–12 and defaults to 12. Only `NB` may trigger a run.
+- marktd's MaBiS-Zählpunkt is keyed on Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp with its activation date; `GET /api/v1/bilanzierungsgebiete/{eic}/mabis-zp` is gone. `mako-mabis`' `SummenzeitreiheBuilder` and `mako-markt`'s `MabisZpRecord` changed with it.
+- vertragd's Tarifwechsel answers no longer repeat `wirksamkeit` as `wirksam_ab`.
+- A Fernwärme product with `waerme_co2_emission_g_per_kwh` must state `waerme_ets_anteil_pct`, the share of its heat from EU ETS 1 plants (`0` for none). The invoice prices that share by the year it is issued and the rest at the § 4 price of the delivery year (§ 3 Abs. 4 Nr. 4 b CO2KostAufG); without the share it is refused (`RATE_REFUSED`).
+
+**Commands and APIs**
+
+- `gpke.sperrung.bestaetigen` and `gpke.sperrung.fehlgeschlagen` are one command, `gpke.sperrung.ausfuehrung.melden`, with the outcome under `ergebnis`.
+- makod's Sperrung process takes a field report only after the order is confirmed.
+- processd's `POST /api/v1/sperr-orders` requires `sparte` (`STROM` or `GAS`). The Lieferant's order is no field work until it is answered: `/execute` and `/fail` answer `409 order_not_answered` before that, and `?due=true` leaves it out.
+- `GET /api/v1/sperr-orders` answers `{orders, saturated}` in place of a bare list.
+- `PUT /api/v1/sperr-orders/{id}/cancel` withdraws an operator's own order only. The Lieferant's answers `409 order_from_market`; it ends with the answer to its Stornierung.
+- processd's sperr orders gain the status `rejected`.
+- `de.mako.sperr.auftrag.eingegangen` and `.auftrag.faellig` carry `sparte` and the fixed hour `ausfuehrung_um`. `.ausgefuehrt` and `.fehlgeschlagen` always carry `iftsta_code`, and `.fehlgeschlagen` may say `Z32`.
+- makod's own refusal of a command reaches a service as `422 makod_refused`, not as a sync failure.
+
+- The approval queue (`GET /api/v1/queue`, MCP `list_pending_approvals`) answers `{freigaben, gesamt, weiter}`, pending entries by default, paged by `nach`. `grund` is `{code, params, finding}`.
+- The Klärfälle list answers `{klaerfaelle, gesamt, gruppen, weiter}`, with filters by partner and cause.
+- einsd's three plant worklists return short rows with `gesamt` and `weiter`; marktd's `GET /api/v1/malos` and edmd's `GET /api/v1/billing-periods` are paged.
+- marktd refuses a NeLo-ID whose check digit is wrong with `422 invalid_nelo_id`, on a Netzlokation and on an edge of the location graph.
+- edmd refuses a billing period whose edge divides a meter interval (`422 interval_crosses_period`); billingd answers `METER_INTERVAL_CROSSES_PERIOD`.
+- edmd's `POST /api/v1/query/sql` returns at most 10 000 rows, stops after 30 s (`422 sql_timeout`) and no longer counts the total.
+- portald's dashboard is a typed object, and `unavailable` names the fields it could not read. `POST /tarifwechsel` takes the `angebot_id` of an offer in place of a product.
+- einsd records no Regionalnachweis for generation after 31.12.2026, and § 53b EEG reduces nothing from 2027.
+
+**Access and configuration**
+
+- A token without a market role is refused with `market_role_required`, and every service key and named MCP key states its `roles`.
+- makod's `[webdienste] addr` requires `signer_ca_pem_file`: a request counts as a Marktpartner's only when its certificate was issued under the SM-PKI.
+- makod refuses to start with `permit_all` beside granting policies.
+- `[oidc] mode = "demo"` works only with `MAKO_DEMO=1`.
+- `/metrics` of invoicd, processd, edmd and accountingd is served on the operations listener only.
+- Webhook deliveries ignore the proxy of the environment; set `[subscriptions] proxy`.
+
+**Removed**
+
+- makod: `POST /admin/migrations`, `makod migrate`, their Cedar actions and `projection_checkpoint_interval`.
+- marktd: the PRICAT dispatch routes (the version history stays), `/api/v1/correlations` and `get_correlation`.
+- 13 event types that nothing emits.
+- `cargo xtask lead-time` and `dep-age`, and the evidence-pack sections `release_lead_time`, `outbound_sweep` and `mutation_score`.
+
+**Meter data**
+
+- edmd holds a value in the unit its OBIS-Kennzahl counts: reactive energy in kvarh and a gas volume in m³, where both were kWh. The Zeitreihe and Energiemenge exports state that unit.
+- A gas volume delivered by MSCONS no longer enters a kWh figure.
+- Gas that edmd converts from m³ is stored under `7-20:99.33.17`, or `7-20:99.36.17` for Einspeisung, not under the volume code it was sent with.
+- edmd refuses a reading whose OBIS-Kennzahl belongs to another commodity or counts in another unit, such as kWh under a gas volume code, and an interval whose length is not its series' grid.
+- edmd's `GET /api/v1/archive/status` lists a table it cannot read under `unreadable` instead of failing.
+- edmd's conversion log states `CONFLICTING_READINGS` in place of `ZERO_LENGTH_SPAN`: two readings at one instant that disagree are both left out.
+
+**Crates**
+
+- `mako-engine`: the NB side of the Sperrprozess is one workflow, `sperrung_nb::SperrungNbWorkflow<S>`, for Strom and Gas. The separate workflow types in `mako-gpke` and `mako-geli-gas` are gone. `IftstaPayload::ausbauzeitpunkt` is `fertigstellung`.
+- `mako-markt`: `MdmError` gains `MakodRefused`.
+- `mako-markt`: `CorrelationEntry`, `CorrelationFilter`, `ProcessStatus`, `PriCatDispatchState` and `PriCatDispatchEntry` are gone; `MaloFilter` pages by key.
+- `mako-engine`: the `migration` and `projection` modules and `EventStore::list_streams_page` are gone. `OutboxStore::pending_where` is required, `run_outbox_worker` takes no `max_attempts`, `DeadlineStore` gains `postpone`, and `list_dead_letters` returns a bounded page, newest first.
+- `mako-engine`: `ReceiveSperrung.document_date` is an instant and `ReceiveStornierung` carries `received_at`.
+- `mako-gpke`, `mako-wim`, `mako-invoic`, `mako-mabis` and `mako-geli-gas` lose their `*Projection` types.
+- `mako-pruefung`: `stornierungsantwort_pruefen` takes whether the Stornierung came before the fixed Sperrtermin; `RechnungspruefungTrees::codes_verfuegbar` is gone.
+- `edi-energy`: the IFTSTA and ORDRSP builders split a free text into the MIG's five components and refuse one beyond 2560 characters.
+- `eeg-billing`: `sect39i_hoechstanteil`, `sect39i_mehrdeutig` and `sect39i_eingehalten` take the calendar year; `GutschriftHeader` gains `mastr_nummer`.
+- `eeg-billing`: the opt-in into §§ 51 and 51a follows § 102 EEG 2027. `sect102_optin` reads the recorded approvals; `SettleInput::sect102_optin` and `NegativpreisRegime::fuer_anlage` replace `sect51_optin_wirksam_ab`, `fuer_periode` and the `SECT100_ABS47` items.
+- `grid-billing`: `PflichtEinstufung::band` takes the end of the period; `EntgeltRegime::AgNes` replaces `AgNeS`.
+- `energy-billing`: `stromsteuer_ct_per_kwh_override` is gone, use `stromsteuer_tarif`; `Steuerentlastung::hinweis` takes the year and returns an `Option`.
+- `mako-wim`: `technik_aenderung::AuftragKopf` gains `produkte`.
+
+### Added
+
+- marktd lists the Bilanzierungen (`GET /api/v1/bilanzierungen`) and the MaBiS-Zählpunkte active on a day (`GET /api/v1/mabis-zp?stichtag=`).
+- A Netzbetreiber answers a Sperr- or Entsperrauftrag, in Strom and Gas: ORDRSP 19116 or 19117 from the published Entscheidungsbaum, with the reason or the individual costs its code asks for (`gpke.sperrung.beantworten`, `geli.sperrung.beantworten`; ORDRSP AHB 1.1b Kap. 4.3.1).
+- It answers the Stornierung of either with ORDRSP 19128 or 19129 (`{gpke,geli}.sperrung.stornierung.beantworten`). The order is held back from the field until then.
+- It reports the outcome with IFTSTA 21039 to the Lieferant, and after a successful visit to the MSB as well (`{gpke,geli}.sperrung.ausfuehrung.melden`; GPKE Teil 2 Kap. 3.5.1.2 Nr. 5–6, AWH Sperrprozesse Gas V1.0 Kap. 3.2.2 Nr. 5–6).
+- processd's queue answers through `PUT /api/v1/sperr-orders/{id}/answer` and `/cancellation-answer` (Cedar `answer-sperr-order`), proposes `A06` or `A07` for an order that came too late, and counts `antwort_offen`, `antwort_ueberfaellig` and `stornierung_offen`.
+- `de.mako.sperr.auftrag.beantwortet` and `de.mako.sperr.stornierung.eingegangen`.
+- `mako-pruefung` catalogues `E_0470`, `E_0497`, `E_0468`, `E_1000`, `E_1004` and `E_1006` (EBD 4.3).
+- processd's sperr orders name their next step and its Frist (`schritt`, `schritt_faellig_at`, `?schritt=`), and a single order lists the answers and outcomes open to it with their wording.
+- The Desk shows the Netzbetreiber its Sperraufträge: it answers an order or a Stornierung by the wording of the published code and reports a visit. Orders waiting on an answer stand in **Heute**.
+- A visit report takes `bisherige_versuche`; processd refuses one the order already counts with `409 visit_already_reported`.
+- `mako-pruefung` catalogues the outcome trees `E_0472`, `E_0499`, `E_0501`, `E_1002`, `E_1003` and `E_1005`; makotest names their clusters `ERFOLGREICH` and `GESCHEITERT`.
+- **Feldaufträge.** Work on site has one contract for any workforce tool: `/api/v1/feldauftraege` on processd opens, plans, reports and withdraws an order, `/arten` publishes the JSON Schema of each kind's result, and six signed `de.mako.feld.*` events carry the order as it stands (Cedar `read-`, `create-` and `report-feldauftrag`, for `NB` and `MSB`).
+- A confirmed Auftrag Änderung der Technik (ORDERS 17011) is a Feldauftrag, and its result reaches makod in the same transaction: a failed visit goes to the ordering NB or LF as IFTSTA 21027 or 21025.
+- Every Feldauftrag names its next step and until when (`schritt`, `schritt_faellig_at`; filters `?schritt=`, `?zu_tun=`, `?rolle=`), and the MCP tool `list_feldauftraege` reads them.
+- The Desk shows the Netzbetreiber and the Messstellenbetreiber their Feldaufträge: plan the visit, report the result by kind of work, withdraw an order. What waits for a person stands in **Heute**.
+- makod announces a received 17011, its answer and its outcome as `de.mako.engine.process.initiated`, `.answered` and `.completed`.
+- `sperrd-agent` reports an overdue answer to a Sperrauftrag as a breach.
+- **Netzanschlussbegehren.** marktd keeps each request for a grid connection with every answer owed on it and its date (§ 17d EnWG from 01.01.2027, §§ 8 and 8b EEG): `/api/v1/netzanschluss/begehren`, two MCP reads, and the events `netzanschluss.begehren.updated` and `.frist.faellig`, the latter `[netzanschluss] vorwarnung_tage` ahead.
+- `GET /api/v1/nelos/missing` lists the Strom Marktlokationen of a Netzbetreiber with no Netzlokation assigned. From 01.10.2027 none may be missing (BK6-24-210-1, Tz. 9 c, S. 4).
+- einsd records a Nulleinspeisung (`nulleinspeisung_erklaert_am`, `nulleinspeisung_beendet_am`). From 01.01.2027 it ends the payments of § 52 Abs. 1 Nr. 1 and 9 EEG (§ 100 Abs. 10 EEG 2027).
+- einsd pays the 0,6 ct/kWh of § 102 EEG 2027 once an approval that covers the month is recorded under `[[beihilfevorbehalt.genehmigungen]]`.
+- `mako-pruefung` catalogues all 124 codes of `E_0406`, so a Netzbetreiber reads why its Netznutzungsrechnung was refused. `cargo xtask check-oracle` compares every catalogued tree with the published steps.
+- The Desk lists Klärfälle with their most frequent causes, searches and pages the Freigaben, and names the next step under a Korrekturbedarf.
+- Every OpenAPI document states how to authenticate and carries its fingerprint as `ETag`; `If-None-Match` answers `304`.
+- billingd's `GET /api/v1/billing` filters by `vertrags_nr` and by `issued`.
+- `makod_deadline_dispatch_failed_total`.
+- Guards: `check-cedar-roles`, `check-openapi-quality`, and `just doctor --gate` as the first step of `just ci`.
+
+### Changed
+
+- `cargo xtask check-request-bodies` admits a body read as `serde_json::Value` only from `VALUE_BODY_USES`, with the check that refuses an unknown field in the type's place; an entry whose body is gone fails.
+- makod delivers to 16 partners at once, in order for each. One unreachable partner no longer holds up the others.
+- billingd bills several Marktlokationen at once in a sweep: half its connection pool, at most 16.
+- Periods in 2027: the Pflichteinbau starts above 2 kW, maize is capped at 60 % (§ 100 Abs. 11 EEG 2027), the Offshore-Netzumlage cites § 17i EnWG, and Strom invoices carry the notice of § 118 Abs. 5b EnWG until 2029.
+- productd's agent runs on product updates only.
+- `metering` 0.42, `meterstore` 0.27, `asx` 0.25, `edifact` 0.25, `en16931` and `en16931-formats` 0.16, `abgaben` 0.5 and `krafka` 0.44.
+- The regulatory pages state three rulings of November and December 2026: the MaBiS-Hub (BK6-24-210-1, in production from 01.10.2031) with every earlier date, the AgNes Festlegung (GBK-25-01-1#3, Netzentgelte from 01.01.2029), and the AS4 exemption for API-Webdienste from 01.04.2027.
+- `reference/processes.md` states which Sperrprozess messages mako does not send: the Anfrage Sperrung 17116, its forwarded Stornierung 39001 and the ÜNB's copy of 21039.
+
+### Fixed
+
+**Money**
+
+- A meter interval that crosses the edge of a billing period is no longer billed in both periods or in neither.
+
+**Data protection and security**
+
+- processd holds the caller's Marktrolle against the entry before `POST /api/v1/queue/{id}/approve` and `/reject`: an `LF` or `MSB` caller no longer decides the Netzbetreiber's answer. An `NB` caller may dispatch a Gas Klärfall, which is answered as `GNB`.
+- The customer portal shows a customer who moved in no readings, invoices, documents or balance of the previous customer.
+- The portal shows no invoice that the risk check still withholds.
+- An API-Webdienste request signed with a self-made certificate, or with another Marktpartner's, is refused.
+- A failed webhook delivery no longer reports internal addresses, and service keys of portald no longer appear in debug output.
+- One caller can no longer use up the request limit of the Rechnung-nachrechnen page for everyone.
+- A revoked partner certificate stops an AS4 message before it is signed, and a CRL that writes the issuer's name in another encoding still counts.
+
+**Delivery and deadlines**
+
+- A Summenzeitreihe names its own Bilanzierungsmonat in `DTM+492`, not the month before.
+- netzbilanzd's MaBiS scheduler catches up until the Erstaufschlag closes, tries a failing month three times an hour apart, and no longer leaves a month unfiled because a run died or the instance was down at `run_hour_utc`. Two runs of one month cannot overlap (`409 run_under_way`).
+- A KBKA Datenstatus for a series of the BKA is refused with `datenstatus_of_the_other_lauf` instead of a 500.
+- Concurrent work in makod no longer loses an APERAK to a store conflict.
+- A deadline whose dispatch fails stays registered and is tried again.
+- A command repeated with its `Idempotency-Key` after a crash finds the process it started.
+- A message makod addressed to itself and could not route is dead-lettered. So is an ERP message without a mapping.
+- makod's MaLo backfill no longer stops at a page without a readable record.
+
+**Sperrprozess**
+
+- Typographic quotes, dashes and `€` in a free text no longer keep an IFTSTA or ORDRSP from being sent.
+- processd refuses an execution dated before its order (`executed_at_before_order`), a reason the IFTSTA cannot carry (`reason_too_long`), and the confirmation of a Stornierung while a report is under way (`report_under_way`).
+- A withdrawal confirmed before the outcome reached makod ends the order and brings the execution to a person.
+- With a fixed Sperrtermin, `A03` and `A04` follow the day the Stornierung arrived (EBD 4.3 `E_0468`, `E_1006`).
+- The deadline of an answered Stornierung no longer ends the next one.
+- A visit after the confirmed period of a 17011 is reported with its real day; one before it answers `besuch_vor_fenster`.
+
+**Other**
+
+- marktd's list of Netzlokationen takes any page number and at most 500 rows a page.
+- In the Desk, one plant list that fails no longer hides the other two.
+- A Gas Sperrauftrag reaches processd's queue, and its outcome reaches the Lieferant.
+- makod's refusal of a command names its reason in the service's answer.
+- A visit report sent again after a lost reply is not counted as the second Sperrversuch when it states `bisherige_versuche`.
+- makod's OpenAPI document describes the answers of `DELETE /admin/malo/{malo_id}` and `DELETE /admin/partners/{mp_id}` separately, as `MaloDeleteResponse` and `PartnerDeleteResponse`. `check-openapi-routes` refuses two components of one service that share a name.
+- makod's per-sender AS4 rate limit applies to a message whose compressed attachment starts within the first 16 KiB.
+- makod does not stop reading at a MaBiS date with a character outside ASCII.
+
 ## [0.60.0] — 2026-12-25
 
 ### Breaking

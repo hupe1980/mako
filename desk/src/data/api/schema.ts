@@ -73,6 +73,17 @@ export type BillingdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  */
 export type BillingdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why it was not delivered.
+ */
+export type BillingdDeliveryError =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
  * The quality of one stored value — the MSCONS Messwertstatus: `MEASURED`
  * (Messwert), `ESTIMATED` (Prognosewert), `SUBSTITUTED` (Ersatzwert),
  * `CALCULATED` (Rechenwert), `CORRECTED` (Nachbearbeitungswert),
@@ -137,6 +148,17 @@ export type EdmdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  */
 export type EdmdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why it was not delivered.
+ */
+export type EdmdDeliveryError =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
  * `config` or `api`.
  */
 export type InvoicdOwner = "config" | "api";
@@ -152,6 +174,17 @@ export type InvoicdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type InvoicdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
+/**
+ * Why it was not delivered.
+ */
+export type InvoicdDeliveryError =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
 export type MakodPartnerResponse = {} & {
   updated_at: string;
 };
@@ -201,6 +234,23 @@ export type MarktdMsbRvStatus = "angeboten" | "abgeschlossen" | "anpassung_erfor
  */
 export type MarktdMsbRvBefund = "abgeschlossen" | "kein_vertrag" | "angeboten" | "anpassung_erforderlich" | "beendet";
 /**
+ * How it stands today.
+ */
+export type MarktdZustand = "offen" | "faellig_bald" | "versaeumt" | "erfuellt" | "verspaetet_erfuellt";
+/**
+ * What is to be connected.
+ */
+export type MarktdAnlagenart = "solar" | "ee_sonstige" | "kwk" | "speicher" | "verbrauch";
+/**
+ * What happened.
+ */
+export type MarktdEreignisArt =
+  | "unterlagen_fehlen"
+  | "informationen_vollstaendig"
+  | "netzdaten_verlangt"
+  | "verknuepfungspunkt_festgelegt"
+  | "zurueckgezogen";
+/**
  * A native format the import reads.
  */
 export type MarktdFormat = "generisch" | "smard" | "energy_charts";
@@ -229,6 +279,17 @@ export type MarktdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type MarktdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
+/**
+ * Why it was not delivered.
+ */
+export type MarktdDeliveryError =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
 export type NetzbilanzdComparisonBasis =
   | {
       tr: NetzbilanzdSettlementRequest;
@@ -265,6 +326,17 @@ export type NetzbilanzdDeliveryFilter = "all" | "pending" | "delivered" | "faile
  */
 export type NetzbilanzdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why it was not delivered.
+ */
+export type NetzbilanzdDeliveryError =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
  * Which document a template renders.
  *
  * Every kind shares one store and one engine, deliberately: an operator
@@ -280,10 +352,193 @@ export type OutputdTemplateKind =
   | "VERTRAGSBESTAETIGUNG"
   | "WIDERRUFSBESTAETIGUNG";
 /**
+ * What an order waits for.
+ */
+export type ProcessdFeldschritt = "planen" | "besuch" | "melden" | "klaeren";
+/**
+ * The Marktrolle whose work this is. Only its callers see the order.
+ */
+export type ProcessdRolle = "NB" | "MSB";
+/**
+ * The kind of work; [`crate::feld::ergebnis::arten`] holds what each asks for.
+ */
+export type ProcessdArt = "zaehlereinbau" | "zaehlerwechsel" | "imsys_einbau" | "inbetriebsetzung" | "technikaenderung";
+/**
+ * Where the report to the ordering market partner stands.
+ */
+export type ProcessdMeldung = "keine" | "offen" | "unterwegs" | "zugestellt" | "abgewiesen";
+/**
+ * What an order waits for.
+ */
+export type ProcessdFeldschritt1 = "planen" | "besuch" | "melden" | "klaeren";
+export type ProcessdSparte = "STROM" | "GAS";
+/**
+ * Where the order stands.
+ */
+export type ProcessdStatus = "angelegt" | "vergeben" | "terminiert" | "erledigt" | "gescheitert" | "storniert";
+/**
+ * The Marktrolle whose work this is. Only its callers see the order.
+ */
+export type ProcessdRolle1 = "NB" | "MSB";
+/**
+ * Held answer or escalation.
+ */
+export type ProcessdFreigabeArt = "gehalten" | "eskaliert";
+/**
+ * Why an entry needs a person, as a stable code. The sentence a person
+ * reads is the reader's own: the Desk holds one per code and language.
+ */
+export type ProcessdApprovalReasonCode =
+  | "accept_held"
+  | "refusal_held"
+  | "affiliate_held"
+  | "self_supplier_held"
+  | "fallback_supply_held"
+  | "answer_fact_missing"
+  | "device_master_data_required"
+  | "check_undecided"
+  | "inquiry_repeated"
+  | "inquiry_unexpected"
+  | "quote_requested"
+  | "application_receipt_order_unresolved"
+  | "tranche_allocation_missing"
+  | "tranche_assignment_unresolved"
+  | "tranche_percentage_unresolved"
+  | "tranche_inquiry_ambiguous"
+  | "tranche_notice_roster"
+  | "tranche_competing_registration"
+  | "supplier_assignment_ambiguous"
+  | "supplier_end_unresolved"
+  | "assignment_end_missing"
+  | "default_operator_choice"
+  | "process_date_missing"
+  | "meter_location_missing"
+  | "assignment_revocation"
+  | "notice_period_missing"
+  | "no_check_rule"
+  | "order_mode_missing"
+  | "binding_period_missing"
+  | "product_unknown"
+  | "device_capability_unknown"
+  | "product_offer_unrecorded"
+  | "product_optional"
+  | "operator_assignment_unknown"
+  | "end_date_missing"
+  | "subscription_start_unknown"
+  | "value_offer_due";
+/**
+ * Category of the failed handoff, safe to show alongside its timestamp.
+ */
+export type ProcessdDeliveryFailure = "command_refused" | "service_unavailable" | "handoff_unconfirmed";
+/**
+ * The first market command in an approved pair still awaiting acknowledgement.
+ */
+export type ProcessdPendingDelivery = "confirmation" | "supplier_notice";
+export type ProcessdQueueStatus = "Pending" | "Approved" | "Rejected" | "Expired";
+/**
+ * What an order waits for next, the most urgent first: a Stornierung holds
+ * everything else back, and an unanswered order is no field work.
+ */
+export type ProcessdSchritt = "stornierung" | "antwort" | "ausfuehrung" | "bericht";
+/**
+ * An order as the field dispatcher reads it: the row, and the earliest
+ * Sperrtermin the NB may set when the MSB has given no generelle Zustimmung.
+ *
+ * Stated, not enforced: whether a Zustimmung is on file is not recorded here,
+ * so the dispatcher reads the date beside the order before fixing the
+ * Sperrtermin.
+ */
+export type ProcessdSperrOrderView = ProcessdSperrOrderRow & {
+  antwort_vorschlag?: null | ProcessdAntwortVorschlag;
+  /**
+   * `executed_after_cancel` when an execution was reported for this order
+   * after it was withdrawn; a person resolves it.
+   */
+  conflict?: string | null;
+  msb_fenster?: null | ProcessdMsbFenster;
+};
+/**
+ * `IMD+7081` on the Entsperrauftrag — whether the reconnection may be carried
+ * out outside normal working hours.
+ *
+ * The ORDERS AHB makes this a **Muss** on 17117: § 41f Abs. 7 EnWG requires the
+ * restoration to be *unverzüglich*, and out-of-hours execution is what the
+ * Lieferant asks for (and pays for) when the customer paid on a Friday evening.
+ */
+export type ProcessdArbeitszeit = "innerhalb" | "auch_ausserhalb";
+/**
+ * What the Netzbetreiber was asked to do — BGM 1001 on the ORDERS.
+ */
+export type ProcessdOrderType = "sperrung" | "entsperrung";
+/**
+ * Whom the last unsuccessful visit is put down to.
+ */
+export type ProcessdResponsible = "customer" | "contractor" | "operator" | "nobody";
+/**
+ * What an order waits for next, the most urgent first: a Stornierung holds
+ * everything else back, and an unanswered order is no field work.
+ */
+export type ProcessdSchritt1 = "stornierung" | "antwort" | "ausfuehrung" | "bericht";
+/**
+ * Where the order stands in this service.
+ */
+export type ProcessdOrderStatus = "pending" | "rejected" | "executed" | "failed" | "cancelled";
+/**
+ * `IMD+7081` on the Entsperrauftrag — whether the reconnection may be carried
+ * out outside normal working hours.
+ *
+ * The ORDERS AHB makes this a **Muss** on 17117: § 41f Abs. 7 EnWG requires the
+ * restoration to be *unverzüglich*, and out-of-hours execution is what the
+ * Lieferant asks for (and pays for) when the customer paid on a Friday evening.
+ */
+export type ProcessdArbeitszeit1 = "innerhalb" | "auch_ausserhalb";
+/**
+ * `STROM` or `GAS`.
+ */
+export type ProcessdSparte1 = "STROM" | "GAS";
+/**
+ * An order, and what the caller may do about it now. A list is empty where the
+ * step is not open.
+ */
+export type ProcessdSperrOrderDetail = ProcessdSperrOrderView & {
+  /**
+   * The Entscheidungsbaum the order is answered from.
+   */
+  antwort_codeliste: string;
+  /**
+   * Codes for `PUT …/answer`.
+   */
+  antworten: ProcessdAntwortOption[];
+  /**
+   * The caller may answer the Lieferant (Cedar `answer-sperr-order`).
+   */
+  darf_antworten: boolean;
+  /**
+   * The caller may report a visit (Cedar `execute-sperr-order`).
+   */
+  darf_berichten: boolean;
+  /**
+   * Codes for `PUT …/execute` and `PUT …/fail`.
+   */
+  ergebnisse: ProcessdErgebnisOption[];
+  /**
+   * Codes for `PUT …/cancellation-answer`.
+   */
+  stornierungsantworten: ProcessdAntwortOption[];
+  /**
+   * An unsuccessful visit now leaves the order open for another one.
+   */
+  weiterer_versuch_moeglich: boolean;
+};
+/**
+ * What a field report says happened.
+ */
+export type ProcessdErgebnis = "executed" | "failed" | "msb_refused";
+/**
  * Whom the visit is put down to: `customer`, `contractor`, `operator` or
  * `nobody`. Kept on the order and in its events; the Lieferant asks why.
  */
-export type ProcessdResponsible = "customer" | "contractor" | "operator" | "nobody";
+export type ProcessdResponsible1 = "customer" | "contractor" | "operator" | "nobody";
 export type ProcessdEvidenceKind = "request" | "receipt" | "expiry";
 export type ProcessdFinding = "unknown" | "received_in_time" | "confirmed_by_silence" | "conflicting_evidence";
 export type ProcessdNextAction =
@@ -308,6 +563,17 @@ export type ProcessdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  */
 export type ProcessdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why it was not delivered.
+ */
+export type ProcessdDeliveryError =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
  * Strom or Gas — the two Sparten an Endkunden-Angebot is made for.
  */
 export type ProductdSparte = "STROM" | "GAS";
@@ -327,6 +593,17 @@ export type ProductdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type ProductdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
+/**
+ * Why it was not delivered.
+ */
+export type ProductdDeliveryError =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
 /**
  * The documents an order cites. `PREISBLATT` resolves to the offer's product
  * version in `productd`, every other one to a `rechtsdokumente` row.
@@ -365,6 +642,28 @@ export type VertragdInitiator = "LIEFERANT" | "KUNDE";
  */
 export type VertragdPassThrough = "vat-rate" | "aggregate-relief";
 /**
+ * The statutory period, in the unit the statute uses.
+ */
+export type VertragdFrist =
+  | {
+      einheit: "TAGE";
+      /**
+       * Number of days.
+       */
+      tage: number;
+    }
+  | {
+      einheit: "MONATE";
+      /**
+       * Number of months.
+       */
+      monate: number;
+    };
+/**
+ * The party that changes the tariff.
+ */
+export type VertragdInitiator1 = "LIEFERANT" | "KUNDE";
+/**
  * `config` or `api`.
  */
 export type VertragdOwner = "config" | "api";
@@ -381,6 +680,17 @@ export type VertragdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  */
 export type VertragdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why it was not delivered.
+ */
+export type VertragdDeliveryError =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
  * The import door a line arrived through.
  */
 export type AccountingdQuelle1 = "flat" | "camt052" | "camt053" | "camt054";
@@ -394,6 +704,21 @@ export type AccountingdSaldostatus1 = "overdue" | "credit" | "settled";
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type BillingdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
+/**
+ * Why an attempt did not deliver, as the endpoint's owner sees it.
+ *
+ * A code and never the client's error text: that names what a host name
+ * resolves to inside the deployment's network, and an endpoint's owner may be
+ * a sales partner. The text is logged.
+ */
+export type BillingdDeliveryError1 =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
 /**
  * A delivery's state.
  */
@@ -420,6 +745,21 @@ export type EdmdAblesehindernis1 =
  */
 export type EdmdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why an attempt did not deliver, as the endpoint's owner sees it.
+ *
+ * A code and never the client's error text: that names what a host name
+ * resolves to inside the deployment's network, and an endpoint's owner may be
+ * a sales partner. The text is logged.
+ */
+export type EdmdDeliveryError1 =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
  * A delivery's state.
  */
 export type EdmdDeliveryStatus2 = "pending" | "delivered" | "dead_lettered";
@@ -431,6 +771,21 @@ export type EdmdOwner2 = "config" | "api";
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type InvoicdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
+/**
+ * Why an attempt did not deliver, as the endpoint's owner sees it.
+ *
+ * A code and never the client's error text: that names what a host name
+ * resolves to inside the deployment's network, and an endpoint's owner may be
+ * a sales partner. The text is logged.
+ */
+export type InvoicdDeliveryError1 =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
 /**
  * A delivery's state.
  */
@@ -458,13 +813,41 @@ export type MakodStufe1 = "tuer" | "pruefung";
  */
 export type MakodUrteil1 = "besteht" | "abgelehnt";
 /**
+ * What is to be connected.
+ */
+export type MarktdAnlagenart1 = "solar" | "ee_sonstige" | "kwk" | "speicher" | "verbrauch";
+/**
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type MarktdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why an attempt did not deliver, as the endpoint's owner sees it.
+ *
+ * A code and never the client's error text: that names what a host name
+ * resolves to inside the deployment's network, and an endpoint's owner may be
+ * a sales partner. The text is logged.
+ */
+export type MarktdDeliveryError1 =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
  * A delivery's state.
  */
 export type MarktdDeliveryStatus2 = "pending" | "delivered" | "dead_lettered";
+/**
+ * Something that happened to a Begehren.
+ */
+export type MarktdEreignisArt1 =
+  | "unterlagen_fehlen"
+  | "informationen_vollstaendig"
+  | "netzdaten_verlangt"
+  | "verknuepfungspunkt_festgelegt"
+  | "zurueckgezogen";
 /**
  * Who owns an endpoint.
  */
@@ -474,9 +857,28 @@ export type MarktdOwner2 = "config" | "api";
  */
 export type MarktdPaketStatus1 = "assigned" | "withdrawn" | "unrecorded";
 /**
+ * How an owed answer stands today.
+ */
+export type MarktdZustand1 = "offen" | "faellig_bald" | "versaeumt" | "erfuellt" | "verspaetet_erfuellt";
+/**
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type NetzbilanzdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
+/**
+ * Why an attempt did not deliver, as the endpoint's owner sees it.
+ *
+ * A code and never the client's error text: that names what a host name
+ * resolves to inside the deployment's network, and an endpoint's owner may be
+ * a sales partner. The text is logged.
+ */
+export type NetzbilanzdDeliveryError1 =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
 /**
  * A delivery's state.
  */
@@ -497,9 +899,36 @@ export type NetzbilanzdRemadvDecision =
  */
 export type ProcessdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why an attempt did not deliver, as the endpoint's owner sees it.
+ *
+ * A code and never the client's error text: that names what a host name
+ * resolves to inside the deployment's network, and an endpoint's owner may be
+ * a sales partner. The text is logged.
+ */
+export type ProcessdDeliveryError1 =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
+ * Operator-visible reason for a failed approval handoff.
+ */
+export type ProcessdDeliveryFailure1 = "command_refused" | "service_unavailable" | "handoff_unconfirmed";
+/**
  * A delivery's state.
  */
 export type ProcessdDeliveryStatus2 = "pending" | "delivered" | "dead_lettered";
+/**
+ * Whether the answer is already decided.
+ */
+export type ProcessdFreigabeArt1 = "gehalten" | "eskaliert";
+/**
+ * Where the report to the ordering market partner stands.
+ */
+export type ProcessdMeldung1 = "keine" | "offen" | "unterwegs" | "zugestellt" | "abgewiesen";
 /**
  * Who owns an endpoint.
  */
@@ -510,11 +939,26 @@ export type ProcessdOwner2 = "config" | "api";
  * The Lieferant asks why a Sperrung did not happen, and „niemand angetroffen"
  * and „der Monteur kam nicht" are different answers with different costs.
  */
-export type ProcessdResponsible1 = "customer" | "contractor" | "operator" | "nobody";
+export type ProcessdResponsible2 = "customer" | "contractor" | "operator" | "nobody";
 /**
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type ProductdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
+/**
+ * Why an attempt did not deliver, as the endpoint's owner sees it.
+ *
+ * A code and never the client's error text: that names what a host name
+ * resolves to inside the deployment's network, and an endpoint's owner may be
+ * a sales partner. The text is logged.
+ */
+export type ProductdDeliveryError1 =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
 /**
  * A delivery's state.
  */
@@ -528,13 +972,49 @@ export type ProductdOwner2 = "config" | "api";
  */
 export type VertragdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
 /**
+ * Why an attempt did not deliver, as the endpoint's owner sees it.
+ *
+ * A code and never the client's error text: that names what a host name
+ * resolves to inside the deployment's network, and an endpoint's owner may be
+ * a sales partner. The text is logged.
+ */
+export type VertragdDeliveryError1 =
+  | "endpoint_not_allowed"
+  | "connect_failed"
+  | "timeout"
+  | "request_failed"
+  | "http_status"
+  | "endpoint_gone"
+  | "internal";
+/**
  * A delivery's state.
  */
 export type VertragdDeliveryStatus2 = "pending" | "delivered" | "dead_lettered";
 /**
- * The party that changes the tariff.
+ * The shape of a statutory notice period.
+ *
+ * Weeks and months are **not** interchangeable with a day count. § 188 Abs. 2
+ * BGB ends a month-denominated period on the day of the following month that
+ * bears the same number as the start day — so „1 Monat" from 1 January ends on
+ * 1 February (31 days), and from 1 February on 1 March (28). A flat 30 days is
+ * one day *short* of the statute for every 31-day month, and two days longer
+ * than it for February.
  */
-export type VertragdInitiator1 = "LIEFERANT" | "KUNDE";
+export type VertragdFrist1 =
+  | {
+      einheit: "TAGE";
+      /**
+       * Number of days.
+       */
+      tage: number;
+    }
+  | {
+      einheit: "MONATE";
+      /**
+       * Number of months.
+       */
+      monate: number;
+    };
 /**
  * Why a contract is being terminated. The reason, not the contract, decides
  * the notice period — a Sonderkündigung overrides whatever the contract says.
@@ -3913,10 +4393,12 @@ export interface Api {
         parameters: {
           query?: {
             malo_id?: string;
+            vertrags_nr?: string;
             lf_mp_id?: string;
             outcome?: string;
             category?: string;
             is_correction?: boolean;
+            issued?: boolean;
             limit?: number;
           };
         };
@@ -5714,6 +6196,22 @@ export interface Api {
               "application/json": EdmdApiError;
             };
           };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
           500: {
             headers: {
               [k: string]: unknown | undefined;
@@ -5732,7 +6230,9 @@ export interface Api {
             from?: string;
             to?: string;
             tenant?: string;
+            sparte?: string;
             limit?: number;
+            nach?: string;
           };
         };
         responses: {
@@ -5741,7 +6241,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": EdmdBillingPeriodsPage;
             };
           };
           400: {
@@ -7276,6 +7776,14 @@ export interface Api {
             };
           };
           500: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          503: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -9314,6 +9822,8 @@ export interface Api {
         parameters: {
           query?: {
             days?: number;
+            limit?: number;
+            nach?: string;
           };
         };
         responses: {
@@ -9346,7 +9856,12 @@ export interface Api {
     };
     "/svc/einsd/api/v1/anlagen/ohne-mastr": {
       get: {
-        parameters: {};
+        parameters: {
+          query?: {
+            limit?: number;
+            nach?: string;
+          };
+        };
         responses: {
           200: {
             headers: {
@@ -9354,6 +9869,14 @@ export interface Api {
             };
             content: {
               "application/json": EinsdAnlagenOhneMastr;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EinsdApiError;
             };
           };
           403: {
@@ -9373,6 +9896,10 @@ export interface Api {
           path: {
             year: number;
             month: number;
+          };
+          query?: {
+            limit?: number;
+            nach?: string;
           };
         };
         responses: {
@@ -11768,7 +12295,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": MakodDeleteResponse;
+              "application/json": MakodMaloDeleteResponse;
             };
           };
           400: {
@@ -11911,7 +12438,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": MakodDeleteResponse;
+              "application/json": MakodPartnerDeleteResponse;
             };
           };
           401: {
@@ -12406,11 +12933,14 @@ export interface Api {
         };
       };
     };
-    "/svc/marktd/api/v1/bilanzierungsgebiete/{eic}/mabis-zp": {
+    "/svc/marktd/api/v1/bilanzierungen": {
       get: {
         parameters: {
-          path: {
-            eic: string;
+          query: {
+            von: string;
+            bis: string;
+            nach?: string;
+            limit?: number;
           };
         };
         responses: {
@@ -12420,6 +12950,14 @@ export interface Api {
             };
             content: {
               "application/json": unknown;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
             };
           };
           401: {
@@ -12438,7 +12976,7 @@ export interface Api {
               "application/json": MarktdApiError;
             };
           };
-          404: {
+          422: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -12448,6 +12986,8 @@ export interface Api {
           };
         };
       };
+    };
+    "/svc/marktd/api/v1/bilanzierungsgebiete/{eic}/mabis-zp": {
       put: {
         parameters: {
           path: {
@@ -12482,86 +13022,6 @@ export interface Api {
             };
           };
           422: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": MarktdApiError;
-            };
-          };
-        };
-      };
-    };
-    "/svc/marktd/api/v1/correlations": {
-      get: {
-        parameters: {
-          query?: {
-            erp_order_id?: string;
-            malo_id?: string;
-            status?: string;
-          };
-        };
-        responses: {
-          200: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": unknown;
-            };
-          };
-          401: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": MarktdApiError;
-            };
-          };
-          403: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": MarktdApiError;
-            };
-          };
-        };
-      };
-    };
-    "/svc/marktd/api/v1/correlations/{id}": {
-      get: {
-        parameters: {
-          path: {
-            id: string;
-          };
-        };
-        responses: {
-          200: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": unknown;
-            };
-          };
-          401: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": MarktdApiError;
-            };
-          };
-          403: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": MarktdApiError;
-            };
-          };
-          404: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -13489,7 +13949,11 @@ export interface Api {
     };
     "/svc/marktd/api/v1/mabis-zp": {
       get: {
-        parameters: {};
+        parameters: {
+          query?: {
+            stichtag?: string;
+          };
+        };
         responses: {
           200: {
             headers: {
@@ -13522,14 +13986,14 @@ export interface Api {
       get: {
         parameters: {
           query?: {
-            sparte?: string | null;
-            zuordnungstyp?: string | null;
-            rollencodenummer?: string | null;
-            fallgruppe?: string | null;
-            bilanzierungsmethode?: string | null;
-            regelzone?: string | null;
-            page?: number;
-            size?: number;
+            sparte?: string;
+            zuordnungstyp?: string;
+            rollencodenummer?: string;
+            fallgruppe?: string;
+            bilanzierungsmethode?: string;
+            regelzone?: string;
+            limit?: number;
+            nach?: string;
           };
         };
         responses: {
@@ -13538,7 +14002,23 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": MarktdMaloResponse[];
+              "application/json": MarktdMaloListResponse;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
             };
           };
         };
@@ -15114,6 +15594,43 @@ export interface Api {
         };
       };
     };
+    "/svc/marktd/api/v1/nelos/missing": {
+      get: {
+        parameters: {
+          query: {
+            nb_mp_id: string;
+            page?: number;
+            size?: number;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdNeLoMissingResponse;
+            };
+          };
+          401: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/marktd/api/v1/nelos/{id}": {
       get: {
         parameters: {
@@ -15185,6 +15702,223 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/marktd/api/v1/netzanschluss/begehren": {
+      get: {
+        parameters: {
+          query?: {
+            offen?: boolean;
+            ab?: number;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdBegehrenListe;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+        };
+      };
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": MarktdNeuesBegehren;
+          };
+        };
+        responses: {
+          201: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdBegehren;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/marktd/api/v1/netzanschluss/begehren/{id}": {
+      get: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdBegehren;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/marktd/api/v1/netzanschluss/begehren/{id}/antworten": {
+      post: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": MarktdBegehrenAntwort;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdBegehren;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/marktd/api/v1/netzanschluss/begehren/{id}/ereignisse": {
+      post: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": MarktdEreignis;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdBegehren;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MarktdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -15984,57 +16718,6 @@ export interface Api {
           400: {
             headers: {
               [k: string]: unknown | undefined;
-            };
-          };
-          403: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-          };
-        };
-      };
-    };
-    "/svc/marktd/api/v1/pricat/{nb_mp_id}/dispatch": {
-      post: {
-        parameters: {
-          path: {
-            nb_mp_id: string;
-          };
-        };
-        responses: {
-          202: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-          };
-          403: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-          };
-          404: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-          };
-        };
-      };
-    };
-    "/svc/marktd/api/v1/pricat/{nb_mp_id}/dispatch-log/{version_id}": {
-      get: {
-        parameters: {
-          path: {
-            nb_mp_id: string;
-            version_id: string;
-          };
-        };
-        responses: {
-          200: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": MarktdDispatchLogEntry[];
             };
           };
           403: {
@@ -18504,6 +19187,14 @@ export interface Api {
               "application/json": NetzbilanzdApiError;
             };
           };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
           422: {
             headers: {
               [k: string]: unknown | undefined;
@@ -18556,6 +19247,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          404: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -18672,6 +19371,14 @@ export interface Api {
               "application/json": NetzbilanzdApiError;
             };
           };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
         };
       };
     };
@@ -18693,6 +19400,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          404: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -19873,6 +20588,14 @@ export interface Api {
               "application/json": PortaldApiError;
             };
           };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
           502: {
             headers: {
               [k: string]: unknown | undefined;
@@ -19905,7 +20628,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": PortaldDashboard;
             };
           };
           401: {
@@ -20095,6 +20818,14 @@ export interface Api {
               "application/json": PortaldApiError;
             };
           };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
           502: {
             headers: {
               [k: string]: unknown | undefined;
@@ -20122,7 +20853,10 @@ export interface Api {
           };
           query?: {
             limit?: number;
-            outcome?: string;
+            /**
+             * The states billingd keeps an issued record in.
+             */
+            outcome?: "dispatched" | "paid" | "partial" | "disputed" | "cancelled";
           };
         };
         responses: {
@@ -20151,6 +20885,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -20208,6 +20950,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -20367,8 +21117,8 @@ export interface Api {
             malo_id: string;
           };
           query?: {
-            from?: string;
-            to?: string;
+            from?: BusinessDate;
+            to?: BusinessDate;
           };
         };
         responses: {
@@ -20397,6 +21147,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -20442,14 +21200,6 @@ export interface Api {
             };
             content: {
               "application/json": unknown;
-            };
-          };
-          400: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": PortaldApiError;
             };
           };
           401: {
@@ -20569,8 +21319,8 @@ export interface Api {
             malo_id: string;
           };
           query?: {
-            from?: string;
-            to?: string;
+            from?: BusinessDate;
+            to?: BusinessDate;
           };
         };
         responses: {
@@ -20599,6 +21349,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -20662,6 +21420,14 @@ export interface Api {
               "application/json": PortaldApiError;
             };
           };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
           422: {
             headers: {
               [k: string]: unknown | undefined;
@@ -20708,14 +21474,6 @@ export interface Api {
             };
             content: {
               "application/json": unknown;
-            };
-          };
-          400: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": PortaldApiError;
             };
           };
           401: {
@@ -20802,6 +21560,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -20920,6 +21686,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": PortaldApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -21242,12 +22016,333 @@ export interface Api {
         };
       };
     };
+    "/svc/processd/api/v1/feldauftraege": {
+      get: {
+        parameters: {
+          query?: {
+            offen?: boolean;
+            schritt?: ProcessdFeldschritt;
+            zu_tun?: boolean;
+            rolle?: ProcessdRolle;
+            art?: ProcessdArt;
+            external_ref?: string;
+            lokation?: string;
+            limit?: number;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdAuftraege;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": ProcessdNeuerAuftrag;
+          };
+        };
+        responses: {
+          201: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdFeldauftrag;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/processd/api/v1/feldauftraege/arten": {
+      get: {
+        parameters: {};
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdArten;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/processd/api/v1/feldauftraege/{id}": {
+      get: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdFeldauftrag;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/processd/api/v1/feldauftraege/{id}/ergebnis": {
+      post: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": unknown;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdFeldauftrag;
+            };
+          };
+          202: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdFeldauftrag;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/processd/api/v1/feldauftraege/{id}/planung": {
+      put: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": ProcessdPlanung;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdFeldauftrag;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/processd/api/v1/feldauftraege/{id}/stornierung": {
+      put: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": ProcessdFeldstornierung;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdFeldauftrag;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/processd/api/v1/klaerfaelle": {
       get: {
         parameters: {
           query?: {
-            limit?: number;
             originating_process_id?: string;
+            partner_mp_id?: string;
+            ursache_code?: string;
+            limit?: number;
+            nach?: string;
           };
         };
         responses: {
@@ -21706,14 +22801,32 @@ export interface Api {
     };
     "/svc/processd/api/v1/queue": {
       get: {
-        parameters: {};
+        parameters: {
+          query?: {
+            status?: string;
+            marktrolle?: string;
+            process_id?: string;
+            malo_id?: string;
+            pid?: number;
+            limit?: number;
+            nach?: string;
+          };
+        };
         responses: {
           200: {
             headers: {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": ProcessdFreigaben;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
             };
           };
           403: {
@@ -21916,6 +23029,7 @@ export interface Api {
         parameters: {
           query?: {
             status?: string;
+            schritt?: ProcessdSchritt;
             malo_id?: string;
             external_ref?: string;
             limit?: number;
@@ -21928,7 +23042,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": ProcessdSperrOrderPage;
             };
           };
           400: {
@@ -21953,7 +23067,7 @@ export interface Api {
         parameters: {};
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": ProcessdCreateOrderRequest;
           };
         };
         responses: {
@@ -22001,7 +23115,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": ProcessdSperrStats;
             };
           };
           403: {
@@ -22028,7 +23142,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": ProcessdSperrOrderDetail;
             };
           };
           403: {
@@ -22040,6 +23154,70 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/processd/api/v1/sperr-orders/{id}/answer": {
+      put: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": ProcessdAnswerRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdSperrOrderDetail;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          502: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -22080,6 +23258,70 @@ export interface Api {
             };
           };
           409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/processd/api/v1/sperr-orders/{id}/cancellation-answer": {
+      put: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": ProcessdCancellationAnswerRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdSperrOrderDetail;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
+            };
+          };
+          502: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -27023,7 +28265,7 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": VertragdTarifwechselErgebnis;
             };
           };
           401: {
@@ -27051,6 +28293,70 @@ export interface Api {
             };
           };
           422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/vertragd/api/v1/vertraege/{id}/tarifwechsel/angebot": {
+      post: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": VertragdAngebotTarifwechselInput;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdTarifwechselErgebnis;
+            };
+          };
+          401: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
+          503: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -27613,6 +28919,7 @@ export interface Api {
       "billingd.DeadlineSummary": BillingdDeadlineSummary;
       "billingd.DeadlineSummaryRow": BillingdDeadlineSummaryRow;
       "billingd.Delivery": BillingdDelivery;
+      "billingd.DeliveryError": BillingdDeliveryError1;
       "billingd.DeliveryFilter": BillingdDeliveryFilter;
       "billingd.DeliveryStatus": BillingdDeliveryStatus2;
       "billingd.Discovery": BillingdDiscovery;
@@ -27649,9 +28956,12 @@ export interface Api {
       "edmd.ApiError": EdmdApiError;
       "edmd.ArchiveStatus": EdmdArchiveStatus;
       "edmd.ArchiveTable": EdmdArchiveTable;
+      "edmd.BillingPeriodsPage": EdmdBillingPeriodsPage;
       "edmd.Delivery": EdmdDelivery;
+      "edmd.DeliveryError": EdmdDeliveryError1;
       "edmd.DeliveryFilter": EdmdDeliveryFilter;
       "edmd.DeliveryStatus": EdmdDeliveryStatus2;
+      "edmd.DiscoveredMalo": EdmdDiscoveredMalo;
       "edmd.Endpoint": EdmdEndpoint1;
       "edmd.EndpointCreate": EdmdEndpointCreate;
       "edmd.EndpointCreated": EdmdEndpointCreated;
@@ -27684,6 +28994,7 @@ export interface Api {
       "einsd.Abrechnungsposition": EinsdAbrechnungsposition;
       "einsd.AnlageOhneMastr": EinsdAnlageOhneMastr;
       "einsd.AnlageRow": EinsdAnlageRow;
+      "einsd.AnlageZeile": EinsdAnlageZeile;
       "einsd.AnlagenOhneMastr": EinsdAnlagenOhneMastr;
       "einsd.Anschrift": EinsdAnschrift2;
       "einsd.ApiError": EinsdApiError;
@@ -27713,6 +29024,7 @@ export interface Api {
       "einsd.ZusammenlegungRequest": EinsdZusammenlegungRequest;
       "invoicd.ApiError": InvoicdApiError;
       "invoicd.Delivery": InvoicdDelivery;
+      "invoicd.DeliveryError": InvoicdDeliveryError1;
       "invoicd.DeliveryFilter": InvoicdDeliveryFilter;
       "invoicd.DeliveryStatus": InvoicdDeliveryStatus2;
       "invoicd.Endpoint": InvoicdEndpoint1;
@@ -27736,7 +29048,6 @@ export interface Api {
       "makod.CandidateInfo": MakodCandidateInfo;
       "makod.ClockView": MakodClockView;
       "makod.CommandAccepted": MakodCommandAccepted;
-      "makod.DeleteResponse": MakodDeleteResponse;
       "makod.DeliveryKind": MakodDeliveryKind1;
       "makod.DeliveryLeg": MakodDeliveryLeg2;
       "makod.Direction": MakodDirection1;
@@ -27748,12 +29059,14 @@ export interface Api {
       "makod.IngestResponse": MakodIngestResponse;
       "makod.LieferbeginnReceipts": MakodLieferbeginnReceipts;
       "makod.ListResponse": MakodListResponse;
+      "makod.MaloDeleteResponse": MakodMaloDeleteResponse;
       "makod.MarketParty": MakodMarketParty2;
       "makod.MarketReference": MakodMarketReference;
       "makod.MarketSelection": MakodMarketSelection1;
       "makod.MessageResult": MakodMessageResult;
       "makod.MessageStatus": MakodMessageStatus1;
       "makod.OrderReference": MakodOrderReference;
+      "makod.PartnerDeleteResponse": MakodPartnerDeleteResponse;
       "makod.PartnerResponse": MakodPartnerResponse;
       "makod.PidChange": MakodPidChange;
       "makod.Probe": MakodProbe;
@@ -27773,15 +29086,21 @@ export interface Api {
       "makod.Window": MakodWindow1;
       "marktd.AcceptedPaketSource": MarktdAcceptedPaketSource1;
       "marktd.Angaben": MarktdAngaben1;
+      "marktd.Anlagenart": MarktdAnlagenart1;
       "marktd.ApiError": MarktdApiError;
+      "marktd.Begehren": MarktdBegehren;
+      "marktd.BegehrenAntwort": MarktdBegehrenAntwort;
+      "marktd.BegehrenListe": MarktdBegehrenListe;
       "marktd.Delivery": MarktdDelivery;
+      "marktd.DeliveryError": MarktdDeliveryError1;
       "marktd.DeliveryFilter": MarktdDeliveryFilter;
       "marktd.DeliveryStatus": MarktdDeliveryStatus2;
-      "marktd.DispatchLogEntry": MarktdDispatchLogEntry;
       "marktd.Endpoint": MarktdEndpoint1;
       "marktd.EndpointCreate": MarktdEndpointCreate;
       "marktd.EndpointCreated": MarktdEndpointCreated;
       "marktd.EndpointUpdate": MarktdEndpointUpdate;
+      "marktd.Ereignis": MarktdEreignis;
+      "marktd.EreignisArt": MarktdEreignisArt1;
       "marktd.Format": MarktdFormat;
       "marktd.Granularitaet": MarktdGranularitaet;
       "marktd.Kante": MarktdKante;
@@ -27790,6 +29109,8 @@ export interface Api {
       "marktd.Lokationsbuendel": MarktdLokationsbuendel;
       "marktd.Lokationsbuendelstruktur": MarktdLokationsbuendelstruktur;
       "marktd.Lokationsbuendelstrukturen": MarktdLokationsbuendelstrukturen;
+      "marktd.MaloListResponse": MarktdMaloListResponse;
+      "marktd.MaloOhneNelo": MarktdMaloOhneNelo;
       "marktd.MaloResponse": MarktdMaloResponse;
       "marktd.MaloUpsertRequest": MarktdMaloUpsertRequest;
       "marktd.MeloResponse": MarktdMeloResponse;
@@ -27801,7 +29122,9 @@ export interface Api {
       "marktd.MsbRvUpsertRequest": MarktdMsbRvUpsertRequest;
       "marktd.NbContractResponse": MarktdNbContractResponse;
       "marktd.NbContractUpsertRequest": MarktdNbContractUpsertRequest;
+      "marktd.NeLoMissingResponse": MarktdNeLoMissingResponse;
       "marktd.NeLoUpsertRequest": MarktdNeLoUpsertRequest;
+      "marktd.NeuesBegehren": MarktdNeuesBegehren;
       "marktd.Nna": MarktdNna;
       "marktd.Obis": MarktdObis;
       "marktd.Objekt": MarktdObjekt;
@@ -27814,6 +29137,7 @@ export interface Api {
       "marktd.PaketOrigin": MarktdPaketOrigin1;
       "marktd.PaketStatus": MarktdPaketStatus1;
       "marktd.PartnerUpsertRequest": MarktdPartnerUpsertRequest;
+      "marktd.PflichtStand": MarktdPflichtStand;
       "marktd.PreisblattDlUpsertRequest": MarktdPreisblattDlUpsertRequest;
       "marktd.PreisblattHwUpsertRequest": MarktdPreisblattHwUpsertRequest;
       "marktd.PreisblattKaUpsertRequest": MarktdPreisblattKaUpsertRequest;
@@ -27848,6 +29172,7 @@ export interface Api {
       "marktd.Zaehler": MarktdZaehler;
       "marktd.Zuordnung": MarktdZuordnung;
       "marktd.Zuordnungsstatus": MarktdZuordnungsstatus;
+      "marktd.Zustand": MarktdZustand1;
       "netzbilanzd.ApiError": NetzbilanzdApiError;
       "netzbilanzd.AufwendungsersatzRequest": NetzbilanzdAufwendungsersatzRequest;
       "netzbilanzd.Balance": NetzbilanzdBalance;
@@ -27856,6 +29181,7 @@ export interface Api {
       "netzbilanzd.ComparisonBasis": NetzbilanzdComparisonBasis;
       "netzbilanzd.Data": NetzbilanzdData1;
       "netzbilanzd.Delivery": NetzbilanzdDelivery;
+      "netzbilanzd.DeliveryError": NetzbilanzdDeliveryError1;
       "netzbilanzd.DeliveryFilter": NetzbilanzdDeliveryFilter;
       "netzbilanzd.DeliveryStatus": NetzbilanzdDeliveryStatus2;
       "netzbilanzd.Endpoint": NetzbilanzdEndpoint1;
@@ -27902,60 +29228,117 @@ export interface Api {
       "outputd.SubjectEvidence": OutputdSubjectEvidence;
       "outputd.TemplateKind": OutputdTemplateKind;
       "portald.ApiError": PortaldApiError;
+      "portald.Dashboard": PortaldDashboard;
       "portald.PortalKontaktRequest": PortaldPortalKontaktRequest;
       "portald.PortalKuendigungRequest": PortaldPortalKuendigungRequest;
       "portald.PortalSepaRequest": PortaldPortalSepaRequest;
       "portald.PortalTarifwechselRequest": PortaldPortalTarifwechselRequest;
       "processd.Answer": ProcessdAnswer;
+      "processd.AnswerRequest": ProcessdAnswerRequest;
+      "processd.Antwort": ProcessdAntwort1;
+      "processd.AntwortOption": ProcessdAntwortOption;
+      "processd.AntwortVorschlag": ProcessdAntwortVorschlag1;
       "processd.ApiError": ProcessdApiError;
+      "processd.ApprovalReason": ProcessdApprovalReason1;
+      "processd.ApprovalReasonCode": ProcessdApprovalReasonCode;
+      "processd.Arbeitszeit": ProcessdArbeitszeit;
+      "processd.Art": ProcessdArt;
+      "processd.Arten": ProcessdArten;
       "processd.Assessment": ProcessdAssessment;
       "processd.AssignKlaerfallRequest": ProcessdAssignKlaerfallRequest;
+      "processd.Auftraege": ProcessdAuftraege;
+      "processd.Beschreibung": ProcessdBeschreibung;
+      "processd.CancellationAnswerRequest": ProcessdCancellationAnswerRequest;
       "processd.CaseBriefing": ProcessdCaseBriefing;
       "processd.CaseCounts": ProcessdCaseCounts;
+      "processd.CodeAuswahl": ProcessdCodeAuswahl2;
+      "processd.CodeBedeutung": ProcessdCodeBedeutung;
       "processd.Cohort": ProcessdCohort;
       "processd.Coverage": ProcessdCoverage;
+      "processd.CreateOrderRequest": ProcessdCreateOrderRequest;
       "processd.Deadline": ProcessdDeadline;
       "processd.Delivery": ProcessdDelivery;
+      "processd.DeliveryError": ProcessdDeliveryError1;
+      "processd.DeliveryFailure": ProcessdDeliveryFailure1;
       "processd.DeliveryFilter": ProcessdDeliveryFilter;
       "processd.DeliveryStatus": ProcessdDeliveryStatus2;
+      "processd.Einsatzort": ProcessdEinsatzort;
       "processd.EndSupplyGasRequest": ProcessdEndSupplyGasRequest;
       "processd.EndSupplyRequest": ProcessdEndSupplyRequest;
       "processd.Endpoint": ProcessdEndpoint1;
       "processd.EndpointCreate": ProcessdEndpointCreate;
       "processd.EndpointCreated": ProcessdEndpointCreated;
       "processd.EndpointUpdate": ProcessdEndpointUpdate;
+      "processd.Ergebnis": ProcessdErgebnis;
+      "processd.ErgebnisOption": ProcessdErgebnisOption;
       "processd.Evidence": ProcessdEvidence;
       "processd.EvidenceKind": ProcessdEvidenceKind;
       "processd.ExecuteRequest": ProcessdExecuteRequest;
       "processd.ExternalRefRequest": ProcessdExternalRefRequest;
       "processd.FailRequest": ProcessdFailRequest;
+      "processd.Fakt": ProcessdFakt;
+      "processd.FaktWert": ProcessdFaktWert;
+      "processd.Feldauftrag": ProcessdFeldauftrag;
+      "processd.Feldschritt": ProcessdFeldschritt;
+      "processd.Feldstornierung": ProcessdFeldstornierung;
+      "processd.Feldzeitraum": ProcessdFeldzeitraum;
+      "processd.Fenster": ProcessdFenster;
       "processd.Finding": ProcessdFinding;
+      "processd.Freigabe": ProcessdFreigabe;
+      "processd.FreigabeArt": ProcessdFreigabeArt1;
+      "processd.Freigaben": ProcessdFreigaben;
       "processd.InquiryBriefing": ProcessdInquiryBriefing;
+      "processd.KostenRequest": ProcessdKostenRequest1;
+      "processd.KostenspanneRequest": ProcessdKostenspanneRequest;
       "processd.KuendigungGasRequest": ProcessdKuendigungGasRequest;
       "processd.KuendigungRequest": ProcessdKuendigungRequest;
+      "processd.Meldung": ProcessdMeldung1;
+      "processd.MsbFenster": ProcessdMsbFenster1;
       "processd.NeuanlageIdentifikationRequest": ProcessdNeuanlageIdentifikationRequest;
       "processd.NeuanlageInspection": ProcessdNeuanlageInspection1;
+      "processd.NeuerAuftrag": ProcessdNeuerAuftrag;
       "processd.NextAction": ProcessdNextAction;
       "processd.Occurrence": ProcessdOccurrence;
       "processd.OperatorAnswer": ProcessdOperatorAnswer;
+      "processd.OrderStatus": ProcessdOrderStatus;
+      "processd.OrderType": ProcessdOrderType;
       "processd.Owner": ProcessdOwner2;
       "processd.Page_Delivery": ProcessdPageDelivery;
       "processd.Page_Endpoint": ProcessdPageEndpoint;
       "processd.Page_Value": ProcessdPageValue;
+      "processd.PendingDelivery": ProcessdPendingDelivery;
+      "processd.Planung": ProcessdPlanung;
+      "processd.PolicyTriple": ProcessdPolicyTriple1;
+      "processd.Produkt": ProcessdProdukt;
+      "processd.QueueStatus": ProcessdQueueStatus;
       "processd.ReplayWindow": ProcessdReplayWindow;
       "processd.Replayed": ProcessdReplayed;
       "processd.Resolution": ProcessdResolution;
       "processd.Resolve": ProcessdResolve;
       "processd.ResolveKlaerfallRequest": ProcessdResolveKlaerfallRequest;
-      "processd.Responsible": ProcessdResponsible1;
+      "processd.Responsible": ProcessdResponsible2;
       "processd.ReviewResult": ProcessdReviewResult;
+      "processd.Rolle": ProcessdRolle;
       "processd.RotateSecret": ProcessdRotateSecret;
+      "processd.Schritt": ProcessdSchritt;
       "processd.SecretRotated": ProcessdSecretRotated;
+      "processd.Sparte": ProcessdSparte;
+      "processd.SperrOrderDetail": ProcessdSperrOrderDetail;
+      "processd.SperrOrderPage": ProcessdSperrOrderPage;
+      "processd.SperrOrderRow": ProcessdSperrOrderRow;
+      "processd.SperrOrderView": ProcessdSperrOrderView;
+      "processd.SperrStats": ProcessdSperrStats;
+      "processd.Status": ProcessdStatus;
+      "processd.Termin": ProcessdTermin;
       "processd.TestDelivery": ProcessdTestDelivery;
       "processd.TotalEstimate": ProcessdTotalEstimate3;
+      "processd.TrancheReview": ProcessdTrancheReview1;
+      "processd.TrancheShare": ProcessdTrancheShare;
+      "processd.Treffpunkt": ProcessdTreffpunkt1;
       "productd.Angezeigt": ProductdAngezeigt1;
       "productd.ApiError": ProductdApiError;
       "productd.Delivery": ProductdDelivery;
+      "productd.DeliveryError": ProductdDeliveryError1;
       "productd.DeliveryFilter": ProductdDeliveryFilter;
       "productd.DeliveryStatus": ProductdDeliveryStatus2;
       "productd.Endpoint": ProductdEndpoint1;
@@ -27977,6 +29360,7 @@ export interface Api {
       "productd.TotalEstimate": ProductdTotalEstimate3;
       "productd.Vertriebspreis": ProductdVertriebspreis;
       "vertragd.AngebotRef": VertragdAngebotRef1;
+      "vertragd.AngebotTarifwechselInput": VertragdAngebotTarifwechselInput;
       "vertragd.AngezeigteInformationen": VertragdAngezeigteInformationen1;
       "vertragd.AnmeldeAngaben": VertragdAnmeldeAngaben1;
       "vertragd.AnonymizeRequest": VertragdAnonymizeRequest;
@@ -27984,6 +29368,7 @@ export interface Api {
       "vertragd.BestellKunde": VertragdBestellKunde1;
       "vertragd.BestellungInput": VertragdBestellungInput;
       "vertragd.Delivery": VertragdDelivery;
+      "vertragd.DeliveryError": VertragdDeliveryError1;
       "vertragd.DeliveryFilter": VertragdDeliveryFilter;
       "vertragd.DeliveryStatus": VertragdDeliveryStatus2;
       "vertragd.DokumentArt": VertragdDokumentArt;
@@ -27992,6 +29377,7 @@ export interface Api {
       "vertragd.EndpointCreate": VertragdEndpointCreate;
       "vertragd.EndpointCreated": VertragdEndpointCreated;
       "vertragd.EndpointUpdate": VertragdEndpointUpdate;
+      "vertragd.Frist": VertragdFrist1;
       "vertragd.Initiator": VertragdInitiator1;
       "vertragd.Kanal": VertragdKanal;
       "vertragd.KuendigungBeimVorversorger": VertragdKuendigungBeimVorversorger1;
@@ -28005,6 +29391,7 @@ export interface Api {
       "vertragd.Page_Value": VertragdPageValue;
       "vertragd.PassThrough": VertragdPassThrough1;
       "vertragd.PreisPosition": VertragdPreisPosition;
+      "vertragd.Preisanpassungsregime": VertragdPreisanpassungsregime1;
       "vertragd.Reconciliation": VertragdReconciliation;
       "vertragd.ReplayWindow": VertragdReplayWindow;
       "vertragd.Replayed": VertragdReplayed;
@@ -28013,6 +29400,7 @@ export interface Api {
       "vertragd.Sect14aIntake": VertragdSect14AIntake1;
       "vertragd.Sect14aModul": VertragdSect14AModul;
       "vertragd.SupplyItem": VertragdSupplyItem;
+      "vertragd.TarifwechselErgebnis": VertragdTarifwechselErgebnis;
       "vertragd.TarifwechselInput": VertragdTarifwechselInput;
       "vertragd.TestDelivery": VertragdTestDelivery;
       "vertragd.TotalEstimate": VertragdTotalEstimate3;
@@ -29751,7 +31139,8 @@ export interface BillingdPageDelivery {
      */
     id: string;
     /**
-     * The last attempt's failure.
+     * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+     * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
      */
     last_error?: string | null;
     /**
@@ -29834,10 +31223,7 @@ export interface BillingdTestDelivery {
    * Whether the endpoint answered 2xx.
    */
   delivered: boolean;
-  /**
-   * Why it was not delivered.
-   */
-  error?: string | null;
+  error?: null | BillingdDeliveryError;
   /**
    * How long it took, when it answered.
    */
@@ -29877,6 +31263,10 @@ export interface EdmdArchiveStatus {
   backend: string;
   cold_tier_enabled: boolean;
   tables: EdmdArchiveTable[];
+  /**
+   * Tables whose status could not be read; the log carries the cause.
+   */
+  unreadable: string[];
 }
 export interface EdmdArchiveTable {
   healthy: boolean;
@@ -29886,6 +31276,38 @@ export interface EdmdArchiveTable {
   table: string;
   watermark: string;
   watermark_lag_seconds?: number | null;
+}
+/**
+ * A page of the MaLos with readings in a window, in `malo_id` order.
+ */
+export interface EdmdBillingPeriodsPage {
+  billing_periods: EdmdDiscoveredMalo[];
+  from: BusinessDate;
+  to: BusinessDate;
+  /**
+   * Pass as `nach` for the next page; `null` states that the list is
+   * complete, and is always present for a caller to require.
+   */
+  weiter: string | null;
+}
+/**
+ * One MaLo with readings in the window.
+ */
+export interface EdmdDiscoveredMalo {
+  /**
+   * Start of the first reading in the window.
+   */
+  first_interval: string;
+  interval_count: number;
+  /**
+   * End of the last reading in the window.
+   */
+  last_interval: string;
+  malo_id: string;
+  /**
+   * The commodity the readings are stored under.
+   */
+  sparte?: string | null;
 }
 /**
  * The corrections recorded for a Marktlokation in a window, newest first.
@@ -30251,7 +31673,7 @@ export interface EdmdMesswert {
   obis_code?: string | null;
   quality: EdmdMesswertqualitaet1;
   /**
-   * The quantity in the Sparte's billing unit (kWh; m³ for water).
+   * The quantity in the unit its OBIS-Kennzahl counts: kWh for energy, kvarh for reactive energy, m³ for water and for a gas volume.
    */
   quantity_kwh: Decimal;
 }
@@ -30561,7 +31983,8 @@ export interface EdmdPageDelivery {
      */
     id: string;
     /**
-     * The last attempt's failure.
+     * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+     * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
      */
     last_error?: string | null;
     /**
@@ -30644,10 +32067,7 @@ export interface EdmdTestDelivery {
    * Whether the endpoint answered 2xx.
    */
   delivered: boolean;
-  /**
-   * Why it was not delivered.
-   */
-  error?: string | null;
+  error?: null | EdmdDeliveryError;
   /**
    * How long it took, when it answered.
    */
@@ -30750,6 +32170,14 @@ export interface EinsdAnlageRow {
   mieter_zuschlag_ct?: Decimal | null;
   negative_price_qh_gesamt: number;
   notes?: string | null;
+  /**
+   * The first day the plant no longer runs as a Nulleinspeiseanlage.
+   */
+  nulleinspeisung_beendet_am?: BusinessDate | null;
+  /**
+   * § 3 Nr. 36b EEG — the day the Nulleinspeisung was declared.
+   */
+  nulleinspeisung_erklaert_am?: BusinessDate | null;
   parent_tr_id?: string | null;
   pilot_wind_basis?: string | null;
   repowering_datum?: BusinessDate | null;
@@ -30834,21 +32262,46 @@ export interface EinsdApiError {
  * `horizon_days`, the earliest Förderende first.
  */
 export interface EinsdAuslaufendeAnlagen {
-  count: number;
+  /**
+   * How many plants match, on this page or not.
+   */
+  gesamt: number;
   horizon_days: number;
-  plants: EinsdAnlageRow[];
+  plants: EinsdAnlageZeile[];
+  /**
+   * Pass as `nach` for the next page; absent on the last.
+   */
+  weiter?: string | null;
+}
+/**
+ * One plant of a list; `get_plant` answers the whole record.
+ */
+export interface EinsdAnlageZeile {
+  erzeugungsart: string;
+  foerderendedatum?: BusinessDate | null;
+  leistung_kwp: Decimal;
+  malo_id: string;
+  tr_id: string;
 }
 /**
  * `list_plants_without_mastr`' answer, the largest plant first.
  */
 export interface EinsdAnlagenOhneMastr {
-  count: number;
+  /**
+   * How many plants match, on this page or not.
+   */
+  gesamt: number;
   plants: EinsdAnlageOhneMastr[];
   regulatory_note: string;
   /**
-   * The sum of `monthly_penalty_eur` over the plants that owe one.
+   * The sum of `monthly_penalty_eur` over every matching plant that owes
+   * one, on this page or not.
    */
   total_monthly_penalty_eur: Decimal;
+  /**
+   * Pass as `nach` for the next page; absent on the last.
+   */
+  weiter?: string | null;
 }
 /**
  * One active plant not registered in the MaStR.
@@ -30875,8 +32328,15 @@ export interface EinsdAnlageOhneMastr {
 export interface EinsdUnabgerechneteAnlagen {
   billing_month: number;
   billing_year: number;
-  plants: EinsdAnlageRow[];
-  unsettled_count: number;
+  /**
+   * How many plants match, on this page or not.
+   */
+  gesamt: number;
+  plants: EinsdAnlageZeile[];
+  /**
+   * Pass as `nach` for the next page; absent on the last.
+   */
+  weiter?: string | null;
 }
 /**
  * Request body for `POST /api/v1/anlagen/{tr_id}/aw-reduktionen/regionalnachweis`.
@@ -30887,7 +32347,8 @@ export interface EinsdRegionalnachweisRequest {
    */
   effective_from: string;
   /**
-   * Last day it covers; open-ended when absent.
+   * Last day it covers, at most 2026-12-31 (§ 101 Abs. 1 Satz 1 EEG 2027);
+   * absent, it covers until then.
    */
   effective_until?: string | null;
   /**
@@ -31797,7 +33258,8 @@ export interface InvoicdPageDelivery {
      */
     id: string;
     /**
-     * The last attempt's failure.
+     * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+     * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
      */
     last_error?: string | null;
     /**
@@ -31880,10 +33342,7 @@ export interface InvoicdTestDelivery {
    * Whether the endpoint answered 2xx.
    */
   delivered: boolean;
-  /**
-   * Why it was not delivered.
-   */
-  error?: string | null;
+  error?: null | InvoicdDeliveryError;
   /**
    * How long it took, when it answered.
    */
@@ -31926,9 +33385,9 @@ export interface MakodUpsertResponse {
   malo_id: string;
   updated_at: string;
 }
-export interface MakodDeleteResponse {
+export interface MakodMaloDeleteResponse {
   deleted: boolean;
-  mp_id: string;
+  malo_id: string;
 }
 export interface MakodListResponse {
   count: number;
@@ -31947,6 +33406,10 @@ export interface MakodImportResponse {
    * Number of PARTIN records successfully upserted.
    */
   upserted: number;
+}
+export interface MakodPartnerDeleteResponse {
+  deleted: boolean;
+  mp_id: string;
 }
 /**
  * Inbound ERP command envelope.
@@ -32667,6 +34130,25 @@ export interface MarktdLokationsbuendelstruktur {
    */
   code: string;
 }
+/**
+ * A page of MaLos in `malo_id` order.
+ */
+export interface MarktdMaloListResponse {
+  /**
+   * How many MaLos the filter selects; stated on the first page only.
+   */
+  gesamt?: number | null;
+  items: MarktdMaloResponse[];
+  /**
+   * MaLo-IDs of this page whose stored record is no valid `Marktlokation`:
+   * they are not in `items`, and a `PUT` of a valid one brings them back.
+   */
+  undecodable: string[];
+  /**
+   * Pass as `nach` for the next page; `null` on the last, and always present.
+   */
+  weiter: string | null;
+}
 export interface MarktdMaloResponse {
   /**
    * Bilanzierungsgebiet EIC code extracted from `data.bilanzierungsgebiet`.
@@ -33284,6 +34766,28 @@ export interface MarktdNbContractUpsertRequest {
   valid_to?: string | null;
 }
 /**
+ * The Marktlokationen the NB has yet to assign a NeLo-ID to.
+ */
+export interface MarktdNeLoMissingResponse {
+  items: MarktdMaloOhneNelo[];
+  page: number;
+  /**
+   * The day from which none may be missing.
+   */
+  required_from: BusinessDate;
+  total: number;
+}
+/**
+ * A Marktlokation of the NB's grid that no Netzlokation is assigned to.
+ */
+export interface MarktdMaloOhneNelo {
+  malo_id: string;
+  /**
+   * The NB-internal grid area of the Marktlokation, when recorded.
+   */
+  netzgebiet?: string | null;
+}
+/**
  * PUT body — the BO4E `Netzlokation` in `data`, plus what the BO does not carry.
  *
  * `nb_mp_id` is the one envelope field: it is an indexed column and
@@ -33314,6 +34818,178 @@ export interface MarktdNeLoUpsertRequest {
    * not a restatement of anything the BO carries.
    */
   nb_mp_id: string;
+}
+/**
+ * `GET /api/v1/netzanschluss/begehren`.
+ */
+export interface MarktdBegehrenListe {
+  /**
+   * The Begehren, the most urgent first.
+   */
+  begehren: MarktdBegehren[];
+  /**
+   * How many match in all.
+   */
+  gesamt: number;
+}
+/**
+ * A recorded Netzanschlussbegehren with every answer owed on it.
+ */
+export interface MarktdBegehren {
+  /**
+   * What is to be connected.
+   */
+  anlagenart: string;
+  /**
+   * The day it arrived.
+   */
+  eingang_am: BusinessDate;
+  /**
+   * The id mako gave it.
+   */
+  id: string;
+  /**
+   * The day the required information was complete.
+   */
+  informationen_vollstaendig_am?: BusinessDate | null;
+  /**
+   * `kleine_anlage`, `solar_bis_100_kw`, `anlage` or `ohne_eeg`.
+   */
+  klasse: string;
+  /**
+   * Installed power in kW, in total.
+   */
+  leistung_gesamt_kw: string;
+  /**
+   * The Netzbetreiber the Begehren reached.
+   */
+  nb_mp_id: string;
+  /**
+   * Every answer owed, the next due first.
+   */
+  pflichten: MarktdPflichtStand[];
+  /**
+   * The portal's or the operator's own reference.
+   */
+  referenz: string;
+  /**
+   * The day documents were found missing.
+   */
+  unterlagen_fehlen_seit?: BusinessDate | null;
+  /**
+   * The day the Verknüpfungspunkt was fixed.
+   */
+  verknuepfungspunkt_am?: BusinessDate | null;
+  /**
+   * The day it was withdrawn; nothing is owed after it.
+   */
+  zurueckgezogen_am?: BusinessDate | null;
+}
+/**
+ * One answer owed on a Begehren.
+ */
+export interface MarktdPflichtStand {
+  /**
+   * Where the sent document is kept.
+   */
+  dokument?: string | null;
+  /**
+   * The last day, where the statute names one.
+   */
+  faellig_am?: BusinessDate | null;
+  /**
+   * `am` (see `faellig_am`), `unverzueglich`, `wartet_auf_informationen` or
+   * `ohne_frist`.
+   */
+  faelligkeit: string;
+  /**
+   * What the Anschlussbegehrende may do because this answer is late.
+   */
+  folgen: string[];
+  /**
+   * Where the duty is written.
+   */
+  grundlage: string;
+  /**
+   * Counts the repeated Statusinformationen; 1 for every other answer.
+   */
+  lfd_nr: number;
+  /**
+   * `eingangsbestaetigung`, `nachforderung`, `zeitplan`,
+   * `statusinformation`, `ergebnis` or `einspeiseort`.
+   */
+  pflicht: string;
+  /**
+   * The day it was sent.
+   */
+  uebermittelt_am?: BusinessDate | null;
+  zustand: MarktdZustand;
+}
+/**
+ * `POST /api/v1/netzanschluss/begehren`.
+ */
+export interface MarktdNeuesBegehren {
+  anlagenart: MarktdAnlagenart;
+  /**
+   * Whether the Grundstück already has a Netzanschluss.
+   */
+  bestehender_anschluss: boolean;
+  /**
+   * The day it arrived.
+   */
+  eingang_am: BusinessDate;
+  /**
+   * Whether the total stays within the capacity of that connection.
+   * Required for solar above 30 kW and up to 100 kW on such a Grundstück.
+   */
+  kapazitaet_ausreichend?: boolean | null;
+  /**
+   * Installed power in kW, in total: an extension counts with what is
+   * already installed at the Verknüpfungspunkt.
+   */
+  leistung_gesamt_kw: string;
+  /**
+   * The Netzbetreiber the Begehren reached.
+   */
+  nb_mp_id: string;
+  /**
+   * The portal's or the operator's own reference, unique per Netzbetreiber.
+   * Not a name or an address.
+   */
+  referenz: string;
+}
+/**
+ * `POST /api/v1/netzanschluss/begehren/{id}/antworten`.
+ */
+export interface MarktdBegehrenAntwort {
+  /**
+   * Where the sent document is kept.
+   */
+  dokument: string;
+  /**
+   * For an `ergebnis` under the EEG: the numbered items of § 8 Abs. 6
+   * Satz 1 or Abs. 7 Satz 4 EEG the document carries.
+   */
+  nummern?: number[];
+  /**
+   * Which owed answer was sent: `eingangsbestaetigung`, `nachforderung`,
+   * `zeitplan`, `statusinformation`, `ergebnis` or `einspeiseort`.
+   */
+  pflicht: string;
+  /**
+   * The day it was sent.
+   */
+  uebermittelt_am: BusinessDate;
+}
+/**
+ * `POST /api/v1/netzanschluss/begehren/{id}/ereignisse`.
+ */
+export interface MarktdEreignis {
+  /**
+   * On which day.
+   */
+  am: BusinessDate;
+  art: MarktdEreignisArt;
 }
 export interface MarktdStatusBody {
   /**
@@ -33567,27 +35243,11 @@ export interface MarktdPreisblattUpsertRequest {
   };
 }
 /**
- * One dispatch audit entry.
- */
-export interface MarktdDispatchLogEntry {
-  dispatched_at: Instant;
-  error_detail?: string | null;
-  id: string;
-  lf_mp_id: string;
-  outcome: string;
-  process_id?: string | null;
-}
-/**
  * One entry in the PRICAT version history list.
  */
 export interface MarktdPriCatVersionSummary {
   bo4e_version: string;
   created_at: Instant;
-  dispatch_error?: string | null;
-  /**
-   * Dispatch state: `pending` | `queued` | `done` | `error`.
-   */
-  dispatch_state: string;
   id: string;
   nb_mp_id: string;
   source: string;
@@ -34157,7 +35817,8 @@ export interface MarktdPageDelivery {
      */
     id: string;
     /**
-     * The last attempt's failure.
+     * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+     * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
      */
     last_error?: string | null;
     /**
@@ -34240,10 +35901,7 @@ export interface MarktdTestDelivery {
    * Whether the endpoint answered 2xx.
    */
   delivered: boolean;
-  /**
-   * Why it was not delivered.
-   */
-  error?: string | null;
+  error?: null | MarktdDeliveryError;
   /**
    * How long it took, when it answered.
    */
@@ -35055,7 +36713,8 @@ export interface NetzbilanzdPageDelivery {
      */
     id: string;
     /**
-     * The last attempt's failure.
+     * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+     * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
      */
     last_error?: string | null;
     /**
@@ -35138,10 +36797,7 @@ export interface NetzbilanzdTestDelivery {
    * Whether the endpoint answered 2xx.
    */
   delivered: boolean;
-  /**
-   * Why it was not delivered.
-   */
-  error?: string | null;
+  error?: null | NetzbilanzdDeliveryError;
   /**
    * How long it took, when it answered.
    */
@@ -35245,6 +36901,53 @@ export interface PortaldApiError {
   [k: string]: unknown | undefined;
 }
 /**
+ * The customer's start page: one field per upstream read.
+ *
+ * A field is `null` where there is nothing to show. A field that could not be
+ * read is `null` too and named in `unavailable`: without it, an unreachable
+ * accountingd reads as a customer without a balance.
+ */
+export interface PortaldDashboard {
+  /**
+   * accountingd's open-items balance.
+   */
+  balance?: {
+    [k: string]: unknown | undefined;
+  };
+  kundentyp: string;
+  /**
+   * billingd's newest invoice of the customer, in a list of at most one.
+   */
+  last_invoice?: {
+    [k: string]: unknown | undefined;
+  };
+  malo_id: string;
+  /**
+   * edmd's consumption of the running month.
+   */
+  meter_summary?: {
+    [k: string]: unknown | undefined;
+  };
+  tenant: string;
+  /**
+   * The fields whose upstream failed: `null` above, and not because nothing
+   * is there. Empty when every read answered.
+   */
+  unavailable: string[];
+  /**
+   * marktd's supply status.
+   */
+  versorgung?: {
+    [k: string]: unknown | undefined;
+  };
+  /**
+   * accountingd's Abschlag schedule.
+   */
+  vorauszahlung?: {
+    [k: string]: unknown | undefined;
+  };
+}
+/**
  * Request body for `PUT /api/v1/portal/{malo_id}/kontakt`.
  */
 export interface PortaldPortalKontaktRequest {
@@ -35286,7 +36989,7 @@ export interface PortaldPortalKuendigungRequest {
    * `GET /api/v1/portal/{malo_id}/kuendigungsfrist` answers which dates are
    * reachable before this is sent.
    */
-  lieferende: string;
+  lieferende: BusinessDate;
 }
 /**
  * Request body for `PUT /api/v1/portal/{malo_id}/sepa`.
@@ -35321,20 +37024,21 @@ export interface PortaldPortalSepaRequest {
  */
 export interface PortaldPortalTarifwechselRequest {
   /**
+   * The Endkunden-Angebot of `productd` the customer accepts. It fixes the
+   * product and its prices; the portal names neither.
+   */
+  angebot_id: string;
+  /**
    * Optional customer reason, kept in the contract audit trail.
    */
   grund?: string | null;
   /**
-   * New product code in `productd`.
-   */
-  new_product_code: string;
-  /**
-   * When the new tariff takes effect (`YYYY-MM-DD`).
+   * When the new tariff takes effect (`YYYY-MM-DD`), after today.
    *
    * Whether that date is reachable is `vertragd`'s decision: it depends on
-   * the Vertragsart, the running Preisgarantie and the billing cycle.
+   * the offer and the running Preisgarantie.
    */
-  wirksamkeit: string;
+  wirksamkeit: BusinessDate;
 }
 /**
  * The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.
@@ -35433,6 +37137,242 @@ export interface ProcessdTotalEstimate {
   count: number;
 }
 /**
+ * A page of orders.
+ */
+export interface ProcessdAuftraege {
+  auftraege: ProcessdFeldauftrag[];
+  /**
+   * More orders match than the page holds.
+   */
+  saturated: boolean;
+}
+/**
+ * One order as it stands: what every route answers with, and the `data` of
+ * every `de.mako.feld.*` event.
+ */
+export interface ProcessdFeldauftrag {
+  /**
+   * When the order was done, failed or was withdrawn.
+   */
+  abgeschlossen_at?: Instant | null;
+  art: ProcessdArt;
+  /**
+   * The document number of the partner's order.
+   */
+  auftragsreferenz?: string | null;
+  /**
+   * What is to be done, in the words of whoever ordered it.
+   */
+  beschreibung?: string | null;
+  /**
+   * The day of the visit the result rests on.
+   */
+  besuch_am?: BusinessDate | null;
+  created_at: Instant;
+  einsatzort: ProcessdEinsatzort;
+  /**
+   * The result as it was posted. `null` on an order closed at makod directly.
+   */
+  ergebnis?: {
+    [k: string]: unknown | undefined;
+  };
+  /**
+   * A result that came in after the withdrawal. The work happened or was
+   * tried all the same; a person resolves it.
+   */
+  ergebnis_nach_storno?: {
+    [k: string]: unknown | undefined;
+  };
+  /**
+   * The workforce tool's own reference, unique per tenant.
+   */
+  external_ref?: string | null;
+  fenster: ProcessdFenster;
+  id: string;
+  meldung: ProcessdMeldung;
+  /**
+   * Why makod refused the report.
+   */
+  meldung_fehler?: string | null;
+  /**
+   * Who ordered the work in the market.
+   */
+  partner_mp_id?: string | null;
+  /**
+   * The makod process of a market order.
+   */
+  process_id?: string | null;
+  /**
+   * The Produkt-Codes of a market order.
+   */
+  produkte: ProcessdProdukt[];
+  rolle: ProcessdRolle;
+  schritt?: null | ProcessdFeldschritt1;
+  /**
+   * Until when: the end of `letzter_arbeitstag` while the visit is not
+   * planned, the end of the appointment once it is.
+   */
+  schritt_faellig_at?: Instant | null;
+  sparte: ProcessdSparte;
+  status: ProcessdStatus;
+  /**
+   * Why the order was withdrawn.
+   */
+  storno_grund?: string | null;
+  termin?: null | ProcessdTermin;
+}
+/**
+ * Where the work is.
+ */
+export interface ProcessdEinsatzort {
+  /**
+   * ISO 3166-2:DE without `DE-` (`BY`). It decides the public holidays of
+   * the visit; without it a holiday of any Land counts.
+   */
+  bundesland?: string | null;
+  /**
+   * The meter that hangs there today.
+   */
+  geraetenummer?: string | null;
+  malo_id?: string | null;
+  melo_id?: string | null;
+  ort?: string | null;
+  plz?: string | null;
+  /**
+   * Street and number.
+   */
+  strasse?: string | null;
+  /**
+   * How to get in: whom to call, where the cabinet is.
+   */
+  zugang?: string | null;
+}
+/**
+ * The window and its last working day.
+ */
+export interface ProcessdFenster {
+  fruehestens_am?: BusinessDate | null;
+  /**
+   * The last Monday to Friday of the window that is no public holiday in
+   * the Land of the visit: plan by this day. `null` without a last day, or
+   * where the window holds no working day.
+   */
+  letzter_arbeitstag?: BusinessDate | null;
+  quelle?: string | null;
+  spaetestens_am?: BusinessDate | null;
+}
+/**
+ * A Produkt-Code of the order and what it asks for.
+ */
+export interface ProcessdProdukt {
+  /**
+   * The wording of the Codeliste der Konfigurationen, where mako holds it.
+   */
+  bezeichnung?: string | null;
+  code: string;
+}
+/**
+ * The appointment with the customer.
+ */
+export interface ProcessdTermin {
+  bis: Instant;
+  von: Instant;
+}
+/**
+ * An order opened by hand.
+ */
+export interface ProcessdNeuerAuftrag {
+  art: ProcessdArt;
+  beschreibung?: string | null;
+  einsatzort: ProcessdEinsatzort1;
+  /**
+   * The workforce tool's own reference; unique per tenant, so creating the
+   * same order twice is refused.
+   */
+  external_ref?: string | null;
+  fenster?: ProcessdFeldzeitraum;
+  rolle: ProcessdRolle1;
+  sparte: ProcessdSparte;
+}
+/**
+ * Where the work is.
+ */
+export interface ProcessdEinsatzort1 {
+  /**
+   * ISO 3166-2:DE without `DE-` (`BY`). It decides the public holidays of
+   * the visit; without it a holiday of any Land counts.
+   */
+  bundesland?: string | null;
+  /**
+   * The meter that hangs there today.
+   */
+  geraetenummer?: string | null;
+  malo_id?: string | null;
+  melo_id?: string | null;
+  ort?: string | null;
+  plz?: string | null;
+  /**
+   * Street and number.
+   */
+  strasse?: string | null;
+  /**
+   * How to get in: whom to call, where the cabinet is.
+   */
+  zugang?: string | null;
+}
+/**
+ * When the work may be done, as the person or message that ordered it says.
+ */
+export interface ProcessdFeldzeitraum {
+  fruehestens_am?: BusinessDate | null;
+  /**
+   * What sets the last day: a message, a contract, a statute.
+   */
+  quelle?: string | null;
+  spaetestens_am?: BusinessDate | null;
+}
+/**
+ * Every kind of work.
+ */
+export interface ProcessdArten {
+  arten: ProcessdBeschreibung[];
+}
+/**
+ * One kind of work, and the results it accepts.
+ */
+export interface ProcessdBeschreibung {
+  art: ProcessdArt;
+  /**
+   * A German label for a screen.
+   */
+  bezeichnung: string;
+  /**
+   * The JSON Schema (2020-12) of a result with `ausgang: erledigt`.
+   */
+  erledigt: {
+    [k: string]: unknown | undefined;
+  };
+  /**
+   * The JSON Schema (2020-12) of a result with `ausgang: gescheitert`.
+   */
+  gescheitert: {
+    [k: string]: unknown | undefined;
+  };
+}
+/**
+ * Who has the order and when the visit is. Absent fields are taken back.
+ */
+export interface ProcessdPlanung {
+  external_ref?: string | null;
+  termin?: null | ProcessdTermin;
+}
+export interface ProcessdFeldstornierung {
+  /**
+   * Why nobody has to go any more.
+   */
+  grund: string;
+}
+/**
  * The body of `POST /api/v1/klaerfaelle/{id}/assign`.
  */
 export interface ProcessdAssignKlaerfallRequest {
@@ -35513,6 +37453,264 @@ export interface ProcessdNeuanlageInspection {
    */
   quarter_hour_metering?: boolean | null;
   supplier_already_assigned: boolean;
+}
+/**
+ * One page of the queue, as `list_pending_approvals` and `GET /api/v1/queue`
+ * answer it.
+ */
+export interface ProcessdFreigaben {
+  /**
+   * The earliest `expires_at` first.
+   */
+  freigaben: ProcessdFreigabe[];
+  /**
+   * How many entries the filter selects, on this page or not.
+   */
+  gesamt: number;
+  /**
+   * Pass as `nach` for the next page; absent on the last.
+   */
+  weiter?: string | null;
+}
+/**
+ * One approval-queue entry, as a person deciding it sees it.
+ */
+export interface ProcessdFreigabe {
+  antwort?: null | ProcessdAntwort;
+  art: ProcessdFreigabeArt;
+  /**
+   * The refusal command accepts a separate operator note.
+   */
+  bemerkung_ablehnen?: boolean;
+  /**
+   * The approval command accepts a separate operator note.
+   */
+  bemerkung_freigeben?: boolean;
+  codes_ablehnen?: null | ProcessdCodeAuswahl;
+  codes_freigeben?: null | ProcessdCodeAuswahl1;
+  /**
+   * RFC 3339 in UTC.
+   */
+  created_at: string;
+  /**
+   * RFC 3339 in UTC.
+   */
+  decided_at?: string | null;
+  /**
+   * `sub` of the principal who decided.
+   */
+  decided_by?: string | null;
+  /**
+   * The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.
+   */
+  expires_at: string;
+  /**
+   * The same for rejecting — a held E/G Ablehnung is overridden by the
+   * Bestätigung.
+   */
+  fakten_ablehnen: ProcessdFakt[];
+  /**
+   * The facts approving states beside the code, where the entry's own did
+   * not resolve — the Bilanzkreis, Versorgungsart, Abrechnungsintervall or
+   * Grundlage nach EnFG of an E/G Zustimmung. Empty when there are none to
+   * state.
+   */
+  fakten_freigeben: ProcessdFakt[];
+  /**
+   * The SHA-256 of the RFC 8785 canonical `{command, body}` the decision
+   * dispatched — the hash `rehearse_decision` states as `body_sha256`, so a
+   * proposal checked for that body went out unchanged exactly when they are
+   * equal. `None` while pending and for a decision with no message.
+   */
+  gesendet_sha256?: string | null;
+  grund: ProcessdApprovalReason;
+  /**
+   * The queue entry — what approve / reject address.
+   */
+  id: string;
+  /**
+   * Rejecting sends a market message.
+   */
+  kann_ablehnen: boolean;
+  /**
+   * Approving sends a market message.
+   */
+  kann_freigeben: boolean;
+  /**
+   * Most recent failed attempt on the outstanding handoff.
+   */
+  last_delivery_failure?: string | null;
+  last_delivery_failure_reason?: null | ProcessdDeliveryFailure;
+  /**
+   * The Marktlokation (the location for an ESA order), where there is one.
+   */
+  malo_id?: string | null;
+  /**
+   * The Marktrolle the answer is dispatched under (`NB`, `LF`, `MSB`).
+   */
+  marktrolle?: string | null;
+  /**
+   * Latest market receipt of the linked incumbent notice, from the original Anmeldung.
+   */
+  notice_deadline?: string | null;
+  pending_delivery?: null | ProcessdPendingDelivery;
+  /**
+   * BDEW Prüfidentifikator of the inbound message.
+   */
+  pid: number;
+  /**
+   * The market process the decision answers.
+   */
+  process_id: string;
+  /**
+   * Business document awaiting this decision.
+   */
+  request_document?: string | null;
+  status: ProcessdQueueStatus;
+  tranche_review?: null | ProcessdTrancheReview;
+}
+/**
+ * The frozen answer of a held entry.
+ */
+export interface ProcessdAntwort {
+  /**
+   * The BDEW's wording for `code` in `ebd`; `None` when the tree does not
+   * publish it — never a guess from another tree.
+   */
+  bedeutung?: string | null;
+  /**
+   * DE 9013 — the frozen Antwortcode.
+   */
+  code: string;
+  /**
+   * The tree the code was resolved in, when one is known.
+   */
+  ebd?: string | null;
+}
+/**
+ * The codes rejecting is stated with: the Ablehnungen, or — overriding a
+ * held Ablehnung — the Zustimmungen, because rejecting a held answer
+ * sends the other cluster. `None` when the refusal carries no code.
+ */
+export interface ProcessdCodeAuswahl {
+  /**
+   * Every code of that tree in the cluster, in the catalogue's order.
+   */
+  codes: ProcessdCodeBedeutung[];
+  /**
+   * The Entscheidungsbaum (`E_0623`, …); state it as `antwort_tree`.
+   */
+  ebd: string;
+}
+/**
+ * One code with the BDEW's own wording for it in its tree.
+ */
+export interface ProcessdCodeBedeutung {
+  /**
+   * The wording the Entscheidungsbaum prints beside it.
+   */
+  bedeutung: string;
+  /**
+   * DE 9013 — the Antwortcode.
+   */
+  code: string;
+}
+/**
+ * The codes approving is stated with — an escalation's Zustimmungen.
+ * `None` when approving needs no code: a held entry goes as frozen.
+ */
+export interface ProcessdCodeAuswahl1 {
+  /**
+   * Every code of that tree in the cluster, in the catalogue's order.
+   */
+  codes: ProcessdCodeBedeutung[];
+  /**
+   * The Entscheidungsbaum (`E_0623`, …); state it as `antwort_tree`.
+   */
+  ebd: string;
+}
+/**
+ * A fact a decision states beside its code, under the body key `feld`.
+ */
+export interface ProcessdFakt {
+  /**
+   * What it is, with the segment it rides.
+   */
+  bezeichnung: string;
+  /**
+   * The key of the field the decision body requires.
+   */
+  feld: string;
+  /**
+   * The Antwortcodes the fact is stated with; absent for a fact every
+   * answer states. Beside any other code it is refused.
+   */
+  nur_codes?: string[];
+  /**
+   * Allowed choices, empty for an operator-supplied value.
+   */
+  werte: ProcessdFaktWert[];
+}
+/**
+ * One admissible value of a [`Fakt`].
+ */
+export interface ProcessdFaktWert {
+  bedeutung: string;
+  /**
+   * What the decision sends — a code, or a number written as text.
+   */
+  wert: string;
+}
+/**
+ * Why the entry needs a person. The Frist it runs against is `expires_at`.
+ */
+export interface ProcessdApprovalReason {
+  code: ProcessdApprovalReasonCode;
+  /**
+   * What the check found, in the service's own words: for „Details", never
+   * the headline.
+   */
+  finding?: string | null;
+  /**
+   * The values the code's sentence names (`ebd`, `product`, `device`, …).
+   */
+  params?: {
+    [k: string]: string | undefined;
+  };
+}
+/**
+ * Original application and NB roster requiring manual market clarification.
+ */
+export interface ProcessdTrancheReview {
+  /**
+   * SG4 IDE+24 on the originating Anmeldung.
+   */
+  application_reference?: string | null;
+  /**
+   * Every confirmed appointment effective on that date.
+   */
+  assignments: ProcessdTrancheShare[];
+  /**
+   * Requested Zuordnungsbeginn (German civil date).
+   */
+  effective_date: string;
+}
+/**
+ * One supplier's specific effective assignment on the generating MaLo.
+ */
+export interface ProcessdTrancheShare {
+  /**
+   * Exact percentage assigned on the requested date.
+   */
+  percentage: string;
+  /**
+   * Incumbent supplier's market-partner ID.
+   */
+  supplier_id: string;
+  /**
+   * Named Tranche, when recorded by the NB.
+   */
+  tranche_id?: string | null;
 }
 /**
  * The answer an operator states on approve or reject.
@@ -35684,6 +37882,388 @@ export interface ProcessdResolve {
   reason: string;
   revision: string;
 }
+/**
+ * A page of the queue, what is due first on top.
+ */
+export interface ProcessdSperrOrderPage {
+  orders: ProcessdSperrOrderView[];
+  /**
+   * More orders match than the page holds.
+   */
+  saturated: boolean;
+}
+export interface ProcessdSperrOrderRow {
+  /**
+   * `true` after ORDRSP 19116, `false` after 19117.
+   */
+  angenommen?: boolean | null;
+  /**
+   * When the answer to the Lieferant is due; `None` for an operator-created
+   * order, which nobody waits on.
+   */
+  antwort_faellig_at?: Instant | null;
+  /**
+   * The code the order was answered with.
+   */
+  antwortcode?: string | null;
+  arbeitszeit?: null | ProcessdArbeitszeit;
+  ausfuehrung_am?: BusinessDate | null;
+  /**
+   * The Kap. 3.5.1.2 Nr. 1 deadline for the physical act.
+   */
+  ausfuehrung_faellig_am?: BusinessDate | null;
+  /**
+   * The hour the Lieferant fixed, where the order fixes one.
+   */
+  ausfuehrung_um?: Instant | null;
+  beantwortet_at?: Instant | null;
+  /**
+   * When the Lieferant issued the order: no execution lies before it.
+   */
+  beauftragt_at?: Instant | null;
+  /**
+   * When the order was withdrawn.
+   */
+  cancelled_at?: Instant | null;
+  created_at: Instant;
+  executed_at?: Instant | null;
+  execution_note?: string | null;
+  /**
+   * The executing system's own reference for this order.
+   */
+  external_ref?: string | null;
+  fail_reason?: string | null;
+  fruehestens_am?: BusinessDate | null;
+  hinweis?: string | null;
+  id: string;
+  iftsta_attempts: number;
+  iftsta_dispatched_at?: Instant | null;
+  /**
+   * The Kap. 3.5.1.2 Nr. 5 deadline for the IFTSTA 21039.
+   */
+  iftsta_faellig_am?: BusinessDate | null;
+  iftsta_last_error?: string | null;
+  iftsta_ref?: string | null;
+  letzter_versuch_am?: Instant | null;
+  letzter_versuch_grund?: string | null;
+  lf_mp_id: string;
+  malo_id: string;
+  order_type: ProcessdOrderType;
+  process_id?: string | null;
+  pruefidentifikator?: number | null;
+  pruefschritt_code?: string | null;
+  responsible?: null | ProcessdResponsible;
+  schritt?: null | ProcessdSchritt1;
+  /**
+   * When that step is due; `None` where it names no date.
+   */
+  schritt_faellig_at?: Instant | null;
+  sparte: ProcessdSparte;
+  /**
+   * Number of unsuccessful field visits for this order.
+   */
+  sperrversuche: number;
+  status: ProcessdOrderStatus;
+  storno_beantwortet_at?: Instant | null;
+  /**
+   * The code it was answered with.
+   */
+  storno_code?: string | null;
+  /**
+   * When the Lieferant's latest Stornierung arrived.
+   */
+  storno_eingegangen_at?: Instant | null;
+  /**
+   * When its answer is due.
+   */
+  storno_faellig_at?: Instant | null;
+  tenant: string;
+  treffpunkt_hinweis?: string | null;
+  treffpunkt_land?: string | null;
+  treffpunkt_ort?: string | null;
+  treffpunkt_plz?: string | null;
+  treffpunkt_strasse?: string | null;
+  updated_at: Instant;
+  /**
+   * `false` when the Lieferant sent the order later than its Vorlauffrist.
+   */
+  vorlauffrist_eingehalten?: boolean | null;
+  /**
+   * The latest day the order could have been sent.
+   */
+  vorlauffrist_spaetester_ut?: BusinessDate | null;
+}
+/**
+ * The refusal the missed Vorlauffrist leads to, while the order is
+ * unanswered.
+ */
+export interface ProcessdAntwortVorschlag {
+  /**
+   * `A06` or `A07`.
+   */
+  antwortcode: string;
+  /**
+   * The BDEW's wording of the code.
+   */
+  bedeutung: string;
+}
+/**
+ * `None` for an order that names no date.
+ */
+export interface ProcessdMsbFenster {
+  /**
+   * The date the order asks for: `DTM+203` or `DTM+469`.
+   */
+  angefragt: BusinessDate;
+  /**
+   * `false` when [`Self::angefragt`] lies before
+   * [`Self::fruehester_sperrtermin`]: without a Zustimmung on file the NB
+   * cannot set the Sperrtermin on the date asked for.
+   */
+  eingehalten: boolean;
+  /**
+   * The earliest Sperrtermin the NB may set without a generelle Zustimmung,
+   * counted from the day the order arrived.
+   */
+  fruehester_sperrtermin: BusinessDate;
+  lesart: ProcessdPolicyTriple;
+}
+/**
+ * `[policy] msb_vorlauf_lesart` — the reading the date was counted under.
+ */
+export interface ProcessdPolicyTriple {
+  /**
+   * The setting's key.
+   */
+  key: string;
+  /**
+   * That option's primary source.
+   */
+  quelle: string;
+  /**
+   * The option in force.
+   */
+  value: string;
+}
+/**
+ * Body of `POST /api/v1/sperr-orders`, and the shape the ORDERS ingest builds.
+ */
+export interface ProcessdCreateOrderRequest {
+  arbeitszeit?: null | ProcessdArbeitszeit1;
+  /**
+   * `DTM+203` — a fixed execution date the LF requires.
+   */
+  ausfuehrung_am?: BusinessDate | null;
+  /**
+   * The hour of [`Self::ausfuehrung_am`], RFC 3339: where a
+   * Gerichtsvollzieher waits, the day alone is not enough.
+   */
+  ausfuehrung_um?: Instant | null;
+  /**
+   * `DTM+137` — when the Lieferant issued the order, RFC 3339. An execution
+   * before it is refused.
+   */
+  beauftragt_at?: Instant | null;
+  /**
+   * The executing system's own reference for this order — a workforce
+   * tool's job id, an ERP order number. Opaque and unique per tenant;
+   * echoed on every `de.mako.sperr.*` event.
+   */
+  external_ref?: string | null;
+  /**
+   * `DTM+469` — execute at the next possible date, but not before this one.
+   */
+  fruehestens_am?: BusinessDate | null;
+  /**
+   * `SG29 FTX+ACB` free text from the LF.
+   */
+  hinweis?: string | null;
+  /**
+   * The ordering Lieferant's MP-ID (`SG2 NAD+MS`).
+   */
+  lf_mp_id: string;
+  /**
+   * 11-digit MaLo-ID (`SG2 LOC+172`, hint \[521\]).
+   */
+  malo_id: string;
+  order_type: ProcessdOrderType;
+  /**
+   * The `makod` process the IFTSTA 21039 is reported into. Absent for an
+   * operator-created order, which has no market correspondent.
+   */
+  process_id?: string | null;
+  sparte: ProcessdSparte1;
+  treffpunkt?: ProcessdTreffpunkt;
+}
+/**
+ * `SG2 NAD+Z24` Treffpunkt — where the technician goes.
+ */
+export interface ProcessdTreffpunkt {
+  /**
+   * `NAD 3124` Zusatzinformation zur Identifizierung ("Keller links",
+   * "Zählerschrank Hof"). The AHB accepts this *instead of* a street.
+   */
+  hinweis?: string | null;
+  /**
+   * `NAD 3207` Ländername, Code (ISO 3166 alpha-2).
+   */
+  land?: string | null;
+  /**
+   * `NAD 3164` Ort.
+   */
+  ort?: string | null;
+  /**
+   * `NAD 3251` Postleitzahl.
+   */
+  plz?: string | null;
+  /**
+   * `NAD 3042` Straße und Hausnummer.
+   */
+  strasse?: string | null;
+}
+/**
+ * Aggregate counters for the compliance sweep.
+ */
+export interface ProcessdSperrStats {
+  /**
+   * Orders the Lieferant still waits on an answer for.
+   */
+  antwort_offen: number;
+  /**
+   * …of those, past the 1. Werktag nach dem ÜT (GPKE Teil 2 Kap. 3.5.1.2
+   * Nr. 2, Kap. 3.5.2.2 Nr. 2; AWH Gas Kap. 3.2.2 Nr. 2, Kap. 3.3.2 Nr. 2).
+   */
+  antwort_ueberfaellig: number;
+  cancelled: number;
+  executed: number;
+  failed: number;
+  /**
+   * Pending orders past the **regulatory** execution window: 6 Werktage after
+   * the frühestmöglicher Sperrtermin (GPKE Teil 2 Kap. 3.5.1.2 Nr. 1). This is
+   * the number a BNetzA audit asks about.
+   */
+  frist_ueberschritten: number;
+  /**
+   * Completed market-linked orders whose field report still awaits makod.
+   */
+  iftsta_outstanding: number;
+  /**
+   * …of which have a dead-lettered IFTSTA command and need a human.
+   */
+  iftsta_stuck: number;
+  /**
+   * Terminal orders whose IFTSTA 21039 is past its own Frist — 1 Werktag
+   * after completion (Kap. 3.5.1.2 Nr. 5).
+   */
+  iftsta_ueberfaellig: number;
+  /**
+   * Pending orders whose requested execution date has passed. The date comes
+   * from the Lieferant (`DTM+203` or `DTM+469`) — it is when the LF wanted
+   * the work done, not when the Festlegung requires it.
+   */
+  overdue_pending: number;
+  pending: number;
+  /**
+   * Orders the NB refused.
+   */
+  rejected: number;
+  /**
+   * Orders whose Stornierung is unanswered; they are held back from the
+   * field.
+   */
+  stornierung_offen: number;
+  total: number;
+  /**
+   * Orders the **Lieferant** sent later than its own Vorlauffrist allowed —
+   * 6 Werktage before the frühestmöglicher Sperrtermin, or 12 before a
+   * termingebundener one (GPKE Teil 2 Kap. 3.5.1.2 Nr. 1).
+   *
+   * A different question from every other figure here: the others count the
+   * NB's own windows, this one counts the counterparty's, however the order
+   * was answered.
+   */
+  vorlauffrist_verletzt: number;
+}
+/**
+ * One code an answer may carry, and what the answer then has to name.
+ */
+export interface ProcessdAntwortOption {
+  antwortcode: string;
+  /**
+   * The BDEW's wording.
+   */
+  bedeutung: string;
+  /**
+   * The reason has to be named beside this code.
+   */
+  bemerkung_erforderlich: boolean;
+  /**
+   * The individual costs have to be named beside this code.
+   */
+  kosten_erforderlich: boolean;
+  /**
+   * The missed Vorlauffrist leads to this code. A proposal: the tree asks
+   * other Prüfschritte first.
+   */
+  vorgeschlagen: boolean;
+  /**
+   * `true` confirms, `false` refuses.
+   */
+  zustimmung: boolean;
+}
+/**
+ * One code a field report may carry.
+ */
+export interface ProcessdErgebnisOption {
+  /**
+   * The BDEW's wording.
+   */
+  bedeutung: string;
+  ergebnis: ProcessdErgebnis;
+  pruefschritt_code: string;
+}
+export interface ProcessdAnswerRequest {
+  /**
+   * The code of `E_0470` / `E_0497` (Strom) or `E_1000` / `E_1004` (Gas). It
+   * decides between Bestätigung and Ablehnung.
+   */
+  antwortcode: string;
+  /**
+   * The reason, required beside the codes whose tree asks for it (`A05` of a
+   * Sperrauftrag, `A99`) and refused beside any other.
+   */
+  bemerkung?: string | null;
+  kosten?: null | ProcessdKostenRequest;
+}
+/**
+ * Required beside `A09` of a Sperrauftrag and refused beside any other.
+ */
+export interface ProcessdKostenRequest {
+  /**
+   * `SG27 FTX+ABO` — how the costs come about.
+   */
+  beschreibung: string;
+  spanne?: null | ProcessdKostenspanneRequest;
+}
+/**
+ * The non-binding range of the individual costs, in EUR.
+ */
+export interface ProcessdKostenspanneRequest {
+  /**
+   * `MOA+Z03`, a decimal string.
+   */
+  hoechstbetrag: string;
+  /**
+   * `MOA+Z02`, a decimal string.
+   */
+  mindestbetrag: string;
+}
+export interface ProcessdCancellationAnswerRequest {
+  /**
+   * The code of `E_0468` (Strom) or `E_1006` (Gas).
+   */
+  antwortcode: string;
+}
 export interface ProcessdExecuteRequest {
   /**
    * Actual completion instant, in RFC 3339.
@@ -35707,19 +38287,31 @@ export interface ProcessdExternalRefRequest {
 }
 export interface ProcessdFailRequest {
   /**
+   * The order's `sperrversuche` as the reporter read it. A report sent twice
+   * is then refused with `visit_already_reported`, not counted as a second
+   * visit that ends the order.
+   */
+  bisherige_versuche?: number | null;
+  /**
    * A legal or factual impediment ends the order. Other failed restoration visits keep it open.
    */
   endgueltig?: boolean;
   /**
+   * The MSB refused the Sperrung, so nobody goes: the order ends at once and
+   * the Lieferant is told `Z32` abgelehnt with the MSB's reason.
+   */
+  msb_refused?: boolean;
+  /**
    * `SG15 STS DE9013` — the EBD Prüfschritt code from the "gescheitert"
-   * cluster (`A04`/`A05`/`A06` under EBD E_0472 for a Sperrung).
+   * cluster of `E_0472` / `E_0499` (Strom) or `E_1003` / `E_1005` (Gas); with
+   * `msb_refused` the `A01` of `E_0501` / `E_1002`.
    */
   pruefschritt_code?: string | null;
   /**
    * `SG25 FTX+ACB` — why it could not be carried out.
    */
   reason: string;
-  responsible?: null | ProcessdResponsible;
+  responsible?: null | ProcessdResponsible1;
 }
 export interface ProcessdCaseBriefing {
   application_id: string;
@@ -36063,7 +38655,8 @@ export interface ProcessdPageDelivery {
      */
     id: string;
     /**
-     * The last attempt's failure.
+     * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+     * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
      */
     last_error?: string | null;
     /**
@@ -36146,10 +38739,7 @@ export interface ProcessdTestDelivery {
    * Whether the endpoint answered 2xx.
    */
   delivered: boolean;
-  /**
-   * Why it was not delivered.
-   */
-  error?: string | null;
+  error?: null | ProcessdDeliveryError;
   /**
    * How long it took, when it answered.
    */
@@ -36575,7 +39165,8 @@ export interface ProductdPageDelivery {
      */
     id: string;
     /**
-     * The last attempt's failure.
+     * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+     * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
      */
     last_error?: string | null;
     /**
@@ -36658,10 +39249,7 @@ export interface ProductdTestDelivery {
    * Whether the endpoint answered 2xx.
    */
   delivered: boolean;
-  /**
-   * Why it was not delivered.
-   */
-  error?: string | null;
+  error?: null | ProductdDeliveryError;
   /**
    * How long it took, when it answered.
    */
@@ -37035,6 +39623,65 @@ export interface VertragdPreisPosition {
   pass_through?: null | VertragdPassThrough;
 }
 /**
+ * A component's product change, as written.
+ */
+export interface VertragdTarifwechselErgebnis {
+  ankuendigungsfrist?: null | VertragdPreisanpassungsregime;
+  initiator: VertragdInitiator1;
+  komp_id: string;
+  new_product_code: string;
+  /**
+   * A Preisänderungsanzeige is owed to the customer (§ 41 Abs. 5 EnWG).
+   */
+  preisanpassungsanzeige_erforderlich: boolean;
+  /**
+   * The change starts today or before.
+   */
+  rueckwirkend: boolean;
+  vertrag_id: string;
+  /**
+   * First day of the new product.
+   */
+  wirksamkeit: BusinessDate;
+}
+/**
+ * Its notice period, where one is owed.
+ */
+export interface VertragdPreisanpassungsregime {
+  /**
+   * Human-readable period.
+   */
+  bezeichnung: string;
+  frist: VertragdFrist;
+  /**
+   * § 5 Abs. 2 GVV lets a Grundversorgungs-price change take effect only at
+   * the start of a month.
+   */
+  nur_zum_monatsersten: boolean;
+  rechtsgrundlage: string;
+}
+/**
+ * Move one component to the product of an offer the customer accepted.
+ *
+ * Names no product and no price: both come from the offer as `productd` froze
+ * it, so a caller cannot choose a product nobody offered this customer.
+ */
+export interface VertragdAngebotTarifwechselInput {
+  /**
+   * The frozen Endkunden-Angebot in `productd`.
+   */
+  angebot_id: string;
+  grund?: string | null;
+  /**
+   * The Vertragskomponente the switch applies to.
+   */
+  komp_id: string;
+  /**
+   * When the new tariff takes effect — after today.
+   */
+  wirksamkeit: BusinessDate;
+}
+/**
  * How many deliveries a replay queued.
  */
 export interface VertragdReplayed {
@@ -37340,7 +39987,8 @@ export interface VertragdPageDelivery {
      */
     id: string;
     /**
-     * The last attempt's failure.
+     * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+     * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
      */
     last_error?: string | null;
     /**
@@ -37423,10 +40071,7 @@ export interface VertragdTestDelivery {
    * Whether the endpoint answered 2xx.
    */
   delivered: boolean;
-  /**
-   * Why it was not delivered.
-   */
-  error?: string | null;
+  error?: null | VertragdDeliveryError;
   /**
    * How long it took, when it answered.
    */
@@ -37513,7 +40158,8 @@ export interface BillingdDelivery {
    */
   id: string;
   /**
-   * The last attempt's failure.
+   * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+   * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
    */
   last_error?: string | null;
   /**
@@ -37603,7 +40249,8 @@ export interface EdmdDelivery {
    */
   id: string;
   /**
-   * The last attempt's failure.
+   * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+   * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
    */
   last_error?: string | null;
   /**
@@ -37704,7 +40351,8 @@ export interface InvoicdDelivery {
    */
   id: string;
   /**
-   * The last attempt's failure.
+   * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+   * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
    */
   last_error?: string | null;
   /**
@@ -37886,7 +40534,8 @@ export interface MarktdDelivery {
    */
   id: string;
   /**
-   * The last attempt's failure.
+   * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+   * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
    */
   last_error?: string | null;
   /**
@@ -38049,7 +40698,8 @@ export interface NetzbilanzdDelivery {
    */
   id: string;
   /**
-   * The last attempt's failure.
+   * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+   * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
    */
   last_error?: string | null;
   /**
@@ -38138,6 +40788,70 @@ export interface NetzbilanzdTotalEstimate3 {
   count: number;
 }
 /**
+ * The decided answer a held entry is approved with.
+ */
+export interface ProcessdAntwort1 {
+  /**
+   * The BDEW's wording for `code` in `ebd`; `None` when the tree does not
+   * publish it — never a guess from another tree.
+   */
+  bedeutung?: string | null;
+  /**
+   * DE 9013 — the frozen Antwortcode.
+   */
+  code: string;
+  /**
+   * The tree the code was resolved in, when one is known.
+   */
+  ebd?: string | null;
+}
+/**
+ * The answer a missed Vorlauffrist leads to.
+ *
+ * A proposal: `E_0470` / `E_1000` ask Prüfschritte 10 to 90 first, and one of
+ * them may name another code.
+ */
+export interface ProcessdAntwortVorschlag1 {
+  /**
+   * `A06` or `A07`.
+   */
+  antwortcode: string;
+  /**
+   * The BDEW's wording of the code.
+   */
+  bedeutung: string;
+}
+/**
+ * Why an entry needs a person.
+ */
+export interface ProcessdApprovalReason1 {
+  code: ProcessdApprovalReasonCode;
+  /**
+   * What the check found, in the service's own words: for „Details", never
+   * the headline.
+   */
+  finding?: string | null;
+  /**
+   * The values the code's sentence names (`ebd`, `product`, `device`, …).
+   */
+  params?: {
+    [k: string]: string | undefined;
+  };
+}
+/**
+ * The codes an answer of one cluster may carry, and the tree they come from.
+ */
+export interface ProcessdCodeAuswahl2 {
+  /**
+   * Every code of that tree in the cluster, in the catalogue's order.
+   */
+  codes: ProcessdCodeBedeutung[];
+  /**
+   * The Entscheidungsbaum (`E_0623`, …); state it as `antwort_tree`.
+   */
+  ebd: string;
+}
+/**
  * One event to one endpoint.
  */
 export interface ProcessdDelivery {
@@ -38170,7 +40884,8 @@ export interface ProcessdDelivery {
    */
   id: string;
   /**
-   * The last attempt's failure.
+   * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+   * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
    */
   last_error?: string | null;
   /**
@@ -38192,6 +40907,38 @@ export interface ProcessdDelivery {
   status: ProcessdDeliveryStatus1;
 }
 /**
+ * The individual costs `A09` of a Sperrauftrag announces.
+ */
+export interface ProcessdKostenRequest1 {
+  /**
+   * `SG27 FTX+ABO` — how the costs come about.
+   */
+  beschreibung: string;
+  spanne?: null | ProcessdKostenspanneRequest;
+}
+/**
+ * Whether the date a Sperrauftrag asks for leaves the MSB its window, when
+ * the MSB has given no generelle Zustimmung — and the reading that decided it.
+ */
+export interface ProcessdMsbFenster1 {
+  /**
+   * The date the order asks for: `DTM+203` or `DTM+469`.
+   */
+  angefragt: BusinessDate;
+  /**
+   * `false` when [`Self::angefragt`] lies before
+   * [`Self::fruehester_sperrtermin`]: without a Zustimmung on file the NB
+   * cannot set the Sperrtermin on the date asked for.
+   */
+  eingehalten: boolean;
+  /**
+   * The earliest Sperrtermin the NB may set without a generelle Zustimmung,
+   * counted from the day the order arrived.
+   */
+  fruehester_sperrtermin: BusinessDate;
+  lesart: ProcessdPolicyTriple;
+}
+/**
  * Findings recorded by the Netzbetreiber for an identified Neuanlage.
  */
 export interface ProcessdNeuanlageInspection1 {
@@ -38206,6 +40953,23 @@ export interface ProcessdNeuanlageInspection1 {
   supplier_already_assigned: boolean;
 }
 /**
+ * `{key, value, quelle}` — the reading a result was computed under.
+ */
+export interface ProcessdPolicyTriple1 {
+  /**
+   * The setting's key.
+   */
+  key: string;
+  /**
+   * That option's primary source.
+   */
+  quelle: string;
+  /**
+   * The option in force.
+   */
+  value: string;
+}
+/**
  * A count bounded at [`COUNT_CAP`]: a list over a million rows reports
  * `{count: 10000, capped: true}` rather than counting them.
  */
@@ -38218,6 +40982,49 @@ export interface ProcessdTotalEstimate3 {
    * The rows counted, at most 10 000.
    */
   count: number;
+}
+/**
+ * The dated evidence for the GPKE Geschäftsvorfall 3 Information.
+ */
+export interface ProcessdTrancheReview1 {
+  /**
+   * SG4 IDE+24 on the originating Anmeldung.
+   */
+  application_reference?: string | null;
+  /**
+   * Every confirmed appointment effective on that date.
+   */
+  assignments: ProcessdTrancheShare[];
+  /**
+   * Requested Zuordnungsbeginn (German civil date).
+   */
+  effective_date: string;
+}
+/**
+ * `SG2 NAD+Z24` — the meeting point for the field visit.
+ */
+export interface ProcessdTreffpunkt1 {
+  /**
+   * `NAD 3124` Zusatzinformation zur Identifizierung ("Keller links",
+   * "Zählerschrank Hof"). The AHB accepts this *instead of* a street.
+   */
+  hinweis?: string | null;
+  /**
+   * `NAD 3207` Ländername, Code (ISO 3166 alpha-2).
+   */
+  land?: string | null;
+  /**
+   * `NAD 3164` Ort.
+   */
+  ort?: string | null;
+  /**
+   * `NAD 3251` Postleitzahl.
+   */
+  plz?: string | null;
+  /**
+   * `NAD 3042` Straße und Hausnummer.
+   */
+  strasse?: string | null;
 }
 /**
  * The all-in prices and Jahreskosten a front end showed, gross.
@@ -38260,7 +41067,8 @@ export interface ProductdDelivery {
    */
   id: string;
   /**
-   * The last attempt's failure.
+   * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+   * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
    */
   last_error?: string | null;
   /**
@@ -38422,7 +41230,8 @@ export interface VertragdDelivery {
    */
   id: string;
   /**
-   * The last attempt's failure.
+   * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+   * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
    */
   last_error?: string | null;
   /**
@@ -38452,6 +41261,22 @@ export interface VertragdKuendigungBeimVorversorger1 {
    * day it ends at its Tagesbeginn, one after its last day.
    */
   zum: BusinessDate;
+}
+/**
+ * How much notice a price change needs, and under which rule.
+ */
+export interface VertragdPreisanpassungsregime1 {
+  /**
+   * Human-readable period.
+   */
+  bezeichnung: string;
+  frist: VertragdFrist;
+  /**
+   * § 5 Abs. 2 GVV lets a Grundversorgungs-price change take effect only at
+   * the start of a month.
+   */
+  nur_zum_monatsersten: boolean;
+  rechtsgrundlage: string;
 }
 /**
  * The module set a contract or an order states for one Strom component.

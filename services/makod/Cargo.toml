@@ -119,8 +119,9 @@ mako-wim = { path = "../../crates/mako-wim", features = ["testing"] }
 mako-gpke = { path = "../../crates/mako-gpke", features = ["testing"] }
 mako-test-support.workspace = true
 marktd = { path = "../marktd" }
-# Exercise the WiM sender and each recipient through the processd PostgreSQL projection.
-processd = { path = "../processd", default-features = false }
+# Exercise the WiM sender and each recipient through processd's PostgreSQL
+# projection, and a field order from makod's notice to the report it takes back.
+processd = { path = "../processd", default-features = false, features = ["role-msb"] }
 sqlx = { workspace = true }
 # Adds the "testing" feature on top of the production "slatedb" dep,
 # enabling InMemoryEventStore, NoopDeadLetterSink, InMemoryInboxStore.

@@ -15,7 +15,7 @@ const FREIGABE: Freigabe = {
   pid: 55001,
   malo_id: "51238696012",
   marktrolle: "NB",
-  grund: "Anmeldung eines verbundenen Lieferanten",
+  grund: { code: "affiliate_held", params: { supplier: "9900357000004" } },
   art: "eskaliert",
   antwort: null,
   gesendet_sha256: null,
@@ -43,7 +43,7 @@ const FREIGABE: Freigabe = {
 const G: Gefunden = {
   titel: "51238696012",
   kennung: true,
-  grund: FREIGABE.grund,
+  grund: "Der Lieferant gehört zum eigenen Unternehmen.",
   frist: FREIGABE.expires_at,
   ding: { art: "freigabe", f: FREIGABE },
 };

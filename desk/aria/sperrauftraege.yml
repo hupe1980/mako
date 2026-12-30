@@ -1,0 +1,71 @@
+- main:
+  - 'button "Rolle: Netz. Rolle wechseln"': Netz
+  - button "Suchen oder Befehl ⌘K"
+  - heading "Sperraufträge" [level=1]
+  - radiogroup "Nach nächstem Schritt":
+    - radio "Alle" [checked]
+    - text: Alle
+    - radio "Stornierung"
+    - text: Stornierung
+    - radio "Antwort"
+    - text: Antwort
+    - radio "Vor Ort"
+    - text: Vor Ort
+    - radio "Rückmeldung"
+    - text: Rückmeldung
+  - grid "Sperr- und Entsperraufträge":
+    - row "41203768152 Stornierung beantworten":
+      - 'gridcell "41203768152 Stornierung beantworten · Strom Frist: in 2 Tagen"':
+        - text: 41203768152 Stornierung beantworten · Strom
+        - time: "Frist: in 2 Tagen"
+    - row "51238696012 Sperrauftrag beantworten" [selected]:
+      - 'gridcell "51238696012 Sperrauftrag beantworten · Strom Frist: in 3 Tagen"':
+        - text: 51238696012 Sperrauftrag beantworten · Strom
+        - time: "Frist: in 3 Tagen"
+    - row "41203768152 Sperrung ausführen":
+      - 'gridcell "41203768152 Sperrung ausführen · Strom Frist: in 10 Tagen"':
+        - text: 41203768152 Sperrung ausführen · Strom
+        - time: "Frist: in 10 Tagen"
+  - region "Sperr- und Entsperraufträge":
+    - article:
+      - heading "Sperrauftrag beantworten" [level=2]
+      - paragraph:
+        - text: 51238696012 · Sperrung · Strom
+        - time: "Frist: in 3 Tagen"
+      - link "Prozess öffnen":
+        - /url: /prozess?key=p-32
+      - heading "Termin" [level=3]
+      - paragraph: Fester Termin am 12.11.2026, 10:00 Uhr
+      - paragraph: "Der Auftrag kam zu spät: Er hätte spätestens am 27.10.2026 eingehen müssen."
+      - paragraph: Liegt keine generelle Zustimmung des Messstellenbetreibers vor, ist 13.11.2026 der früheste Termin.
+      - heading "Treffpunkt" [level=3]
+      - text: Lindenweg 4 12345 Musterstadt Zählerschrank im Hof
+      - heading "Hinweis des Lieferanten" [level=3]
+      - paragraph: Der Gerichtsvollzieher ist vor Ort.
+      - region "Auftrag beantworten":
+        - heading "Auftrag beantworten" [level=3]
+        - paragraph: Bestätigst du, geht der Auftrag in die Ausführung. Lehnst du ab, ist er beendet.
+        - radiogroup "Bestätigen oder ablehnen":
+          - radio "Bestätigen"
+          - text: Bestätigen
+          - radio "Ablehnen" [checked]
+          - text: Ablehnen
+        - radiogroup "Antwortcode aus E_0470":
+          - text: Antwortcode aus E_0470
+          - radio "A01 Marktlokation ist bereits gesperrt (Prüfschritt 10)"
+          - text: A01 Marktlokation ist bereits gesperrt (Prüfschritt 10)
+          - radio "A05 Verhinderungsgrund liegt vor (Prüfschritt 80)"
+          - text: A05 Verhinderungsgrund liegt vor (Prüfschritt 80)
+          - radio "A06 Fristverletzung bei einem termingebundenen Sperrauftrag (Prüfschritt 100) vorgeschlagen, weil der Auftrag zu spät kam" [checked]
+          - text: A06 Fristverletzung bei einem termingebundenen Sperrauftrag (Prüfschritt 100) vorgeschlagen, weil der Auftrag zu spät kam
+        - button "Ablehnen"
+      - status
+  - complementary "Angaben":
+    - term: Marktlokation
+    - definition: "51238696012"
+    - term: Sparte
+    - definition: Strom
+    - term: Lieferant
+    - definition: "9900357000004"
+    - term: Eingegangen
+    - definition: 05.11.2026, 09:00 Uhr

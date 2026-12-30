@@ -162,6 +162,10 @@ impl Daemon for Processd {
             .posture_flag("allow_insecure_no_auth", cfg.allow_insecure_no_auth)
     }
 
+    fn operations(_cfg: &Arc<Config>, ctx: &ServiceContext) -> axum::Router {
+        crate::obs::operations(ctx.pool().clone())
+    }
+
     async fn build(cfg: Arc<Config>, ctx: ServiceContext) -> anyhow::Result<axum::Router> {
         if let Some(review) = &cfg.shadow_review {
             return crate::shadow::install(review, &cfg, ctx).await;

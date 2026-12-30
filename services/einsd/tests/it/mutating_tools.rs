@@ -143,10 +143,9 @@ fn every_read_tool_declares_the_hint_that_makes_it_grantable() {
 /// `use-mcp` grant.
 ///
 /// `use-mcp` sits in the **read** permit of `einsd.cedar`, whose only condition
-/// is `principal_tenant == resource_tenant`. A principal with no market role —
-/// an `[mcp] api_key` whose `api_key_roles` is unset is one — clears it. So a
-/// mutating tool that reaches the middleware without its own action is served
-/// to a caller the REST twin refuses with a 403.
+/// is the tenant and any role at all, so an ESA's key clears it. A mutating
+/// tool that reaches the middleware without its own action is served to a
+/// caller the REST twin refuses with a 403.
 ///
 /// The middleware fails closed on a mutating tool it cannot map, which is what
 /// keeps a fourth from shipping ungated. This asserts the mapping is complete
@@ -159,8 +158,7 @@ fn every_mutating_tool_maps_to_a_cedar_action() {
             action.is_some(),
             "MCP tool {:?} mutates but `mcp_server::mutating_tool_action` maps it to no \
              Cedar action — over /mcp it would be gated by `use-mcp` alone, which any \
-             role-less principal of the tenant holds. Map it to the action its REST twin \
-             enforces.",
+             role of the tenant holds. Map it to the action its REST twin enforces.",
             tool.wire_name,
         );
     }

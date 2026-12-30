@@ -30,11 +30,11 @@
 //! | `POST` | `/api/v1/redispatch/kostenblatt/submit/{year}/{month}` | Submit the month |
 //! | `POST` | `/api/v1/redispatch/verguetung/{activation_id}/compute` | §13a Abs. 2 EnWG |
 //! | `POST` | `/api/v1/redispatch/ausfallarbeit/*` | BilAReM Kap. 3 compute surface |
-//! | `POST` | `/api/v1/mabis/sync` | File a Summenzeitreihe (MSCONS 13003) with the BIKO |
-//! | `GET`  | `/api/v1/mabis/runs[/{id}]` | Submission runs, per-territory series |
+//! | `POST` | `/api/v1/mabis/sync` | File the BK-SZR of a month (MSCONS 13003) with the BIKO |
+//! | `GET`  | `/api/v1/mabis/runs[/{id}]` | Submission runs, one series per Bilanzkreis and Zeitreihentyp |
 //! | `PUT`  | `/api/v1/mabis/runs/{id}/retry` | Retry a failed run under a new version |
-//! | `POST` | `/api/v1/mabis/datenstatus` | Record the BIKO's Datenstatus (IFTSTA 21003/21004) |
-//! | `POST` | `/api/v1/mabis/pruefmitteilung` | Record a Prüfmitteilung (IFTSTA 21000/21001) |
+//! | `POST` | `/api/v1/mabis/datenstatus` | Record the BIKO's Datenstatus (IFTSTA 21003) |
+//! | `POST` | `/api/v1/mabis/pruefmitteilung` | Record a Prüfmitteilung (IFTSTA 21003) |
 //! | `GET`  | `/api/v1/mabis/korrekturbedarf` | Open negative Prüfmitteilungen |
 //! | `POST` | `/mcp` | Read-only MCP tooling |
 //!

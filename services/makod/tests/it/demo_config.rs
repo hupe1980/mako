@@ -157,3 +157,20 @@ fn demo_webhooks_match_the_receiver_and_never_share_direction_keys() {
         &read("processd.toml")["webhook"]["inbound_secret"],
     );
 }
+
+/// makod starts with the demo configuration: no blocking finding of any kind.
+#[test]
+fn the_demo_configuration_has_no_blocking_finding() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_makod"))
+        .current_dir(root)
+        .args(["--config", "deploy/demo/makod.toml", "--check-config"])
+        .output()
+        .expect("run makod");
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

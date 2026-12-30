@@ -426,11 +426,7 @@ const VERTRAGD_AGENT: Specialist = Specialist {
 ))]
 const PRODUCTD_AGENT: Specialist = Specialist {
     name: "productd-agent",
-    trigger_patterns: &[
-        mako_events::tarif::PRODUCT_UPDATED,
-        mako_events::tarif::ANGEBOT_ABGELAUFEN,
-        mako_events::tarif::EPEX_MISSING,
-    ],
+    trigger_patterns: &[mako_events::tarif::PRODUCT_UPDATED],
 };
 
 const PROCESSD_AGENT: Specialist = Specialist {

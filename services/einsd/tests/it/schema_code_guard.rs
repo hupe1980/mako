@@ -49,7 +49,9 @@ fn receipt_upserts_repeat_the_partial_index_predicate() {
         .match_indices("INSERT INTO settlement_receipts")
         .map(|(i, _)| {
             let rest = &code[i..];
-            &rest[..rest.find("RETURNING").unwrap_or(rest.len().min(1600))]
+            &rest[..rest
+                .find("RETURNING")
+                .unwrap_or(rest.floor_char_boundary(1600))]
         })
         .collect();
 

@@ -16,10 +16,6 @@
 //! shared read (`crate::reads`) also clears the Cedar action of its REST twin
 //! (`tool_action`).
 //! Nothing on this surface writes, and nothing dispatches a market message.
-//! PRICAT (re-)dispatch is REST-only (`POST /api/v1/pricat/{nb_mp_id}/dispatch`,
-//! Cedar `dispatch-pricat`, NB role): sending PRICAT 27003 to every LF
-//! counterparty is not something an LLM tool call should reach through a
-//! blanket gate.
 //!
 //! ## Tools
 //!
@@ -39,7 +35,6 @@
 //! | `get_lokationsbuendel`            | The Lokationsbündel on a Stichtag — shared read, typed (`Lokationsbuendel`) |
 //! | `get_rollenzuordnung`          | Read active role assignments for a MaLo |
 //! | `get_nb_contract`                 | Read the NB contract for a MaLo |
-//! | `get_correlation`                 | Correlate process ID or ERP order ref |
 //! | `list_pricat_versions`            | List available PRICAT versions for an NB |
 //! | `get_nb_energiemix`               | Read §42 EnWG Energiemix for an NB |
 //! | `list_referenzreihen`             | The Referenzreihen catalogue with each series' newest value |
@@ -119,15 +114,6 @@ pub struct GetNbContractParams {
     pub malo_id: String,
     /// Reference date (ISO 8601, YYYY-MM-DD).  Defaults to today.
     pub date: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct GetCorrelationParams {
-    /// UUID of the `makod` workflow process (from `de.mako.engine.process.initiated` CloudEvents `process_id` extension).
-    pub process_id: Option<String>,
-    /// ERP-side order reference (from `erp_order_id` CloudEvents extension).
-    /// Matches the reference set by the ERP when submitting a command.
-    pub erp_order_id: Option<String>,
 }
 
 // ── MCP handler ───────────────────────────────────────────────────────────────
@@ -715,96 +701,9 @@ impl MdmdMcpHandler {
         }
     }
 
-    /// Look up a process correlation record.
-    ///
-    /// Provide either `process_id` (the UUID from `de.mako.engine.process.initiated`
-    /// CloudEvents `process_id` extension) or `erp_order_id` (the ERP-side work-
-    /// order reference).  Returns workflow name, BDEW PID, MaLo, current status
-    /// (`RUNNING` / `COMPLETED` / `FAILED`), and timing.
-    ///
-    /// Typical use: an ERP integration polls `get_correlation` after submitting
-    /// a command via `makod` to confirm the process has reached `COMPLETED`.
-    #[tool(
-        description = "Get a process correlation record by process_id UUID or erp_order_id string",
-        meta = mako_service::mcp::read_meta(),
-        annotations(read_only_hint = true, open_world_hint = false)
-    )]
-    async fn get_correlation(
-        &self,
-        Parameters(p): Parameters<GetCorrelationParams>,
-    ) -> Result<CallToolResult, McpError> {
-        type CorrelationRow = (
-            uuid::Uuid,                   // process_id
-            Option<String>,               // workflow_name
-            Option<i32>,                  // pid
-            Option<String>,               // malo_id
-            Option<String>,               // erp_order_id
-            String,                       // status
-            time::OffsetDateTime,         // initiated_at
-            Option<time::OffsetDateTime>, // completed_at
-        );
-        const COLS: &str = r#"SELECT process_id, workflow_name, pid, malo_id,
-                   erp_order_id, status, initiated_at, completed_at
-            FROM process_correlation"#;
-
-        let row: Option<CorrelationRow> = if let Some(ref pid_str) = p.process_id {
-            let id = pid_str
-                .parse::<uuid::Uuid>()
-                .map_err(|_| McpError::invalid_params("process_id must be a valid UUID", None))?;
-            sqlx::query_as::<_, CorrelationRow>(mako_service::sql::dynamic(format!(
-                "{COLS} WHERE process_id = $1"
-            )))
-            .bind(id)
-            .fetch_optional(&self.state.pool)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
-        } else if let Some(ref erp_id) = p.erp_order_id {
-            sqlx::query_as::<_, CorrelationRow>(mako_service::sql::dynamic(format!(
-                "{COLS} WHERE erp_order_id = $1 ORDER BY initiated_at DESC LIMIT 1"
-            )))
-            .bind(erp_id)
-            .fetch_optional(&self.state.pool)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
-        } else {
-            return Err(McpError::invalid_params(
-                "provide either process_id or erp_order_id",
-                None,
-            ));
-        };
-
-        match row {
-            Some((
-                process_id,
-                workflow_name,
-                pid,
-                malo_id,
-                erp_order_id,
-                status,
-                initiated_at,
-                completed_at,
-            )) => ContentBlock::json(serde_json::json!({
-                "process_id": process_id,
-                "workflow_name": workflow_name,
-                "pid": pid,
-                "malo_id": malo_id,
-                "erp_order_id": erp_order_id,
-                "status": status,
-                "initiated_at": initiated_at,
-                "completed_at": completed_at,
-            }))
-            .map(|b| CallToolResult::success(vec![b]))
-            .map_err(|e| McpError::internal_error(e.message, None)),
-            None => Ok(CallToolResult::error(vec![ContentBlock::text(
-                "correlation_not_found: No process correlation record found for the given identifier."
-                    .to_owned(),
-            )])),
-        }
-    }
     #[tool(
         description = "List PRICAT (Preisblatt) version history for an NB MP-ID. \
-Shows all PRICAT 27003 versions with valid_from/valid_to dates, dispatch_state (pending/queued/done/error), and source. \
-Use after a tariff change to verify the new PRICAT was dispatched to all LF counterparties.",
+Shows all PRICAT 27003 versions with valid_from/valid_to dates and source.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -824,7 +723,6 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
                             "nb_mp_id": v.nb_mp_id,
                             "valid_from": v.valid_from,
                             "valid_to": v.valid_to,
-                            "dispatch_state": format!("{:?}", v.dispatch_state),
                             "source": format!("{:?}", v.source),
                             "created_at": v.created_at,
                         })
@@ -1433,7 +1331,7 @@ impl MdmdMcpHandler {
                 Role::Assistant,
                 "1. `get_versorgungsstatus` — compare current vs expected status.\n\
                  2. `get_versorgungsstatus_history` — see all transitions with timestamps.\n\
-                 3. `get_correlation` with erp_order_id — find the triggering process.\n\
+                 3. processd `list_open_processes` filtered on the MaLo — find the triggering process.\n\
                  4. `get_rollenzuordnung` — verify NB/MSB/LF role assignments are current.\n\
                  5. Status Unbeliefert means no active Liefervertrag — check:\n\
                     - Was UTILMD 55001 (Lieferbeginn) sent and APERAK received?\n\
@@ -1461,7 +1359,7 @@ impl MdmdMcpHandler {
                  2. `get_versorgungsstatus` — check lf_mp_id_next and lf_next_lieferbeginn\n\
                     - lf_mp_id_next set = Anmeldung in flight (55001 received by NB)\n\
                     - lf_mp_id set = Beliefert (55002 Bestätigung received)\n\
-                 3. `get_correlation` by process_id — see workflow_name=gpke-supplier-change, status=RUNNING/COMPLETED\n\
+                 3. processd `get_process` by process_id — workflow and status of the switch\n\
                  4. `get_versorgungsstatus_history` — review full transition timeline\n\
                  5. `get_rollenzuordnung` — verify new LF role assignment valid_from matches Lieferbeginn\n\
                  6. `get_nb_contract` — confirm NB contract valid_from ≤ Lieferbeginn\n\n\
@@ -1520,7 +1418,7 @@ impl ServerHandler for MdmdMcpHandler {
              \n\
              Provides MaLo/MeLo master data, trading partner registry, NNE price sheets, supply status, and grid topology.\n\
              \n\
-             ## Tools (22)\n\
+             ## Tools (21)\n\
              - `get_malo` — read a MaLo by 11-digit ID (sparte, netzebene, bilanzierungsmethode, regelzone, full BO4E data)\n\
              - `list_malo` — list/filter MaLos by sparte, bilanzierungsmethode, netzebene\n\
              - `get_melo` — read a MeLo by ID (netzebene_messung, regelzone, standorteigenschaften)\n\
@@ -1535,7 +1433,6 @@ impl ServerHandler for MdmdMcpHandler {
              - `get_lokationsbuendel` — the Lokationsbündel of a MaLo on a Stichtag (objects, edges, Zähler, NB Angaben)\n\
              - `get_rollenzuordnung` — temporal NB/MSB/LF role assignments for a MaLo\n\
              - `get_nb_contract` — active NB network contract (netzebene, billing_schedule, RLM/SLP)\n\
-             - `get_correlation` — look up a process correlation by process_id or erp_order_id\n\
              - `list_pricat_versions` — PRICAT 27003 version history for an NB\n\
              - `get_nb_energiemix` — §42 EnWG annual grid-area renewable mix for an NB\n\
              - `list_referenzreihen` — published figures billing reads, with source, licence and newest value\n\

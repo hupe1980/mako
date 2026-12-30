@@ -130,15 +130,15 @@ is tenant-scoped).
 
 | Action | Routes | Who |
 |---|---|---|
-| `read-template` | `GET /templates`, `/{kind}/current`, `/by-hash/{hash}`, `/reference/{kind}` | any authenticated caller in the tenant |
-| `preview-template` | `POST /templates/preview` | any authenticated caller in the tenant |
-| `read-policy`, `read-config` | `GET /api/v1/policy`, `GET /admin/einrichtung` — the operator policy and the configuration findings | any authenticated caller in the tenant |
+| `read-template` | `GET /templates`, `/{kind}/current`, `/by-hash/{hash}`, `/reference/{kind}` | any role in the tenant |
+| `preview-template` | `POST /templates/preview` | any role in the tenant |
+| `read-policy`, `read-config` | `GET /api/v1/policy`, `GET /admin/einrichtung` — the operator policy and the configuration findings | any role in the tenant |
 | `publish-template` | `POST /templates` | `LF`, `MSB`, `ESA` |
 | `rollout-template` | `PUT /templates/{kind}/current` | `LF`, `MSB`, `ESA` |
 | `render-document` | `POST /render/{kind}` | `LF`, `MSB`, `ESA` |
 | `issue-document` | `POST /documents/issue/{kind}` | `LF`, `MSB`, `ESA` |
 | `report-delivery` | `POST /deliveries/{id}/status` | `LF`, `MSB`, `ESA` |
-| `read-document` | `GET /documents…` (`/by-subject/{kind}/{subject_ref}` included), `/spool`, `POST /deliveries/{id}/read` | any authenticated caller in the tenant |
+| `read-document` | `GET /documents…` (`/by-subject/{kind}/{subject_ref}` included), `/spool`, `POST /deliveries/{id}/read` | any role in the tenant |
 | `read-delivery-failures` | `GET /deliveries?status=FAILED` | `LF`, `MSB`, `ESA` — the list is tenant-wide, not scoped by its query |
 
 A template is the shape of every document, so publishing, rolling out and

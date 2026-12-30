@@ -1,284 +1,349 @@
-//! Turning an inbound `de.mako.engine.process.initiated` into a work order.
+//! Reading makod's notices on the NB side of a Sperrprozess.
 //!
-//! A qualified 17115/17117 announcement supplies the original process UUID,
-//! MaLo, ordering LF and execution instructions for the field team.
+//! makod owns the process: the order, its answer, the Stornierung and the
+//! outcome. The queue follows the notices of all four, so an answer or a report
+//! given at makod directly reads the same here as one given in this service.
 
-use crate::sperr::model::{Arbeitszeit, OrderType};
+use serde::Deserialize;
+use time::OffsetDateTime;
+
+use crate::sperr::model::{Arbeitszeit, OrderType, Sparte};
 use crate::sperr::pg::{CreateOrderRequest, Treffpunkt};
 
-/// Build a work order from a `de.mako.engine.process.initiated` CloudEvent.
-///
-/// Returns `None` when the event is not an executable
-/// Sperr-/Entsperrauftrag. Most events reaching the webhook are other process
-/// kinds, and 17116 (Anfrage Sperrung, NB→MSB) is a question the NB asks the
-/// Messstellenbetreiber rather than an order for this queue.
-#[must_use]
-pub fn order_from_process_initiated(
-    event: &serde_json::Value,
-) -> Option<Result<CreateOrderRequest, &'static str>> {
-    if event.get("type").and_then(serde_json::Value::as_str)?
-        != mako_events::mako::PROCESS_INITIATED
-    {
-        return None;
-    }
-    let data = &event["data"];
-    let pid = u32::try_from(
-        event
-            .get("makopid")
-            .or_else(|| data.get("pid"))
-            .and_then(serde_json::Value::as_u64)?,
-    )
-    .ok()?;
-    let order_type = OrderType::from_pid(pid)?;
-
-    Some(parse_order(event, data, order_type))
+/// What a notice says about an order of the queue.
+#[derive(Debug)]
+pub enum Notiz {
+    /// ORDERS 17115 / 17117 arrived.
+    Auftrag(Box<CreateOrderRequest>),
+    /// ORDRSP 19116 went out.
+    Bestaetigt { code: Option<String> },
+    /// ORDRSP 19117 went out.
+    Abgelehnt { code: Option<String> },
+    /// ORDCHG 39000 arrived.
+    StornierungEingegangen,
+    /// The Stornierung was answered and the order stands.
+    StornierungBeantwortet { code: Option<String> },
+    /// ORDRSP 19128 went out: the order is withdrawn.
+    Storniert { code: Option<String> },
+    /// The outcome was reported; `None` when the act was not carried out.
+    Gemeldet {
+        completed_at: Option<OffsetDateTime>,
+    },
 }
 
-fn parse_order(
-    event: &serde_json::Value,
-    data: &serde_json::Value,
-    order_type: OrderType,
-) -> Result<CreateOrderRequest, &'static str> {
-    let malo_id = str_at(data, "malo_id").ok_or("missing malo_id on market order")?;
-    // The ordering LF. `sender` is what the adapter surfaces for an inbound
-    // message; `lf_mp_id` is the explicit spelling.
-    let lf_mp_id = str_at(data, "lf_mp_id")
-        .or_else(|| str_at(data, "sender"))
-        .ok_or("missing LF sender on market order")?;
-    // The subject of a process.initiated is the makod process id — the handle
-    // the IFTSTA 21039 has to be reported into.
-    let process_id = event["subject"]
-        .as_str()
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        .ok_or("the market order requires its process UUID as subject")?;
+/// The keys of makod's notices the queue reads (`de.mako.engine.process.*`,
+/// `services/makod/events/`).
+#[derive(Deserialize)]
+struct Daten {
+    malo_id: String,
+    partner_mp_id: String,
+    sparte: Sparte,
+    outcome: Option<String>,
+    antwortcode: Option<String>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    completed_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    document_date: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    ausfuehrung_am: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    fruehestens_am: Option<OffsetDateTime>,
+    arbeitszeit: Option<PermittedHours>,
+    #[serde(default)]
+    treffpunkt: Treffpunkt,
+    hinweis: Option<String>,
+}
 
-    let ausfuehrung_am = date_at(data, "ausfuehrung_am")?;
-    let fruehestens_am = date_at(data, "fruehestens_am")?;
-    let arbeitszeit = match data
-        .get("arbeitszeit")
-        .filter(|v| !v.is_null())
-        .map(serde_json::Value::as_str)
-    {
-        Some(Some("Z53" | "innerhalb")) => Some(Arbeitszeit::Innerhalb),
-        Some(Some("Z54" | "auch_ausserhalb")) => Some(Arbeitszeit::AuchAusserhalb),
-        Some(_) => return Err("invalid arbeitszeit on market order"),
-        None => None,
-    };
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PermittedHours {
+    WorkingHours,
+    IncludingOutsideWorkingHours,
+}
+
+/// What `event` says about an order of the queue, with the process it runs in.
+///
+/// `None` for every other event reaching the webhook. The LF's own side of a
+/// Sperrprozess in a combined deployment runs under the same PIDs and names no
+/// `own_role` „NB"; 17116 (Anfrage Sperrung, NB → MSB) is a question to the
+/// Messstellenbetreiber and no order for this queue.
+///
+/// # Errors
+///
+/// The notice is about an order here and cannot be read.
+#[must_use]
+pub fn notiz(event: &serde_json::Value) -> Option<Result<(uuid::Uuid, Notiz), String>> {
+    use mako_events::mako::{PROCESS_ANSWERED, PROCESS_COMPLETED, PROCESS_INITIATED};
+
+    let data = &event["data"];
+    if data["own_role"] != "NB" {
+        return None;
+    }
+    let pid = u32::try_from(data["pid"].as_u64()?).ok()?;
+    let stornierung = pid == mako_engine::sperrung_nb::STORNIERUNG_PID;
+    let order_type = OrderType::from_pid(pid);
+    if !stornierung && order_type.is_none() {
+        return None;
+    }
+    let ce_type = event["type"].as_str()?;
+    if !matches!(
+        ce_type,
+        PROCESS_INITIATED | PROCESS_ANSWERED | PROCESS_COMPLETED
+    ) {
+        return None;
+    }
+
+    Some((|| {
+        let process_id = event["subject"]
+            .as_str()
+            .and_then(|s| s.parse::<uuid::Uuid>().ok())
+            .ok_or("the notice requires its process UUID as subject")?;
+        let data: Daten = Daten::deserialize(data).map_err(|e| format!("{ce_type}: {e}"))?;
+        let code = data.antwortcode.clone();
+        let notiz = match (ce_type, order_type) {
+            (PROCESS_INITIATED, Some(order_type)) => {
+                Notiz::Auftrag(Box::new(auftrag(data, order_type, process_id)?))
+            }
+            (PROCESS_INITIATED, None) => Notiz::StornierungEingegangen,
+            (PROCESS_ANSWERED, Some(_)) => Notiz::Bestaetigt { code },
+            (PROCESS_ANSWERED, None) => Notiz::StornierungBeantwortet { code },
+            (_, _) => match data.outcome.as_deref() {
+                Some("rejected") => Notiz::Abgelehnt { code },
+                Some("cancelled") => Notiz::Storniert { code },
+                Some("executed") => Notiz::Gemeldet {
+                    completed_at: Some(
+                        data.completed_at
+                            .ok_or("an executed order requires completed_at")?,
+                    ),
+                },
+                Some("failed" | "refused") => Notiz::Gemeldet { completed_at: None },
+                other => return Err(format!("unknown outcome {other:?} of a market order")),
+            },
+        };
+        Ok((process_id, notiz))
+    })())
+}
+
+fn auftrag(
+    data: Daten,
+    order_type: OrderType,
+    process_id: uuid::Uuid,
+) -> Result<CreateOrderRequest, String> {
     match order_type {
         OrderType::Sperrung
-            if (ausfuehrung_am.is_some() == fruehestens_am.is_some()) || arbeitszeit.is_some() =>
+            if data.ausfuehrung_am.is_some() == data.fruehestens_am.is_some()
+                || data.arbeitszeit.is_some() =>
         {
-            return Err("17115 requires exactly one execution date");
+            return Err("17115 requires exactly one execution date".into());
         }
         OrderType::Entsperrung
-            if ausfuehrung_am.is_some() || fruehestens_am.is_some() || arbeitszeit.is_none() =>
+            if data.ausfuehrung_am.is_some()
+                || data.fruehestens_am.is_some()
+                || data.arbeitszeit.is_none() =>
         {
-            return Err("17117 requires restoration hours");
+            return Err("17117 requires restoration hours".into());
         }
         _ => {}
     }
-    let treffpunkt = data.get("treffpunkt");
     Ok(CreateOrderRequest {
-        malo_id,
-        lf_mp_id,
+        malo_id: data.malo_id,
+        lf_mp_id: data.partner_mp_id,
+        sparte: data.sparte,
         order_type,
         process_id: Some(process_id.to_string()),
-        ausfuehrung_am,
-        fruehestens_am,
-        arbeitszeit,
-        treffpunkt: treffpunkt.map_or_else(Treffpunkt::default, |t| Treffpunkt {
-            hinweis: str_at(t, "hinweis"),
-            strasse: str_at(t, "strasse"),
-            plz: str_at(t, "plz"),
-            ort: str_at(t, "ort"),
-            land: str_at(t, "land").map(|c| c.to_uppercase()),
+        beauftragt_at: data.document_date,
+        ausfuehrung_am: data.ausfuehrung_am.map(mako_fristen::berlin_date),
+        ausfuehrung_um: data.ausfuehrung_am,
+        fruehestens_am: data.fruehestens_am.map(mako_fristen::berlin_date),
+        arbeitszeit: data.arbeitszeit.map(|h| match h {
+            PermittedHours::WorkingHours => Arbeitszeit::Innerhalb,
+            PermittedHours::IncludingOutsideWorkingHours => Arbeitszeit::AuchAusserhalb,
         }),
-        hinweis: str_at(data, "hinweis"),
+        treffpunkt: Treffpunkt {
+            land: data.treffpunkt.land.map(|c| c.to_uppercase()),
+            ..data.treffpunkt
+        },
+        hinweis: data.hinweis,
         // An order from the market has no executing system yet; whichever takes
         // it attaches its reference afterwards.
         external_ref: None,
     })
 }
 
-fn str_at(v: &serde_json::Value, key: &str) -> Option<String> {
-    v.get(key)
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// Parse a date field, accepting both `CCYYMMDD` (as EDIFACT carries it) and
-/// ISO `YYYY-MM-DD` (as an adapter usually normalises it).
-fn date_at(v: &serde_json::Value, key: &'static str) -> Result<Option<time::Date>, &'static str> {
-    let Some(value) = v.get(key).filter(|v| !v.is_null()) else {
-        return Ok(None);
-    };
-    let error = match key {
-        "ausfuehrung_am" => "invalid ausfuehrung_am on market order",
-        _ => "invalid fruehestens_am on market order",
-    };
-    let raw = value.as_str().ok_or(error)?;
-    let parsed = time::Date::parse(raw, time::macros::format_description!("[year][month][day]"))
-        .or_else(|_| {
-            time::Date::parse(
-                raw,
-                time::macros::format_description!("[year]-[month]-[day]"),
-            )
-        })
-        .or_else(|_| {
-            time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
-                .map(mako_fristen::berlin_date)
-        });
-    parsed.map(Some).map_err(|_| error)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::date;
+    use mako_events::mako::{PROCESS_ANSWERED, PROCESS_COMPLETED, PROCESS_INITIATED};
+    use serde_json::json;
+    use time::macros::{date, datetime};
 
-    fn ce(pid: u64, extra: serde_json::Value) -> serde_json::Value {
-        let mut data = serde_json::json!({
+    const PROCESS: &str = "0b7c1e2a-0000-4000-8000-000000000001";
+
+    fn ce(ce_type: &str, pid: u32, extra: serde_json::Value) -> serde_json::Value {
+        let mut data = json!({
+            "pid": pid,
+            "sparte": "STROM",
+            "own_role": "NB",
+            "own_mp_id": "9900357000004",
+            "partner_mp_id": "9900012345678",
             "malo_id": "51238696012",
-            "lf_mp_id": "9900012345678",
         });
-        if let (Some(d), Some(e)) = (data.as_object_mut(), extra.as_object()) {
-            for (k, v) in e {
-                d.insert(k.clone(), v.clone());
-            }
+        data.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({ "type": ce_type, "subject": PROCESS, "data": data })
+    }
+
+    fn order(pid: u32, extra: serde_json::Value) -> Result<CreateOrderRequest, String> {
+        match notiz(&ce(PROCESS_INITIATED, pid, extra)).expect("a notice of the queue")? {
+            (_, Notiz::Auftrag(req)) => Ok(*req),
+            (_, other) => panic!("expected an order, got {other:?}"),
         }
-        serde_json::json!({
-            "type": mako_events::mako::PROCESS_INITIATED,
-            "subject": "0b7c1e2a-0000-4000-8000-000000000001",
-            "makopid": pid,
-            "data": data,
-        })
     }
 
     #[test]
-    fn a_sperrauftrag_becomes_a_work_order() {
-        let req = order_from_process_initiated(&ce(
+    fn a_sperrauftrag_becomes_a_work_order_with_its_hour() {
+        let req = order(
             17115,
-            serde_json::json!({ "ausfuehrung_am": "20260901" }),
-        ))
-        .expect("17115 is a Sperrauftrag")
-        .expect("valid order");
+            json!({
+                "document_date": "2026-08-10T08:00:00Z",
+                "ausfuehrung_am": "2026-08-31T22:30:00Z",
+            }),
+        )
+        .unwrap();
+        assert_eq!(req.beauftragt_at, Some(datetime!(2026-08-10 08:00 UTC)));
         assert_eq!(req.order_type, OrderType::Sperrung);
-        assert_eq!(req.malo_id, "51238696012");
-        assert_eq!(req.ausfuehrung_am, Some(date!(2026 - 09 - 01)));
-        assert_eq!(req.fruehestens_am, None);
+        assert_eq!(req.sparte, Sparte::Strom);
+        assert_eq!(req.lf_mp_id, "9900012345678");
+        assert_eq!(
+            req.ausfuehrung_am,
+            Some(date!(2026 - 09 - 01)),
+            "a German calendar date, not the UTC one"
+        );
+        assert_eq!(
+            req.ausfuehrung_um,
+            Some(datetime!(2026-08-31 22:30 UTC)),
+            "a Gerichtsvollzieher waits at an hour"
+        );
         assert_eq!(
             req.process_id.as_deref(),
-            Some("0b7c1e2a-0000-4000-8000-000000000001"),
-            "the IFTSTA has to be reported into the process the ORDERS spawned"
+            Some(PROCESS),
+            "the outcome is reported into the process the ORDERS opened"
         );
+        assert!(req.validate().is_ok());
     }
 
     #[test]
-    fn an_entsperrauftrag_carries_its_arbeitszeit() {
-        // IMD+7081 is a Muss on the 17117: it is how the LF asks (and pays) for
-        // the out-of-hours reconnection §41f Abs. 7 EnWG can require.
-        let req =
-            order_from_process_initiated(&ce(17117, serde_json::json!({ "arbeitszeit": "Z54" })))
-                .expect("17117 is an Entsperrauftrag")
-                .expect("valid order");
+    fn a_gas_entsperrauftrag_carries_its_sparte_and_hours() {
+        let req = order(
+            17117,
+            json!({ "sparte": "GAS", "arbeitszeit": "including_outside_working_hours" }),
+        )
+        .unwrap();
+        assert_eq!(req.sparte, Sparte::Gas);
         assert_eq!(req.order_type, OrderType::Entsperrung);
         assert_eq!(req.arbeitszeit, Some(Arbeitszeit::AuchAusserhalb));
     }
 
     #[test]
     fn market_work_requires_the_timing_for_its_operation() {
+        let at = "2026-09-01T08:00:00Z";
         for (pid, data) in [
-            (17115, serde_json::json!({})),
-            (
-                17115,
-                serde_json::json!({"ausfuehrung_am":"2026-09-01","fruehestens_am":"2026-09-02"}),
-            ),
-            (17117, serde_json::json!({})),
-            (17117, serde_json::json!({"arbeitszeit":"typo"})),
+            (17115, json!({})),
+            (17115, json!({ "ausfuehrung_am": at, "fruehestens_am": at })),
+            (17115, json!({ "ausfuehrung_am": "2026-09-01x" })),
+            (17115, json!({ "fruehestens_am": 3 })),
+            (17117, json!({})),
+            (17117, json!({ "arbeitszeit": "typo" })),
             (
                 17117,
-                serde_json::json!({"arbeitszeit":"Z53","ausfuehrung_am":"2026-09-01"}),
+                json!({ "arbeitszeit": "working_hours", "ausfuehrung_am": at }),
             ),
         ] {
-            assert!(
-                order_from_process_initiated(&ce(pid, data))
-                    .unwrap()
-                    .is_err()
-            );
+            assert!(order(pid, data.clone()).is_err(), "{pid} {data}");
         }
-    }
-
-    #[test]
-    fn anfrage_sperrung_is_not_queued_for_the_field_team() {
-        // 17116 is NB→MSB: "is the meter reachable?". Queuing it would put a
-        // question in front of a technician as though it were an order.
-        assert!(order_from_process_initiated(&ce(17116, serde_json::json!({}))).is_none());
-    }
-
-    #[test]
-    fn other_process_kinds_are_ignored() {
-        assert!(order_from_process_initiated(&ce(55001, serde_json::json!({}))).is_none());
-        let wrong_type = serde_json::json!({
-            "type": "de.mako.engine.process.completed",
-            "makopid": 17115,
-            "data": { "malo_id": "51238696012", "lf_mp_id": "9900012345678" },
-        });
-        assert!(order_from_process_initiated(&wrong_type).is_none());
-    }
-
-    #[test]
-    fn an_event_without_a_malo_is_refused() {
-        let no_malo = serde_json::json!({
-            "type": mako_events::mako::PROCESS_INITIATED,
-            "makopid": 17115,
-            "data": { "lf_mp_id": "9900012345678" },
-        });
-        assert!(order_from_process_initiated(&no_malo).unwrap().is_err());
     }
 
     #[test]
     fn a_market_order_requires_its_process_id_to_deduplicate_delivery() {
-        for missing in [serde_json::Value::Null, serde_json::json!("invalid")] {
-            let mut event = ce(17115, serde_json::json!({"ausfuehrung_am":"2026-09-01"}));
+        for missing in [serde_json::Value::Null, json!("invalid")] {
+            let mut event = ce(
+                PROCESS_INITIATED,
+                17115,
+                json!({ "fruehestens_am": "2026-09-01T00:00:00Z" }),
+            );
             event["subject"] = missing;
-            assert!(order_from_process_initiated(&event).unwrap().is_err());
+            assert!(notiz(&event).unwrap().is_err());
         }
+    }
+
+    /// The Anfrage Sperrung is a question to the MSB, a Lieferbeginn is another
+    /// process, and the LF's own side of a Sperrung runs under the same PID.
+    #[test]
+    fn other_processes_and_the_lfs_side_are_not_the_queues() {
+        assert!(notiz(&ce(PROCESS_INITIATED, 17116, json!({}))).is_none());
+        assert!(notiz(&ce(PROCESS_INITIATED, 55001, json!({}))).is_none());
+        assert!(notiz(&ce(PROCESS_COMPLETED, 17115, json!({ "own_role": "LF" }))).is_none());
+        assert!(notiz(&ce(PROCESS_COMPLETED, 17115, json!({ "own_role": null }))).is_none());
+        assert!(notiz(&ce("de.mako.engine.process.failed", 17115, json!({}))).is_none());
     }
 
     #[test]
-    fn a_malformed_date_cannot_turn_a_scheduled_market_order_into_an_undated_order() {
-        for key in ["ausfuehrung_am", "fruehestens_am"] {
-            for malformed in [
-                serde_json::json!("2026-09-01x"),
-                serde_json::json!(""),
-                serde_json::json!(3),
-            ] {
-                let req = ce(17115, serde_json::json!({key: malformed}));
-                assert!(order_from_process_initiated(&req).unwrap().is_err());
+    fn every_later_notice_is_read_with_its_code() {
+        let read = |ce_type, pid, extra| notiz(&ce(ce_type, pid, extra)).unwrap().unwrap().1;
+        assert!(matches!(
+            read(PROCESS_ANSWERED, 17115, json!({ "antwortcode": "A08" })),
+            Notiz::Bestaetigt { code: Some(c) } if c == "A08"
+        ));
+        assert!(matches!(
+            read(PROCESS_COMPLETED, 17115, json!({ "outcome": "rejected", "antwortcode": "A06" })),
+            Notiz::Abgelehnt { code: Some(c) } if c == "A06"
+        ));
+        assert!(matches!(
+            read(PROCESS_INITIATED, 39000, json!({})),
+            Notiz::StornierungEingegangen
+        ));
+        assert!(matches!(
+            read(PROCESS_ANSWERED, 39000, json!({ "antwortcode": "A05" })),
+            Notiz::StornierungBeantwortet { code: Some(c) } if c == "A05"
+        ));
+        assert!(matches!(
+            read(PROCESS_COMPLETED, 17115, json!({ "outcome": "cancelled", "antwortcode": "A03" })),
+            Notiz::Storniert { code: Some(c) } if c == "A03"
+        ));
+        assert!(matches!(
+            read(
+                PROCESS_COMPLETED,
+                17117,
+                json!({
+                    "outcome": "executed", "completed_at": "2026-09-01T08:00:00Z"
+                })
+            ),
+            Notiz::Gemeldet {
+                completed_at: Some(_)
             }
+        ));
+        assert!(matches!(
+            read(PROCESS_COMPLETED, 17115, json!({ "outcome": "refused" })),
+            Notiz::Gemeldet { completed_at: None }
+        ));
+        for bad in [
+            json!({ "outcome": "executed" }),
+            json!({ "outcome": "new" }),
+            json!({}),
+        ] {
+            assert!(notiz(&ce(PROCESS_COMPLETED, 17115, bad)).unwrap().is_err());
         }
-        let req = ce(
-            17115,
-            serde_json::json!({"ausfuehrung_am":"2026-08-31T22:30:00Z"}),
-        );
-        assert_eq!(
-            order_from_process_initiated(&req)
-                .unwrap()
-                .unwrap()
-                .ausfuehrung_am,
-            Some(date!(2026 - 09 - 01))
-        );
     }
 
+    /// `SG2 NAD+Z24`. Without it the queue names the Marktlokation to disconnect
+    /// and not where the technician has to go.
     #[test]
     fn the_treffpunkt_survives_the_hop() {
-        // SG2 NAD+Z24. Without it the queue names the Marktlokation to
-        // disconnect and not where the technician has to go.
-        let req = order_from_process_initiated(&ce(
+        let req = order(
             17115,
-            serde_json::json!({
-                "fruehestens_am": "2026-09-03",
+            json!({
+                "fruehestens_am": "2026-09-03T08:00:00Z",
                 "treffpunkt": {
                     "strasse": "Musterstraße 12",
                     "plz": "10115",
@@ -288,29 +353,17 @@ mod tests {
                 },
                 "hinweis": "Hund im Garten",
             }),
-        ))
-        .expect("17115")
-        .expect("valid order");
+        )
+        .unwrap();
         assert_eq!(req.fruehestens_am, Some(date!(2026 - 09 - 03)));
+        assert_eq!(req.ausfuehrung_um, None);
         assert_eq!(req.treffpunkt.ort.as_deref(), Some("Berlin"));
         assert_eq!(
             req.treffpunkt.land.as_deref(),
             Some("DE"),
-            "NAD 3207 is upper-case; normalising here keeps the CHECK constraint \
-             from rejecting a well-formed message over letter case"
+            "NAD 3207 is upper-case, and the CHECK holds it to that"
         );
         assert_eq!(req.hinweis.as_deref(), Some("Hund im Garten"));
         assert!(req.validate().is_ok());
-    }
-
-    #[test]
-    fn a_datetime_dtm_is_truncated_to_its_date() {
-        let req = order_from_process_initiated(&ce(
-            17115,
-            serde_json::json!({ "ausfuehrung_am": "2026-09-01T06:00:00Z" }),
-        ))
-        .expect("17115")
-        .expect("valid order");
-        assert_eq!(req.ausfuehrung_am, Some(date!(2026 - 09 - 01)));
     }
 }

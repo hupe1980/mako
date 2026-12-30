@@ -73,8 +73,8 @@
 // twin enforces, `mcp_server::mcp_auth_middleware` checks it before the frame
 // is dispatched, and a `tools/call` naming a tool with no mapping is refused.
 // Reads are mapped too, not only the five writes: `read-account` is open to any
-// token of the tenant while `read-banking` and `read-books` are held to LF/MSB,
-// so a blanket gate would let a role-less token read the mandate register and
+// role of the tenant while `read-banking` and `read-books` are held to LF/MSB,
+// so a blanket gate would let an ESA's token read the mandate register and
 // the whole aging list through MCP after its REST twin refused.
 //
 // Roles are the platform's **market** roles (`mako_roles`). accountingd is an LF
@@ -84,7 +84,7 @@
 // Netzbetreiber's and held to NB alone (see "EnFG Belastungsausgleich").
 
 // ── Reads: one customer ───────────────────────────────────────────────────────
-// Any authenticated caller may read their own tenant's customer accounts.
+// Any role may read their own tenant's customer accounts.
 permit(
     principal,
     action in [
@@ -94,13 +94,14 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── Reads: bank details and payment instructions ──────────────────────────────
 // An IBAN, a mandate and a pain.001 are together everything needed to collect
 // from — or pay out to — a bank account, so they are held to the roles that
-// operate the service rather than to any authenticated caller.
+// operate the service rather than to any role.
 permit(
     principal,
     action == Action::"read-banking",
@@ -227,7 +228,8 @@ permit(
     action == Action::"use-mcp",
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // Note on the role axis

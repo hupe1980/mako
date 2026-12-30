@@ -88,15 +88,8 @@ pub(crate) async fn trace_ctx_middleware(
 /// The outbox retry duty: unacknowledged messages are retried for **72 hours**
 /// (BDEW AS4 Kommunikationshandbuch, via
 /// [`mako_as4::constants::MAX_RETRY_DURATION_SECS`]) before dead-lettering.
-/// This window is the budget; the attempt count below is only a runaway belt —
-/// the backoff is full-jitter, so a count cannot promise a duration.
 pub(crate) const OUTBOX_RETRY_WINDOW: Duration =
     Duration::from_secs(mako_as4::constants::MAX_RETRY_DURATION_SECS);
-
-/// Attempt belt for the outbox worker. At the 300 s backoff cap the expected
-/// cadence is ~150 s, so 72 h needs ≈ 1 700 attempts; 10 000 leaves jitter
-/// headroom while still bounding a pathological loop long before it matters.
-pub(crate) const OUTBOX_MAX_ATTEMPTS: u32 = 10_000;
 
 // ── Type aliases ──────────────────────────────────────────────────────────────
 
@@ -545,54 +538,6 @@ pub(crate) fn validate_dispatch_completeness(router: &mako_engine::pid_router::P
     );
 }
 
-// ── MaBiS-ZP repeal reporting ────────────────────────────────────────────────
-
-/// Report MaBiS-Zählpunkte still activated for a series a Festlegung has ended.
-///
-/// Runs after each catch-up of the `MabisZpRegister` fold. Today that means one
-/// series: BK6-23-241 Tenorziffer 5 repeals MaBiS Kap. 17.2 with the end of
-/// 30.09.2026, and the tägliche Ausfallarbeitsüberführungszeitreihe is not
-/// republished as the Anlage zur BilAReM.
-///
-/// It **reports and does not act**. Sending a Deaktivierung would be a market
-/// message on a guess: the repealing Beschluss is not in the mirror and no
-/// source in hand says the NB owes one. What makod can say without guessing is
-/// that the MaBiS-ZP is switched on and its series is gone.
-///
-/// Logged once per tick rather than deduplicated across ticks: the set is the
-/// operator's work queue, it shrinks as they act, and a line that appears once
-/// at start-up is the one nobody sees.
-fn report_repealed_mabis_zp(register: &mako_mabis::zp_register::ZpRegister) {
-    let unlesbar = register.unlesbar();
-    if unlesbar > 0 {
-        tracing::warn!(
-            count = unlesbar,
-            "MaBiS-ZP register: events that did not decode — the active set is \
-             incomplete and under-reports",
-        );
-    }
-    let heute = mako_fristen::heute();
-    let betroffen = register.auf_beendeter_serie(heute);
-    if betroffen.is_empty() {
-        return;
-    }
-    tracing::warn!(
-        count = betroffen.len(),
-        date = %heute,
-        "MaBiS-Zählpunkte are still activated for a series that no longer exists — \
-         no Summenzeitreihe will be exchanged for them",
-    );
-    for a in betroffen {
-        tracing::warn!(
-            mabis_zp_id = %a.mabis_zp_id,
-            serie = %a.serie.label(),
-            ende = ?a.serie.endet_am(),
-            abrechnungszeitraum = %a.billing_period,
-            "MaBiS-ZP activated on a repealed series",
-        );
-    }
-}
-
 // ── spawn_workers ─────────────────────────────────────────────────────────────
 
 /// Configuration for all background workers spawned after server bind.
@@ -653,7 +598,6 @@ pub(crate) struct WorkersConfig {
     // ── Scheduler / timing config ────────────────────────────────────────
     pub snapshot_interval: u64,
     pub deadline_poll_interval_secs: u64,
-    pub projection_checkpoint_interval: u64,
     /// Health state — worker heartbeats are registered here after spawning.
     pub health_state: crate::health::HealthState,
 }
@@ -842,13 +786,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
         let (outbox_hb, outbox_watch) = new_heartbeat("outbox-worker", 120);
         let worker = cfg
             .ctx
-            .run_outbox_worker(
-                sender,
-                50,
-                Duration::from_secs(5),
-                OUTBOX_MAX_ATTEMPTS,
-                OUTBOX_RETRY_WINDOW,
-            )
+            .run_outbox_worker(sender, 50, Duration::from_secs(5), OUTBOX_RETRY_WINDOW)
             .with_heartbeat(outbox_hb.last_tick_raw())
             .with_shutdown(cfg.shutdown_token.clone());
         cfg.health_state.register_worker(outbox_watch);
@@ -872,13 +810,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
         let (outbox_hb, outbox_watch) = new_heartbeat("outbox-worker", 120);
         let worker = cfg
             .ctx
-            .run_outbox_worker(
-                sender,
-                50,
-                Duration::from_secs(5),
-                OUTBOX_MAX_ATTEMPTS,
-                OUTBOX_RETRY_WINDOW,
-            )
+            .run_outbox_worker(sender, 50, Duration::from_secs(5), OUTBOX_RETRY_WINDOW)
             .with_heartbeat(outbox_hb.last_tick_raw())
             .with_shutdown(cfg.shutdown_token.clone());
         cfg.health_state.register_worker(outbox_watch);
@@ -895,13 +827,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
         let (outbox_hb, outbox_watch) = new_heartbeat("outbox-worker", 120);
         let worker = cfg
             .ctx
-            .run_outbox_worker(
-                malo_sender,
-                50,
-                Duration::from_secs(5),
-                OUTBOX_MAX_ATTEMPTS,
-                OUTBOX_RETRY_WINDOW,
-            )
+            .run_outbox_worker(malo_sender, 50, Duration::from_secs(5), OUTBOX_RETRY_WINDOW)
             .with_heartbeat(outbox_hb.last_tick_raw())
             .with_shutdown(cfg.shutdown_token.clone());
         cfg.health_state.register_worker(outbox_watch);
@@ -977,58 +903,13 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
         "deadline scheduler started",
     );
 
-    // ── Projection checkpoint workers ─────────────────────────────────────
-    //
-    // The prefix is `process/`, never a domain name. Every stream in this
-    // platform is `process/{tenant}/{process}` — `StreamId::for_process` builds
-    // no other shape — so a prefix like `gpke/` selects nothing and the
-    // projection folds zero events while its heartbeat reports it healthy;
-    // `tests/it/projection_prefix_guard.rs` refuses it. Since there is no
-    // per-domain prefix, each projection sees every workflow's events and
-    // filters on `event_type` itself.
-    if cfg.projection_checkpoint_interval > 0 {
-        let interval = Duration::from_secs(cfg.projection_checkpoint_interval);
-
-        // MaBiS-Zählpunkt register. Its reason to exist is a date: BK6-23-241
-        // Tenorziffer 5 repeals MaBiS Kap. 17.2 with the end of 30.09.2026, and
-        // a MaBiS-ZP activated for the tägliche AAÜZ before then is not
-        // repealed with it — it stops having a process behind it, and the
-        // Summenzeitreihe that never arrives is the only symptom. The observer
-        // names them; deactivating one is an operator's call, not makod's.
-        let (proj1_hb, proj1_watch) = new_heartbeat(
-            "projection-worker:mabis-zp-register",
-            (cfg.projection_checkpoint_interval * 5).max(300) as i64,
-        );
-        let worker = crate::projection_worker::ProjectionWorker::new(
-            cfg.store.clone(),
-            mako_mabis::zp_register::ZpRegister::default(),
-            Some("process/"),
-            interval,
-        )
-        .with_heartbeat(proj1_hb.last_tick_raw())
-        .with_shutdown(cfg.shutdown_token.clone())
-        .with_observer(report_repealed_mabis_zp);
-        cfg.health_state.register_worker(proj1_watch);
-        handles.push(tokio::spawn(async move { worker.run().await }));
-
-        info!(
-            interval_secs = cfg.projection_checkpoint_interval,
-            "projection checkpoint workers started",
-        );
-    } else {
-        tracing::warn!(
-            "--projection-checkpoint-interval=0: projection checkpoints disabled; \
-             every restart will trigger a full event-store replay",
-        );
-    }
-
     // ── Retention purge worker ────────────────────────────────────────────
     //
     // Sweeps the two time-bounded key spaces: the AS4 inbox dedup index and the
     // `Idempotency-Key` records behind `POST /api/v1/commands`.
     //
     // An accepted AS4 key is remembered for `as4_ingest::DEDUP_RETENTION`
-    // (8 days): asx 0.24 accepts an `eb:Timestamp` up to 7 days old and
+    // (8 days): asx 0.25 accepts an `eb:Timestamp` up to 7 days old and
     // requires the dedup store to remember accepted keys at least that long.
     // The API-Webdienste request keys share the store and the retention.
     const INBOX_DEDUP_RETENTION: time::Duration = crate::as4_ingest::DEDUP_RETENTION;

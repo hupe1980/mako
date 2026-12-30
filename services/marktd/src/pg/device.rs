@@ -101,42 +101,6 @@ impl PgSteuerbareRessourceRepository {
         }))
     }
 
-    /// Return all `SteuerbareRessource` records for a MaLo.
-    pub async fn list_sr_by_malo(
-        &self,
-        malo_id: &str,
-        tenant: &str,
-    ) -> Result<Vec<SteuerbareRessourceRecord>, MdmError> {
-        let rows = sqlx::query(
-            r"SELECT sr_id, tenant, malo_id, melo_id, data, konfigurationsprodukte, bo4e_version, version, updated_at
-              FROM steuerbare_ressourcen
-              WHERE malo_id = $1 AND tenant = $2
-              ORDER BY updated_at DESC",
-        )
-        .bind(malo_id)
-        .bind(tenant)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| MdmError::Internal(e.to_string()))?;
-
-        Ok(rows
-            .into_iter()
-            .map(|r| SteuerbareRessourceRecord {
-                sr_id: r.get("sr_id"),
-                tenant: r.get("tenant"),
-                malo_id: r.try_get("malo_id").unwrap_or(None),
-                melo_id: r.try_get("melo_id").unwrap_or(None),
-                data: r.get("data"),
-                konfigurationsprodukte: r.try_get("konfigurationsprodukte").unwrap_or(None),
-                bo4e_version: r
-                    .try_get("bo4e_version")
-                    .unwrap_or_else(|_| mako_markt::bo4e::schema_version()),
-                version: r.try_get("version").unwrap_or(1),
-                updated_at: r.get("updated_at"),
-            })
-            .collect())
-    }
-
     /// Lock an SR's row on the caller's transaction and return its
     /// `konfigurationsprodukte`: `None` when the SR does not exist, `Some(None)`
     /// when it carries no list.
@@ -161,22 +125,6 @@ impl PgSteuerbareRessourceRepository {
     ///
     /// Returns `Ok(true)` when the SR was found and updated,
     /// `Ok(false)` when the SR does not exist (caller should return 404).
-    pub async fn replace_sr_konfigurationsprodukte(
-        &self,
-        sr_id: &str,
-        tenant: &str,
-        konfigurationsprodukte: serde_json::Value,
-    ) -> Result<bool, MdmError> {
-        let mut conn = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| MdmError::Internal(e.to_string()))?;
-        Self::replace_sr_konfigurationsprodukte_tx(&mut conn, sr_id, tenant, konfigurationsprodukte)
-            .await
-    }
-
-    /// [`Self::replace_sr_konfigurationsprodukte`] on the caller's transaction.
     pub async fn replace_sr_konfigurationsprodukte_tx(
         conn: &mut sqlx::PgConnection,
         sr_id: &str,
@@ -401,22 +349,8 @@ impl PgDeviceRepository {
     /// The `updated_at` timestamp on each entry is set server-side; callers
     /// should not set it in the request (it is overwritten).
     ///
-    /// Emits `de.mako.markt.geraet.konfiguration.updated` via the durable fan-out.
-    pub async fn upsert_geraet_konfigurationen(
-        &self,
-        geraet_id: &str,
-        tenant: &str,
-        konfigurationen: Vec<GeraetKonfiguration>,
-    ) -> Result<bool, MdmError> {
-        let mut conn = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| MdmError::Internal(e.to_string()))?;
-        Self::upsert_geraet_konfigurationen_tx(&mut conn, geraet_id, tenant, konfigurationen).await
-    }
-
-    /// [`Self::upsert_geraet_konfigurationen`] on the caller's transaction.
+    /// The caller enqueues `de.mako.markt.geraet.konfiguration.updated` on the
+    /// same transaction.
     pub async fn upsert_geraet_konfigurationen_tx(
         conn: &mut sqlx::PgConnection,
         geraet_id: &str,
@@ -611,44 +545,6 @@ impl PgTechnischeRessourceRepository {
         )
         .bind(tenant)
         .bind(malo_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| MdmError::Internal(e.to_string()))?;
-
-        Ok(rows
-            .into_iter()
-            .map(|r| TechnischeRessourceRecord {
-                tr_id: r.get("tr_id"),
-                tenant: r.get("tenant"),
-                malo_id: r.try_get("malo_id").unwrap_or(None),
-                melo_id: r.try_get("melo_id").unwrap_or(None),
-                nutzung: r.try_get("nutzung").unwrap_or(None),
-                verbrauchsart: r.try_get("verbrauchsart").unwrap_or(None),
-                ist_fernschaltbar: r.try_get("ist_fernschaltbar").unwrap_or(None),
-                data: r.get("data"),
-                bo4e_version: r
-                    .try_get("bo4e_version")
-                    .unwrap_or_else(|_| mako_markt::bo4e::schema_version()),
-                version: r.try_get("version").unwrap_or(1),
-                updated_at: r.get("updated_at"),
-            })
-            .collect())
-    }
-
-    /// Return all `TechnischeRessource` records for a `MeLo`.
-    pub async fn list_tr_by_melo(
-        &self,
-        melo_id: &str,
-        tenant: &str,
-    ) -> Result<Vec<TechnischeRessourceRecord>, MdmError> {
-        let rows = sqlx::query(
-            r"SELECT tr_id, tenant, malo_id, melo_id, nutzung, verbrauchsart, ist_fernschaltbar,
-                     data, bo4e_version, version, updated_at
-              FROM technische_ressourcen
-              WHERE tenant = $1 AND melo_id = $2",
-        )
-        .bind(tenant)
-        .bind(melo_id)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| MdmError::Internal(e.to_string()))?;

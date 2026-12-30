@@ -29,6 +29,8 @@ pub struct BillingRecordRow {
         Option<sqlx::types::Json<std::collections::BTreeMap<String, crate::rating::ChargeBasis>>>,
     pub id: Uuid,
     pub malo_id: String,
+    /// vertragd's number of the contract billed; `None` = billed without one.
+    pub vertrags_nr: Option<String>,
     pub lf_mp_id: String,
     pub product_code: String,
     pub category: String,
@@ -105,6 +107,8 @@ pub struct NewBillingRecord<'a> {
     pub rated_charges: &'a [serde_json::Value],
     pub tenant: &'a str,
     pub malo_id: &'a str,
+    /// The contract billed — `invoice.context.contract_id`.
+    pub vertrags_nr: Option<&'a str>,
     pub lf_mp_id: &'a str,
     pub product_code: &'a str,
     pub category: &'a str,
@@ -245,8 +249,8 @@ pub async fn insert_billing_record(
           INSERT INTO billing_records
               (tenant, malo_id, lf_mp_id, product_code, category, rechnungsnummer,
                period_from, period_to, rechnung_json, total_netto_eur, total_brutto_eur,
-               due_on, rated_charges)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $19, $20)
+               due_on, rated_charges, vertrags_nr)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $19, $20, $21)
           ON CONFLICT (malo_id, lf_mp_id, period_from, period_to, product_code, tenant)
               WHERE is_correction = false
                 AND sammelrechnung_id IS NULL
@@ -255,6 +259,7 @@ pub async fn insert_billing_record(
               DO UPDATE
           SET rechnungsnummer = EXCLUDED.rechnungsnummer,
               due_on          = EXCLUDED.due_on,
+              vertrags_nr     = EXCLUDED.vertrags_nr,
               rated_charges   = EXCLUDED.rated_charges,
               category        = EXCLUDED.category,
               rechnung_json   = EXCLUDED.rechnung_json,
@@ -313,6 +318,7 @@ pub async fn insert_billing_record(
     .bind(&z.betrag_eur)
     .bind(rec.due_on)
     .bind(sqlx::types::Json(rec.rated_charges))
+    .bind(rec.vertrags_nr)
     .fetch_optional(executor)
     .await
     .map_err(|e| {
@@ -475,12 +481,16 @@ pub async fn fetch_billing_record(
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RecordFilter<'a> {
     pub malo_id: Option<&'a str>,
+    pub vertrags_nr: Option<&'a str>,
     pub lf_mp_id: Option<&'a str>,
     pub outcome: Option<&'a str>,
     /// One `billing_records.category` — `VPP`, `SAMMEL`, `STROM`, …
     pub category: Option<&'a str>,
     /// `Some(true)` = only Storno/Korrektur rows, `Some(false)` = only originals.
     pub is_correction: Option<bool>,
+    /// `Some(true)` = only issued records, `Some(false)` = only those the risk
+    /// gate or a refused dispatch still withholds from the customer.
+    pub issued: Option<bool>,
     pub limit: i64,
 }
 
@@ -497,6 +507,8 @@ pub async fn list_billing_records(
             AND ($4::text IS NULL OR outcome = $4)
             AND ($5::text IS NULL OR category = $5)
             AND ($6::bool IS NULL OR is_correction = $6)
+            AND ($8::text IS NULL OR vertrags_nr = $8)
+            AND ($9::bool IS NULL OR (dispatched_at IS NOT NULL) = $9)
           ORDER BY created_at DESC
           LIMIT $7",
     )
@@ -507,6 +519,8 @@ pub async fn list_billing_records(
     .bind(f.category)
     .bind(f.is_correction)
     .bind(f.limit)
+    .bind(f.vertrags_nr)
+    .bind(f.issued)
     .fetch_all(pool)
     .await
     .context("list_billing_records")
@@ -758,8 +772,8 @@ pub async fn insert_correction_record(
         r"INSERT INTO billing_records
               (tenant, malo_id, lf_mp_id, product_code, category, rechnungsnummer,
                period_from, period_to, rechnung_json, total_netto_eur, total_brutto_eur,
-               is_correction, original_record_id, correction_reason, rated_charges)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE, $12, $13, $14)
+               is_correction, original_record_id, correction_reason, rated_charges, vertrags_nr)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE, $12, $13, $14, $15)
           RETURNING id",
     )
     .bind(rec.tenant)
@@ -776,6 +790,7 @@ pub async fn insert_correction_record(
     .bind(original_record_id)
     .bind(correction_reason)
     .bind(sqlx::types::Json(rec.rated_charges))
+    .bind(rec.vertrags_nr)
     .fetch_one(&mut *executor)
     .await
     .map_err(|e| {
@@ -855,6 +870,7 @@ pub async fn insert_sammelrechnung_record(
             rated_charges,
             tenant,
             malo_id: subject_id,
+            vertrags_nr: None,
             lf_mp_id,
             product_code: &product_code,
             category: "SAMMEL",

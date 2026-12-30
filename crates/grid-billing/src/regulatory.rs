@@ -6,7 +6,7 @@
 //! | Axis | Turns over | Because |
 //! |---|---|---|
 //! | Netzzugang | 31.12.2025 | StromNZV and GasNZV lapsed; the competence moved to §20 Abs. 3 EnWG, exercised through BNetzA Festlegungen |
-//! | Entgeltbildung Strom | 31.12.2028 | StromNEV and ARegV lapse; the successor is the BNetzA framework Festlegung *AgNeS* |
+//! | Entgeltbildung Strom | 31.12.2028 | StromNEV and ARegV lapse; the successor is the BNetzA Festlegung *AgNes* (GBK-25-01-1#3) |
 //! | Entgeltbildung Gas | 31.12.2027 | the GasNEV „tritt gem. Art. 15 Abs. 2 G v. 22.12.2023 I Nr. 405 mit Ablauf des 31.12.2027 außer Kraft" (GasNEV, gesetze-im-internet.de); no successor basis is published |
 //! | Dezentrale Erzeugung | 2026–2028 | §18 StromNEV payments are being phased out in quarterly steps (GBK-25-02-1#1) |
 //! | Umlagen | annually | the ÜNB publish new rates each October |
@@ -20,7 +20,7 @@
 //! Scattering `if period_to <= some_date` through the calculation is how a rule
 //! change becomes a bug: each site has to be found and each has to agree. Here
 //! the dates are read **once**, at the edge, into [`RegulatoryRegime`]; every
-//! calculation then matches on an enum. Adding the AgNeS turnover means changing
+//! calculation then matches on an enum. Adding the AgNes turnover means changing
 //! the resolution and exhaustively matching the new variant — the compiler names
 //! every site that has to decide.
 //!
@@ -55,11 +55,11 @@ pub enum NetzzugangRegime {
 pub enum EntgeltRegime {
     /// **To 31.12.2028.** Verordnungsrecht: StromNEV together with the ARegV,
     /// and the §19 Abs. 2 individual charges decided by BNetzA
-    /// Beschlusskammer 4 (BK4-22-089). The GasNEV is the Gas axis's and ends a
+    /// Beschlusskammer 4 (BK4-13-739). The GasNEV is the Gas axis's and ends a
     /// year earlier ([`GasEntgeltRegime`]).
     Verordnung,
-    /// **From 01.01.2029.** The BNetzA framework Festlegung *AgNeS*
-    /// (Allgemeine Netzentgeltsystematik Strom), which replaces StromNEV and
+    /// **From 01.01.2029.** The BNetzA Festlegung *AgNes* (Allgemeine
+    /// Netzentgeltsystematik Strom, GBK-25-01-1#3 of 22.12.2026), which replaces StromNEV and
     /// ARegV when they lapse at the end of 2028.
     ///
     /// Modelled ahead of time so a settlement for a 2029 period is refused
@@ -73,9 +73,10 @@ pub enum EntgeltRegime {
     /// sunset, GBK-25-02-1#1) and reversals (pure mirrors of an
     /// already-computed settlement).
     ///
-    /// The substantive methodology is not implemented: the framework
-    /// Festlegung is not published.
-    AgNeS,
+    /// The substantive methodology is not implemented. Netzentgelte follow it
+    /// „ab dem 01.01.2029 nach Maßgabe dieser und weiterer Festlegungen"
+    /// (Tenorziffer 1.2), and the crate holds no parameter tables for it.
+    AgNes,
 }
 
 /// The Gas charge-setting regime — what governs how Netzentgelte Gas are formed.
@@ -95,7 +96,7 @@ pub enum GasEntgeltRegime {
 /// The Entgelt axis of one Sparte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum EntgeltAchse {
-    /// StromNEV / ARegV, then AgNeS.
+    /// StromNEV / ARegV, then AgNes.
     Strom(EntgeltRegime),
     /// GasNEV / ARegV, then no published basis.
     Gas(GasEntgeltRegime),
@@ -130,12 +131,10 @@ pub const GASNEV_LETZTER_TAG: Date = time::macros::date!(2027 - 12 - 31);
 /// Transition: Netznutzer that are **not** operators of general-supply
 /// networks keep their entitlement through 31.12.2028; the individual
 /// §19 Abs. 2 forms (atypische Netznutzung / Bandlast, implemented in
-/// [`crate::sect19`]) are unaffected by BK8-25-003-A. The AgNes successor
-/// system (GBK-25-01: Kapazitätspreis for Großverbraucher, generator
-/// capacity charge of 4–7 €/kW/a with 20-year Bestandsschutz, from
-/// 01.01.2029) is **draft only** — the Rahmenfestlegung is expected end-2026,
-/// so [`EntgeltRegime::AgNeS`] carries no parameter tables yet; model AgNes
-/// prices as configuration when they become binding.
+/// [`crate::sect19`]) are unaffected by BK8-25-003-A. The successor
+/// system GBK-25-01-1#3 of 22.12.2026 governs Netzentgelte from 01.01.2029
+/// (Tenorziffer 1.2); [`EntgeltRegime::AgNes`] carries no parameter tables, so
+/// such a period is refused.
 pub const SECT19_ABS3_LETZTER_TAG: Date = time::macros::date!(2025 - 12 - 31);
 
 /// End of the §19 Abs. 3 transition window for non-network-operator
@@ -163,7 +162,7 @@ impl RegulatoryRegime {
                     EntgeltAchse::Strom(if period_to <= VERORDNUNG_LETZTER_TAG {
                         EntgeltRegime::Verordnung
                     } else {
-                        EntgeltRegime::AgNeS
+                        EntgeltRegime::AgNes
                     })
                 }
                 crate::types::Sparte::Gas => {
@@ -209,12 +208,12 @@ impl RegulatoryRegime {
         self.tarifjahr
     }
 
-    /// Refuse to price Netzentgelte under a regime whose methodology does not
-    /// exist yet, or whose Verordnung is außer Kraft.
+    /// Refuse to price Netzentgelte under a regime whose methodology the crate
+    /// does not implement, or whose Verordnung is außer Kraft.
     ///
-    /// The AgNeS successor system (GBK-25-01) is draft only and has no binding
-    /// parameter tables, so a Strom settlement whose Entgelt axis resolves to
-    /// [`EntgeltRegime::AgNeS`] is refused rather than computed with the lapsed
+    /// The AgNes successor system (GBK-25-01-1#3 of 22.12.2026) governs from
+    /// 01.01.2029 and the crate holds no parameter tables for it, so a Strom settlement whose Entgelt axis resolves to
+    /// [`EntgeltRegime::AgNes`] is refused rather than computed with the lapsed
     /// Verordnung math and merely tagged. A Gas settlement after the GasNEV
     /// lapses ([`GasEntgeltRegime::OhneGrundlage`]) is refused the same way.
     ///
@@ -226,14 +225,14 @@ impl RegulatoryRegime {
     /// # Errors
     ///
     /// [`crate::BillingError::UnsupportedEntgeltRegime`] when the Entgelt axis
-    /// is [`EntgeltRegime::AgNeS`];
+    /// is [`EntgeltRegime::AgNes`];
     /// [`crate::BillingError::GasNevAusserKraft`] when it is
     /// [`GasEntgeltRegime::OhneGrundlage`].
     pub fn ensure_berechenbar(&self) -> Result<(), crate::error::BillingError> {
         match self.entgelt {
             EntgeltAchse::Strom(EntgeltRegime::Verordnung)
             | EntgeltAchse::Gas(GasEntgeltRegime::GasNev) => Ok(()),
-            EntgeltAchse::Strom(EntgeltRegime::AgNeS) => {
+            EntgeltAchse::Strom(EntgeltRegime::AgNes) => {
                 Err(crate::error::BillingError::UnsupportedEntgeltRegime {
                     tarifjahr: self.tarifjahr,
                 })
@@ -287,7 +286,7 @@ mod tests {
         assert_eq!(first_after.netzzugang(), NetzzugangRegime::EnwgFestlegung);
     }
 
-    /// StromNEV and ARegV govern through 2028; AgNeS takes over after.
+    /// StromNEV and ARegV govern through 2028; AgNes takes over after.
     #[test]
     fn the_verordnung_regime_ends_with_2028() {
         let last = RegulatoryRegime::for_period(
@@ -307,7 +306,7 @@ mod tests {
         );
         assert_eq!(
             first_after.entgelt(),
-            EntgeltAchse::Strom(EntgeltRegime::AgNeS)
+            EntgeltAchse::Strom(EntgeltRegime::AgNes)
         );
     }
 
@@ -409,7 +408,7 @@ mod tests {
         assert_eq!(r.tarifjahr(), 2026);
     }
 
-    /// The AgNeS refusal is real: a regime on the AgNeS Entgelt axis cannot be
+    /// The AgNes refusal is real: a regime on the AgNes Entgelt axis cannot be
     /// priced, and the error names the Festlegung and why nothing is computable.
     #[test]
     fn an_agnes_regime_is_not_berechenbar() {
@@ -427,7 +426,7 @@ mod tests {
         );
         let err = agnes
             .ensure_berechenbar()
-            .expect_err("an AgNeS period must be refused");
+            .expect_err("an AgNes period must be refused");
         assert!(matches!(
             err,
             crate::error::BillingError::UnsupportedEntgeltRegime { tarifjahr: 2029 }
@@ -435,8 +434,8 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("GBK-25-01"), "must name the Festlegung: {msg}");
         assert!(
-            msg.contains("nicht") || msg.contains("not yet festgelegt"),
-            "must say the parameter tables are not yet festgelegt: {msg}"
+            msg.contains("holds no parameter tables"),
+            "must say what is missing: {msg}"
         );
     }
 

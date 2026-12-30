@@ -54,7 +54,7 @@ For a sharing agreement, record the plant MeLo in the component’s `sharing_com
 |---|---|
 | `/api/v1/kunden` (+ `/{id}`, `/person`, `/zahlungsinformation`, `/identitaeten`, `/portfolio`, `/export`, `/anonymize`) | Kunden and their DSGVO export / erasure |
 | `GET /api/v1/kunden/authenticate`, `GET /api/v1/kunden/by-sub/{sub}` | OIDC identity → Kunde → MaLo-IDs (asked by `portald`) |
-| `/api/v1/kunden/{id}/vertraege`, `/api/v1/vertraege/{id}` (+ `/kuendigen`, `/widerruf-kuendigung`, `/stornieren`, `/tarifwechsel`, `/preisgarantie`, `/kuendigungsfrist`) | Versorgungsverträge |
+| `/api/v1/kunden/{id}/vertraege`, `/api/v1/vertraege/{id}` (+ `/kuendigen`, `/widerruf-kuendigung`, `/stornieren`, `/tarifwechsel[/angebot]`, `/preisgarantie`, `/kuendigungsfrist`) | Versorgungsverträge |
 | `/api/v1/kunden/{id}/rahmenvertraege`, `/api/v1/rahmenvertraege/{id}` (+ `/kuendigen`, `/malos`) | Rahmenverträge |
 | `PUT\|GET /api/v1/rechtsdokumente/{key}` | Rechtsdokumente — `PUT` by `art`, `GET` by SHA-256 |
 | `POST /api/v1/bestellungen` (+ `/{id}/annehmen`, `/ablehnen`, `/nachweis`, `/widerruf`) | Online order with its Bestellnachweis (§ 312j Abs. 4 BGB), `angebot_ref` and `Idempotency-Key` |

@@ -1,13 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import {
-  Button as AriaButton,
-  Label,
-  Radio,
-  RadioGroup,
-  TextArea,
-  TextField,
-} from "react-aria-components";
+import { Button as AriaButton, Label, TextArea, TextField } from "react-aria-components";
 import {
   aktionen as aktionenVon,
   type Entscheidbar,
@@ -25,6 +18,7 @@ import type { Pruefposten } from "../data/gen/billingd";
 import type { Disput, GehalteneRechnung } from "../data/gen/invoicd";
 import { Abgelehnt, invoiceReviewReason, offeneSchritte, SchonErledigt } from "../data/rechnung";
 import { useVerweigert, Verweigert } from "../data/verweigert";
+import { Umschalter } from "../design/Auswahl";
 import { Gehalten } from "../design/Gehalten";
 import { Icon } from "../design/Icon";
 import { Notice, Panel } from "../design/Panel";
@@ -33,8 +27,6 @@ import { useT } from "../i18n";
 import { useVorschlaege } from "../inbox/quellen";
 import { Fragen, VorschlagKarte } from "./Fragen";
 
-const WAHL =
-  "flex h-9 cursor-default items-center rounded-control border border-separator px-4 text-body text-text-2 data-[disabled]:opacity-40 data-[hovered]:bg-fill data-[selected]:border-accent data-[selected]:bg-accent-fill data-[selected]:text-accent";
 const PRIMAER =
   "h-9 rounded-control bg-accent px-4 text-body font-semibold text-text-on-accent data-[disabled]:opacity-40";
 
@@ -199,20 +191,15 @@ export function DisputEntscheiden({
           <Gehalten text={gewaehlt.gehalten} />
         ) : (
           <>
-            <RadioGroup
-              aria-label={t.entscheidung.titel}
+            <Umschalter
+              label={t.entscheidung.titel}
               value={aktion}
-              onChange={(v) => setAktion(v as DisputAktion)}
-              orientation="horizontal"
-              className="flex gap-2"
-            >
-              <Radio value="beilegen" className={WAHL}>
-                {k.beilegen}
-              </Radio>
-              <Radio value="ablehnung" isDisabled={d.abgesendet} className={WAHL}>
-                {k.ablehnungSenden}
-              </Radio>
-            </RadioGroup>
+              onChange={setAktion}
+              wahl={[
+                { id: "beilegen", text: k.beilegen },
+                { id: "ablehnung", text: k.ablehnungSenden, isDisabled: d.abgesendet },
+              ]}
+            />
 
             {aktion === "beilegen" && (
               <TextField value={bemerkung} onChange={setBemerkung} className="flex flex-col gap-1">
@@ -424,19 +411,12 @@ export function GehaltenEntscheiden({ g, onDone }: { g: GehalteneRechnung; onDon
       ) : (
         <>
           {angebot.length > 1 && (
-            <RadioGroup
-              aria-label={t.entscheidung.titel}
+            <Umschalter
+              label={t.entscheidung.titel}
               value={wahl}
               onChange={setWahl}
-              orientation="horizontal"
-              className="flex gap-2"
-            >
-              {angebot.map((x) => (
-                <Radio key={x.id} value={x.id} className={WAHL}>
-                  {x.verb}
-                </Radio>
-              ))}
-            </RadioGroup>
+              wahl={angebot.map((x) => ({ id: x.id, text: x.verb }))}
+            />
           )}
           {a && (
             <>

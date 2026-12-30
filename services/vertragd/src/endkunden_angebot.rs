@@ -129,10 +129,139 @@ pub fn pruefe(
     ))
 }
 
+/// What a customer's tariff switch asks of the offer it accepts.
+#[derive(Debug, Clone, Copy)]
+pub struct Wechsel<'a> {
+    pub lf_mp_id: &'a str,
+    pub sparte: &'a str,
+    pub malo_id: Option<&'a str>,
+    pub wirksamkeit: Date,
+}
+
+/// Check a customer's switch against the offer; the refusal is
+/// `(code, message)`.
+///
+/// The offer must price exactly this supply point: a price quoted for several
+/// is not one the customer can take for one of them.
+///
+/// # Errors
+///
+/// The first rule the switch breaks.
+pub fn pruefe_wechsel(
+    angebot: &EndkundenAngebot,
+    wechsel: Wechsel<'_>,
+    jetzt: OffsetDateTime,
+) -> Result<(), (&'static str, &'static str)> {
+    if angebot.lf_mp_id != wechsel.lf_mp_id {
+        return Err((
+            "offer_identity_mismatch",
+            "the offer belongs to another supplier",
+        ));
+    }
+    if angebot.sparte != wechsel.sparte {
+        return Err((
+            "offer_commodity_mismatch",
+            "the offer is for another commodity than the contract component",
+        ));
+    }
+    if wechsel.malo_id.is_none()
+        || !matches!(angebot.items.as_slice(), [p] if p.malo_id.as_deref() == wechsel.malo_id)
+    {
+        return Err((
+            "malo_id_abweichend",
+            "the offer does not price exactly this Marktlokation",
+        ));
+    }
+    if jetzt > angebot.gueltig_bis {
+        return Err(("angebot_abgelaufen", "the offer has expired"));
+    }
+    if wechsel.wirksamkeit <= mako_fristen::berlin_date(jetzt) {
+        return Err((
+            "effective_date_not_future",
+            "a tariff switch takes effect after today",
+        ));
+    }
+    if wechsel.wirksamkeit < angebot.lieferbeginn_fruehestens {
+        return Err((
+            "lieferbeginn_zu_frueh",
+            "the offer does not apply before its earliest start",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use time::macros::{date, datetime};
+
+    /// Each field a customer could bend is refused on its own.
+    #[test]
+    fn a_switch_takes_only_a_live_offer_for_its_own_supply_point_and_a_later_day() {
+        let mut offer = angebot();
+        offer.items.truncate(1);
+        offer.lieferbeginn_fruehestens = date!(2026 - 11 - 20);
+        offer.gueltig_bis = datetime!(2026-11-29 22:59 UTC);
+        let malo = offer.items[0].malo_id.clone();
+        let sparte = offer.sparte.clone();
+        let gut = Wechsel {
+            lf_mp_id: "9900000000001",
+            sparte: &sparte,
+            malo_id: malo.as_deref(),
+            wirksamkeit: date!(2026 - 12 - 01),
+        };
+        let jetzt = datetime!(2026-11-19 23:30 UTC); // 20.11. in Berlin
+        let code = |o: &EndkundenAngebot, w| pruefe_wechsel(o, w, jetzt).err().map(|(c, _)| c);
+        assert_eq!(code(&offer, gut), None);
+        for (w, expected) in [
+            (
+                Wechsel {
+                    lf_mp_id: "9900000000002",
+                    ..gut
+                },
+                "offer_identity_mismatch",
+            ),
+            (
+                Wechsel {
+                    sparte: "WAERME",
+                    ..gut
+                },
+                "offer_commodity_mismatch",
+            ),
+            (
+                Wechsel {
+                    malo_id: Some("51238696020"),
+                    ..gut
+                },
+                "malo_id_abweichend",
+            ),
+            (
+                Wechsel {
+                    malo_id: None,
+                    ..gut
+                },
+                "malo_id_abweichend",
+            ),
+            (
+                Wechsel {
+                    wirksamkeit: date!(2026 - 11 - 20),
+                    ..gut
+                },
+                "effective_date_not_future",
+            ),
+        ] {
+            assert_eq!(code(&offer, w), Some(expected), "{w:?}");
+        }
+        let mut later = offer.clone();
+        later.lieferbeginn_fruehestens = date!(2026 - 12 - 02);
+        assert_eq!(code(&later, gut), Some("lieferbeginn_zu_frueh"));
+        let mut expired = offer.clone();
+        expired.gueltig_bis = datetime!(2026-11-19 22:59 UTC);
+        assert_eq!(code(&expired, gut), Some("angebot_abgelaufen"));
+        let mut portfolio = offer.clone();
+        portfolio.items.push(offer.items[0].clone());
+        assert_eq!(code(&portfolio, gut), Some("malo_id_abweichend"));
+    }
 
     fn angebot() -> EndkundenAngebot {
         EndkundenAngebot {

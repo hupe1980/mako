@@ -38,6 +38,8 @@
 //!   refusal on purpose and `axum::Json` never had it; each use is listed in
 //!   [`LENIENT_USES`] or [`AXUM_JSON_USES`] with its reason, and a listed use
 //!   that is gone fails until its entry goes too.
+//! - **A body read as `serde_json::Value`.** It has no fields to refuse; each
+//!   use is listed in [`VALUE_BODY_USES`] with the check that refuses instead.
 //!
 //! The walk follows a body inwards — every struct field, every enum variant —
 //! through `services/` and the workspace crates under `crates/`, so a type is
@@ -107,6 +109,15 @@ const LENIENT_USES: &[(&str, &str, &str)] = &[(
     "SmgwTyp2Push",
     "BSI TR-03109 defines this payload, not mako — a conformant Smart-Meter-Gateway one \
      revision ahead must be read, not refused",
+)];
+
+/// Handler files that read a body as `serde_json::Value`, each with the check
+/// that refuses an unknown field in the type's place. Every one is a reviewed
+/// place: a listed file holds exactly one such body.
+const VALUE_BODY_USES: &[(&str, &str)] = &[(
+    "services/processd/src/feld/handlers.rs",
+    "the order's kind picks the shape, and `ergebnis::pruefen` holds the body against that \
+     kind's published JSON Schema, closed with `additionalProperties: false`",
 )];
 
 /// Every typed `axum::Json<T>` extraction — a body read by `serde` alone, with
@@ -205,7 +216,7 @@ pub fn run(workspace_root: &Path) -> bool {
     }
 
     let mut missing_deny = rule_one(&found_extractions, &files);
-    missing_deny.extend(value_bodies(&files));
+    missing_deny.extend(value_bodies(&files, VALUE_BODY_USES));
     let mut ungated = Vec::new();
     let mut escapes = Vec::new();
 
@@ -682,10 +693,12 @@ fn extractions(files: &[(String, String)]) -> Vec<Extraction> {
 /// Handler bodies extracted as `serde_json::Value`: a value has no fields, so
 /// the unknown-key refusal has nothing to refuse against, and a misspelt key
 /// is read as absent — agentd's run request, read that way, started every
-/// subscribing specialist when its `agent` was misspelt. A body is a type.
-fn value_bodies(files: &[(String, String)]) -> Vec<String> {
+/// subscribing specialist when its `agent` was misspelt. A body is a type, or
+/// its file is in `uses`; an entry whose body is gone fails too.
+fn value_bodies(files: &[(String, String)], uses: &[(&str, &str)]) -> Vec<String> {
     let mut out = Vec::new();
     for (rel, src) in files {
+        let mut allowed = usize::from(uses.iter().any(|(f, _)| f == rel));
         for (n, line) in src.lines().enumerate() {
             let squeezed: String = line.split_whitespace().collect();
             let untyped = [
@@ -700,13 +713,27 @@ fn value_bodies(files: &[(String, String)]) -> Vec<String> {
                     || squeezed.contains(&format!("):mako_service::{t}"))
                     || squeezed.contains(&format!("):axum::{t}"))
             });
-            if untyped {
+            if untyped && allowed > 0 {
+                allowed -= 1;
+            } else if untyped {
                 out.push(format!(
                     "{rel}:{}  a request body extracted as `serde_json::Value` — no field \
                      can be refused, so a misspelt one is read as absent; declare its type",
                     n + 1
                 ));
             }
+        }
+        if allowed > 0 {
+            out.push(format!(
+                "{rel}  listed in VALUE_BODY_USES, and no such body remains"
+            ));
+        }
+    }
+    for (f, _) in uses {
+        if !files.iter().any(|(rel, _)| rel == f) {
+            out.push(format!(
+                "{f}  listed in VALUE_BODY_USES, and no such file remains"
+            ));
         }
     }
     out
@@ -1457,10 +1484,18 @@ pub struct AlsoKept { pub b: u8 }
              async fn ok(Json(b): Json<RunRequest>) -> ApiResult<Json<Value>> {}\n"
                 .to_owned(),
         )];
-        let found = super::value_bodies(&files);
+        let found = super::value_bodies(&files, &[]);
         assert_eq!(found.len(), 2, "{found:#?}");
         assert!(found[0].starts_with("x.rs:1"));
         assert!(found[1].starts_with("x.rs:2"));
+
+        // A listing covers one body, and outlives neither it nor its file.
+        let found = super::value_bodies(&files, &[("x.rs", "reason")]);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].starts_with("x.rs:2"));
+        let typed = vec![("x.rs".to_owned(), "async fn ok() {}\n".to_owned())];
+        assert_eq!(super::value_bodies(&typed, &[("x.rs", "reason")]).len(), 1);
+        assert_eq!(super::value_bodies(&[], &[("x.rs", "reason")]).len(), 1);
     }
 
     #[test]

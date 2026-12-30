@@ -2587,6 +2587,34 @@ async fn a_combined_deployment_sends_the_zuordnungsmeldung_as_its_nb() {
     assert_eq!(messages[0].1["sender"], "9900077000006");
 }
 
+/// The response is recorded after the command commits, so a crash in between
+/// leaves a retry with no record. It must meet the first attempt's process: a
+/// second one would send the market message twice.
+#[tokio::test]
+async fn a_retry_whose_record_was_lost_meets_its_own_process() {
+    let state = state_for(&["NB"]).await;
+    let payload = serde_json::json!({"malo_id":"51238696012","empfaenger_mp_id":PARTNER_MP_ID,
+        "transaktionsgrund":"ZD9","process_date":"20261201"});
+    let run = |key: &'static str| {
+        super::idempotency::in_request(
+            "tenant",
+            key,
+            "fingerprint",
+            dispatch_command(
+                &state,
+                mako_engine::envelope::Akteur::System,
+                "gpke.zuordnung.beenden",
+                &payload,
+            ),
+        )
+    };
+    run("k1").await.unwrap();
+    run("k1").await.unwrap();
+    assert_eq!(outbox(&state, "UTILMD").await.len(), 1);
+    run("k2").await.unwrap();
+    assert_eq!(outbox(&state, "UTILMD").await.len(), 2, "another request");
+}
+
 /// Render an outbox entry as `own` would send it and require the result to
 /// pass its AHB column.
 fn render_ahb_valid(msg: &mako_engine::outbox::OutboxMessage, own: &str, role: &str) -> String {

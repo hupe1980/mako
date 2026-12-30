@@ -247,6 +247,9 @@ The API-Webdienste stay limited to the Anwendungsfälle **MaLo-Ident** and
 Anwendungsfälle of the MaBiS-Hub Festlegung (BK6-24-210-1) are specified in
 EDIFACT, not as new APIs.
 
+From 01.04.2027 an API-Webdienst of the Marktkommunikation Strom needs no AS4
+(BK6-24-210-1 Tz. 8 and 9 e, S. 4).
+
 `EDI-Energy/api-electricity` carries a `2.0.0` tag that adds new process APIs,
 `locationBundle` and `calculationFormula` among them. No Mitteilung makes it
 binding, and `energy-api` does not implement it.

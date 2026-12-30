@@ -49,7 +49,7 @@ const freigabe = {
   pid: 44001,
   malo_id: "51238696012",
   marktrolle: "NB",
-  grund: "Anmeldung eines verbundenen Lieferanten",
+  grund: { code: "affiliate_held", params: { supplier: "9900077000006" } },
   art: "gehalten",
   antwort: { code: "E15", ebd: "E_0623", bedeutung: "Zustimmung" },
   codes_freigeben: null,
@@ -106,7 +106,7 @@ function stub(
     marketRefusal?: boolean;
     selection?: Probe["selection"];
     entscheidung?: Response;
-    grund?: string;
+    grund?: ReturnType<typeof grundAus>;
     trancheReview?: unknown;
     rehearsalRefusal?: { code: string; text: string };
   } = {},
@@ -185,8 +185,7 @@ function stub(
                     }
                   : freigabe,
               ],
-              count: 1,
-              saturated: false,
+              gesamt: 1,
             },
           };
         else if (m.params.name === "rehearse_decision")
@@ -212,6 +211,12 @@ function stub(
   );
 }
 
+/** A `grund` as processd writes it, from its code and finding. */
+function grundAus(raw: string) {
+  const [code, finding] = raw.split(": ");
+  return { code, params: {}, finding };
+}
+
 describe("a Freigabe's rendering", () => {
   it.each([
     [
@@ -224,11 +229,11 @@ describe("a Freigabe's rendering", () => {
     ],
     [
       "tranche_assignment_unresolved: Resolve the existing Tranche.",
-      "Prüfe, welcher Marktlokation die Tranche zum Zuordnungsbeginn gehört und wie groß ihr Anteil ist.",
+      "Prüf, welcher Marktlokation die Tranche zum Zuordnungsbeginn gehört und wie groß ihr Anteil ist.",
     ],
     [
       "supplier_end_unresolved: The reported end cannot be confirmed.",
-      "Prüfe das Lieferende des bisherigen Lieferanten, den Eingang seiner Antwort, den Transaktionsgrund und die Messeinrichtung, bevor du die Anmeldung bestätigst.",
+      "Prüf das Lieferende des bisherigen Lieferanten und seine Antwort, bevor du die Anmeldung bestätigst.",
     ],
     [
       "tranche_percentage_unresolved: Resolve the Tranchengröße of the Anmeldung.",
@@ -236,14 +241,14 @@ describe("a Freigabe's rendering", () => {
     ],
     [
       "tranche_notice_roster: Review all incumbent suppliers and their shares together.",
-      "Prüfe die Anteile aller bisherigen Lieferanten. Für diese gemeinsame Information ist die Übermittlung der Anteile im Format ungeklärt.",
+      "Prüf die Anteile aller bisherigen Lieferanten. Für diese gemeinsame Information ist die Übermittlung der Anteile im Format ungeklärt.",
     ],
     [
       "tranche_competing_registration: Another Anmeldung is pending on this MaLo.",
-      "Prüfe die weitere offene Anmeldung auf dieser Marktlokation, bevor du über die neue Tranche entscheidest.",
+      "Prüf die weitere offene Anmeldung auf dieser Marktlokation, bevor du über die neue Tranche entscheidest.",
     ],
   ])("localizes the supplier finding and discloses its evidence: %s", async (raw, sentence) => {
-    stub([], null, { grund: raw });
+    stub([], null, { grund: grundAus(raw) });
     await open("/freigaben");
     expect(await screen.findByRole("heading", { name: sentence })).toBeTruthy();
     const details = screen.getByText(raw).closest("details");
@@ -255,7 +260,7 @@ describe("a Freigabe's rendering", () => {
 
   it("shows each dated share held by one incumbent on the originating Anmeldung", async () => {
     stub([], null, {
-      grund: "tranche_notice_roster: Joint Information needs the confirmed shares.",
+      grund: grundAus("tranche_notice_roster: Joint Information needs the confirmed shares."),
       trancheReview: {
         application_reference: "VG-987",
         effective_date: "2031-02-01",
@@ -290,7 +295,7 @@ describe("a Freigabe's rendering", () => {
 
   it("keeps an ambiguous supplier assignment and its evidence visible across a language change", async () => {
     const raw = "supplier_assignment_ambiguous: More than one incumbent on the assignment date.";
-    stub([], null, { grund: raw });
+    stub([], null, { grund: grundAus(raw) });
     await open("/freigaben");
     expect(await screen.findByRole("heading", { name: /Klär, welcher Lieferant/ })).toBeTruthy();
     await ladeSprache("en");

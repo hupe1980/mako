@@ -6,4 +6,5 @@ mod authorization_guard;
 mod demo_config;
 mod nachrechnen_page;
 mod openapi_coverage;
+mod own_supply;
 mod upstream_failure;

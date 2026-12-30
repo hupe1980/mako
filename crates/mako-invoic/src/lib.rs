@@ -53,17 +53,14 @@
 #![forbid(unsafe_code)]
 
 use rust_decimal::RoundingStrategy;
-use std::collections::HashMap;
 use std::marker::PhantomData;
 
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::types::Pruefidentifikator;
 use mako_engine::{
-    envelope::EventEnvelope,
     error::WorkflowError,
     ids::DeadlineId,
     outbox::PendingOutbox,
-    projection::Projection,
     types::{MarktpartnerCode, MessageRef},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
@@ -1679,96 +1676,6 @@ fn completion_outbox<F: InvoicFamily>(
         obj.insert("reason".to_owned(), serde_json::json!(reason));
     }
     PendingOutbox::new("ProcessCompleted", "", payload)
-}
-
-// ── Read-model projection ─────────────────────────────────────────────────────
-
-/// Read-model record for a single billing process stream.
-#[derive(Debug)]
-pub struct InvoicRecord {
-    /// Current lifecycle status label.
-    pub status: &'static str,
-    /// BDEW Prüfidentifikator, once an invoice has been received or sent.
-    pub pruefidentifikator: Option<Pruefidentifikator>,
-    /// Total events processed for this stream.
-    pub event_count: usize,
-}
-
-impl Default for InvoicRecord {
-    fn default() -> Self {
-        Self {
-            status: "New",
-            pruefidentifikator: None,
-            event_count: 0,
-        }
-    }
-}
-
-/// In-process read model tracking billing process streams.
-#[derive(Debug, Default)]
-pub struct InvoicProjection {
-    /// All known billing process records keyed by stream ID.
-    pub records: HashMap<String, InvoicRecord>,
-    /// Sequence number of the last event applied.
-    pub last_seq: u64,
-}
-
-impl Projection for InvoicProjection {
-    fn name(&self) -> &'static str {
-        "InvoicProjection"
-    }
-
-    fn handle_event(&mut self, envelope: &EventEnvelope) {
-        self.last_seq = self.last_seq.max(envelope.sequence_number);
-
-        let record = self
-            .records
-            .entry(envelope.stream_id.as_str().to_owned())
-            .or_default();
-        record.event_count += 1;
-
-        let Ok(event) = envelope.decode::<InvoicEvent>() else {
-            return;
-        };
-
-        match event {
-            InvoicEvent::InvoicReceived {
-                pruefidentifikator, ..
-            } => {
-                record.status = "InvoicReceived";
-                record.pruefidentifikator = Some(pruefidentifikator);
-            }
-            InvoicEvent::ValidationPassed { .. } => record.status = "ValidationPassed",
-            InvoicEvent::InvoiceSettled { .. } => record.status = "Settled",
-            InvoicEvent::InvoiceDisputed { .. } => record.status = "Disputed",
-            InvoicEvent::Rejected { .. } => record.status = "Rejected",
-            InvoicEvent::DeadlineExpired { .. } => record.status = "FristAbgelaufen",
-            InvoicEvent::InvoicSent {
-                pruefidentifikator, ..
-            } => {
-                record.status = "InvoicSent";
-                record.pruefidentifikator = Some(pruefidentifikator);
-            }
-            InvoicEvent::RemadvReceived { is_confirmed, .. } => {
-                record.status = if is_confirmed {
-                    "PaymentConfirmed"
-                } else {
-                    "PaymentDisputed"
-                };
-            }
-            InvoicEvent::InvoiceCancelled { .. } => record.status = "Cancelled",
-            InvoicEvent::CorrectnessNoticeSent { .. } => record.status = "CorrectnessNoticeSent",
-            InvoicEvent::ComdisAbLehnungReceived { .. } => record.status = "ComdisRejected",
-        }
-    }
-
-    fn last_sequence(&self) -> Option<u64> {
-        if self.last_seq == 0 {
-            None
-        } else {
-            Some(self.last_seq)
-        }
-    }
 }
 
 #[cfg(test)]

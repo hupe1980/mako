@@ -30,6 +30,26 @@ pub enum EdmError {
         to: String,
     },
 
+    /// A billable interval runs across an edge of the requested period.
+    ///
+    /// Its energy belongs to both sides in a proportion no reading states, and
+    /// edmd holds no Standardlastprofil values to delimit it with. § 118 Abs. 55
+    /// Satz 5 EnWG rules out a split by days: „dabei sind jahreszeitliche
+    /// Verbrauchsschwankungen auf der Grundlage der maßgeblichen Erfahrungswerte
+    /// angemessen zu berücksichtigen" (BGBl. 2026 I Nr. 393, Art. 17). Answering
+    /// with the whole value bills one side for the other's energy.
+    #[error(
+        "MaLo {malo_id}: the interval {interval_from} – {interval_to} crosses an edge of the \
+         period {period_from}..{period_to}, and no reading divides it"
+    )]
+    IntervalCrossesPeriod {
+        malo_id: String,
+        interval_from: time::OffsetDateTime,
+        interval_to: time::OffsetDateTime,
+        period_from: time::Date,
+        period_to: time::Date,
+    },
+
     /// The store **refused** the write, and the same write will always be
     /// refused.
     ///
@@ -76,6 +96,7 @@ impl EdmError {
             | Self::MaloNotFound { .. }
             | Self::InvalidMaloId { .. }
             | Self::NoData { .. }
+            | Self::IntervalCrossesPeriod { .. }
             | Self::Internal(_) => false,
         }
     }

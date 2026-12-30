@@ -22,7 +22,7 @@
   - region "Wartet auf deine Entscheidung":
     - heading "Wartet auf deine Entscheidung" [level=2]
     - paragraph:
-      - text: Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05)
+      - text: Der Lieferant 9900077000006 gehört zum eigenen Unternehmen. Entscheide wie bei jedem anderen.
       - 'button "Quelle: E_0623"': E_0623
     - time: "Frist: in 1 Tag"
     - button "Entscheiden"

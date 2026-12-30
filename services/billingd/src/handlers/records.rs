@@ -121,10 +121,12 @@ pub async fn list_records(
         &cfg.tenant,
         &crate::pg::RecordFilter {
             malo_id: q.malo_id.as_deref(),
+            vertrags_nr: q.vertrags_nr.as_deref(),
             lf_mp_id: q.lf_mp_id.as_deref(),
             outcome: q.outcome.as_deref(),
             category: q.category.as_deref(),
             is_correction: q.is_correction,
+            issued: q.issued,
             // Clamped at both ends: `min` alone let `?limit=-1` through to
             // `LIMIT -1`, which PostgreSQL rejects — a 500 for a request the
             // API should simply have bounded.
@@ -139,12 +141,16 @@ pub async fn list_records(
 #[into_params(parameter_in = Query)]
 pub struct RecordsQuery {
     pub malo_id: Option<String>,
+    /// vertragd's contract number: one customer's invoices at a Marktlokation.
+    pub vertrags_nr: Option<String>,
     pub lf_mp_id: Option<String>,
     pub outcome: Option<String>,
     /// One category — `VPP`, `SAMMEL`, `STROM`, …
     pub category: Option<String>,
     /// `true` = only Storno/Korrektur rows, `false` = only originals.
     pub is_correction: Option<bool>,
+    /// `true` = only invoices issued to the customer, `false` = only withheld ones.
+    pub issued: Option<bool>,
     pub limit: Option<i64>,
 }
 

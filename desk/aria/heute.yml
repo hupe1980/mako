@@ -9,7 +9,13 @@
           - /url: /freigaben
       - listitem:
         - link "Klärfälle nichts offen 0":
-          - /url: /heute?quelle=klaerfaelle
+          - /url: /klaerfaelle
+      - listitem:
+        - link "Sperraufträge älteste vom 26.10.2026 2":
+          - /url: /heute?quelle=sperrauftraege
+      - listitem:
+        - link "Feldaufträge nichts offen 0":
+          - /url: /heute?quelle=feldauftraege
       - listitem:
         - link "Gehaltene Rechnungen nichts offen 0":
           - /url: /heute?quelle=gehalten
@@ -17,17 +23,25 @@
         - link "Korrekturbedarf nichts offen 0":
           - /url: /heute?quelle=korrekturbedarf
       - listitem:
-        - link "Anlagen nicht abgerechnet nichts offen 0":
+        - link "Anlagen prüfen nichts offen 0":
           - /url: /heute?quelle=anlagen
-  - region "Nächste 7 Tage 1":
-    - heading "Nächste 7 Tage 1" [level=2]
+  - region "Nächste 7 Tage 3":
+    - heading "Nächste 7 Tage 3" [level=2]
     - list "Nächste 7 Tage":
       - listitem:
-        - 'button "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05) 51238696012 · PID 55001 · Antwort offen Frist: in 1 Tag entscheiden"':
-          - text: Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05) 51238696012 · PID 55001 · Antwort offen
+        - 'button "Der Lieferant 9900077000006 gehört zum eigenen Unternehmen. Entscheide wie bei jedem anderen. 51238696012 · PID 55001 · Antwort offen Frist: in 1 Tag entscheiden"':
+          - text: Der Lieferant 9900077000006 gehört zum eigenen Unternehmen. Entscheide wie bei jedem anderen. 51238696012 · PID 55001 · Antwort offen
           - time: "Frist: in 1 Tag"
           - text: entscheiden
         - button "Warum?"
+      - listitem:
+        - 'button "Stornierung beantworten 41203768152 · Strom · Lieferant 9900357000004 Frist: in 2 Tagen"':
+          - text: Stornierung beantworten 41203768152 · Strom · Lieferant 9900357000004
+          - time: "Frist: in 2 Tagen"
+      - listitem:
+        - 'button "Sperrauftrag beantworten 51238696012 · Strom · Lieferant 9900357000004 Frist: in 3 Tagen"':
+          - text: Sperrauftrag beantworten 51238696012 · Strom · Lieferant 9900357000004
+          - time: "Frist: in 3 Tagen"
   - region "Fragen zu 51238696012":
     - heading "Fragen zu 51238696012" [level=2]
     - region "Fragen":

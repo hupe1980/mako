@@ -1,0 +1,11 @@
+- main:
+  - 'button "Rolle: Lieferant. Rolle wechseln"': Lieferant
+  - button "Suchen oder Befehl ⌘K"
+  - heading "Klärfälle" [level=1]
+  - paragraph: Abgelehnte und gescheiterte Nachrichten. Oben steht, was zuerst fällig ist.
+  - region "Offene Klärfälle":
+    - heading "Offene Klärfälle" [level=2]
+    - list "Offene Klärfälle":
+      - listitem:
+        - link "Z29 aus ERC — kein Wortlaut im Klärfall hinterlegt 9900357000004 · UTILMD-LF-DEMO-94ad6c92286647b48aae62190f551472 · Korrigieren und neu senden keine Frist":
+          - /url: /klaerfall/4f7a8612-46e8-4587-a05a-44263d5d1ebf

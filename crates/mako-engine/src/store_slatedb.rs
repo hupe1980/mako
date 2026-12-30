@@ -21,22 +21,25 @@
 //! ib/{inbox_key}                  →  ""                     [inbox dedup sentinel]
 //! it/{ts_nanos:016x}/{nonce_uuid} →  "{inbox_key}"          [inbox time index for TTL purge]
 //! dr/{ts_nanos:016x}/{uuid}       →  JSON(DeadLetterRecord) [durable dead-letter queue]
-//! cp/{projection_name}/{stream_id} →  u64 LE                         [projection cursor per stream]
 //! ```
 //!
 //! # Atomicity
 //!
-//! [`AtomicAppend::append`] and all counter-maintaining outbox/deadline/registry writes use
-//! **Serializable Snapshot Isolation (SSI)** transactions
+//! [`AtomicAppend::append`] and every outbox or deadline write that reads before
+//! it writes use **Serializable Snapshot Isolation (SSI)** transactions
 //! (`IsolationLevel::SerializableSnapshot`). SSI is pinned explicitly — never
 //! `IsolationLevel::default()` — so an upstream SlateDB change to its default
 //! cannot silently degrade write isolation.
 //!
-//! SSI detects write-write conflicts on shared keys (e.g. `sv/{stream_id}`,
-//! `_count/om`, `_count/dl`, `_count/pr`). When two concurrent writers race,
-//! the second commit is rejected with `ErrorKind::Transaction`, mapped to
+//! SSI detects write-write conflicts on a shared key such as
+//! `sv/{stream_id}`. When two appends to one stream race, the second commit is
+//! rejected with `ErrorKind::Transaction`, mapped to
 //! [`EngineError::VersionConflict`] — no TOCTOU window between the version
 //! check and the write, which a blind `get → check → WriteBatch::write` has.
+//!
+//! No key is shared between unrelated writes. A stored counter would be one:
+//! every append would then conflict with every delivery, and a message that
+//! must be answered would be lost to a race it has no part in.
 //!
 //! # Opening
 //!
@@ -129,68 +132,22 @@ fn sn_key(stream_id: &StreamId) -> String {
     format!("sn/{stream_id}")
 }
 
-/// Checkpoint cursor key: `cp/{name}/{stream_id}` → u64 LE (8 bytes).
-///
-/// One entry per (projection, stream) pair. Stored as raw little-endian u64
-/// rather than JSON so per-stream reads/writes are O(1) and the entire
-/// checkpoint for `n` streams requires only `n × (key_len + 8)` bytes, with
-/// no JSON serialisation overhead.
-fn cp_cursor_key(name: &str, stream_id: &StreamId) -> String {
-    format!("cp/{name}/{stream_id}")
-}
-
-/// Exclusive upper bound for all cursor keys belonging to projection `name`.
-///
-/// Key prefix is `cp/{name}/`; `'/'` is `0x2F` and `'0'` is `0x30`, so
-/// `cp/{name}0` sorts strictly after every `cp/{name}/…` key — giving a
-/// precise half-open range `[cp/{name}/, cp/{name}0)` for a prefix scan.
-fn cp_prefix_end(name: &str) -> String {
-    format!("cp/{name}0")
-}
-
 fn om_key(id: &OutboxMessageId) -> String {
     format!("om/{id}")
 }
 
-/// Counter key for the number of pending outbox messages.
+/// Count the keys under `prefix`.
 ///
-/// Stored as 8-byte little-endian u64. Updated atomically in every
-/// [`OutboxStore::enqueue`] and [`OutboxStore::acknowledge`] call.
-const OM_COUNT_KEY: &[u8] = b"_count/om";
-
-/// Read the `_count/om` counter within an in-progress transaction.
-async fn read_om_count_txn(txn: &slatedb::DbTransaction) -> Result<u64, EngineError> {
-    match txn.get(OM_COUNT_KEY).await.map_err(to_outbox_err)? {
-        None => Ok(0), // counter not yet written — store is empty, expected on first enqueue
-        Some(bytes) if bytes.len() == 8 => Ok(u64::from_le_bytes(bytes[..8].try_into().unwrap())),
-        Some(bytes) => {
-            // Wrong byte length: the counter key exists but is not a valid u64.
-            // This indicates a corrupt write or schema mismatch. Return an
-            // explicit error rather than silently zeroing the count, which would
-            // cause the OutboxWorker to stop seeing pending messages.
-            Err(EngineError::store(format!(
-                "_count/om corrupt: expected 8-byte little-endian u64, got {} bytes",
-                bytes.len()
-            )))
-        }
+/// A scan, not a stored counter: a counter is one key every write of its kind
+/// touches, so unrelated transactions conflict on it and lose their work. Only
+/// the metrics page and tests ask.
+async fn count_keys(db: &Db, prefix: &[u8]) -> Result<usize, slatedb::Error> {
+    let mut iter = db.scan_prefix(prefix, ..).await?;
+    let mut count = 0;
+    while iter.next().await?.is_some() {
+        count += 1;
     }
-}
-
-/// Read the `_count/om` counter directly from the store (no transaction).
-async fn read_om_count(db: &Db) -> Result<u64, EngineError> {
-    match db.get(OM_COUNT_KEY).await.map_err(to_outbox_err)? {
-        None => Ok(0), // counter not yet written — store is empty
-        Some(bytes) if bytes.len() == 8 => Ok(u64::from_le_bytes(bytes[..8].try_into().unwrap())),
-        Some(bytes) => {
-            // Wrong byte length: counter is corrupt. Return an error rather
-            // than silently returning 0, which would stop the OutboxWorker from
-            // delivering pending messages and cause silent message loss.
-            Err(EngineError::store(format!(
-                "_count/om corrupt: expected 8-byte little-endian u64, got {} bytes",
-                bytes.len()
-            )))
-        }
-    }
+    Ok(count)
 }
 
 /// Time-index key: `ot/{unix_nanos_u64:016x}/{message_id}`.
@@ -325,7 +282,7 @@ fn slatedb_error_kind_str(e: &slatedb::Error) -> &'static str {
 /// |---|---|---|
 /// | `Unavailable` | **yes** | Momentary S3 / GCS 503; will self-resolve |
 /// | `Closed(_)`   | **yes** | Database closing during graceful shutdown |
-/// | `Transaction` | no | Optimistic conflict → caller uses retry with reload |
+/// | `Transaction` | **yes** | Nothing was written; the same call on a fresh snapshot can succeed. A stream append reports it as `VersionConflict` instead |
 /// | `Data`        | no | Checksum / corruption — retrying only makes it worse |
 /// | `Invalid`     | no | API misuse — permanent until code is fixed |
 /// | `Internal`    | no | SlateDB bug — treat as permanent, alert operator |
@@ -338,7 +295,10 @@ fn slatedb_error_kind_str(e: &slatedb::Error) -> &'static str {
 /// [`EngineError::is_transient`]: crate::error::EngineError::is_transient
 pub(crate) fn slatedb_error_is_transient(e: &slatedb::Error) -> bool {
     use slatedb::ErrorKind;
-    matches!(e.kind(), ErrorKind::Unavailable | ErrorKind::Closed(_))
+    matches!(
+        e.kind(),
+        ErrorKind::Unavailable | ErrorKind::Closed(_) | ErrorKind::Transaction
+    )
 }
 
 #[expect(
@@ -764,10 +724,6 @@ impl SlateDbStore {
         }
 
         if !messages.is_empty() {
-            let current_count = read_om_count_txn(&txn).await?;
-            let new_count = current_count + messages.len() as u64;
-            txn.put(OM_COUNT_KEY, new_count.to_le_bytes().as_slice())
-                .map_err(to_outbox_err)?;
             write_outbox_entries_txn(&txn, messages)?;
         }
 
@@ -819,10 +775,6 @@ impl SlateDbStore {
         {
             return Ok(existing.as_ref() == binding);
         }
-        let count = read_om_count_txn(&transaction).await?;
-        transaction
-            .put(OM_COUNT_KEY, (count + 1).to_le_bytes().as_slice())
-            .map_err(to_outbox_err)?;
         write_outbox_entries_txn(&transaction, std::slice::from_ref(notice))?;
         transaction
             .put(key.as_bytes(), binding)
@@ -869,7 +821,7 @@ impl SlateDbStore {
     // The namespace prefix is enforced structurally via [`KvNamespace`] so
     // callers cannot accidentally escape into the engine's reserved key space
     // (`e/`, `sv/`, `si/`, `om/`, `ot/`, `dl/`, `dt/`, `pr/`, `ib/`, `it/`,
-    // `dr/`, `cp/`).
+    // `dr/`).
 
     /// Read a raw byte blob by `(namespace, suffix)`. Returns `Ok(None)` when the key is absent.
     ///
@@ -1111,7 +1063,7 @@ pub type KvEntry<'a> = (KvNamespace, &'a str, Option<&'a [u8]>);
 ///
 /// Prevents accidental writes to the engine's reserved key prefixes
 /// (`e/`, `sv/`, `si/`, `om/`, `ot/`, `dl/`, `dt/`, `pr/`, `ib/`, `it/`,
-/// `dr/`, `cp/`) by requiring callers to declare their prefix as a typed
+/// `dr/`) by requiring callers to declare their prefix as a typed
 /// constant rather than an inline `&str`.
 ///
 /// ## Conventions
@@ -1371,110 +1323,6 @@ impl EventStore for SlateDbStore {
         }
         Ok(streams)
     }
-
-    /// Paginated stream scan — native cursor-based implementation avoids
-    /// materialising the full `si/` key space.
-    ///
-    /// Uses the `si/{prefix}{cursor_exclusive}` scan start position so the
-    /// underlying SlateDB scan begins at the right lexicographic position,
-    /// reading at most `limit` entries without loading the rest of the index.
-    async fn list_streams_page(
-        &self,
-        prefix: Option<&str>,
-        cursor: Option<&StreamId>,
-        limit: usize,
-    ) -> Result<Vec<StreamId>, EngineError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-
-        let si_prefix = match prefix {
-            Some(p) => format!("si/{p}"),
-            None => "si/".to_string(),
-        };
-
-        // Determine the scan start key. When a cursor is provided, we advance
-        // one byte beyond the cursor key to get an exclusive start (since
-        // SlateDB's scan_range is inclusive on the left bound).
-        //
-        // We construct the exclusive start by appending a null byte (0x00) to
-        // the cursor key — this is lexicographically the smallest key that sorts
-        // strictly after the cursor key in a UTF-8 / ASCII stream-ID space.
-        let start_key: Vec<u8> = match cursor {
-            None => si_prefix.as_bytes().to_vec(),
-            Some(c) => {
-                let mut key = format!("si/{}{}", prefix.unwrap_or(""), c.as_str()).into_bytes();
-                key.push(0x00); // exclusive: smallest key > cursor
-                key
-            }
-        };
-
-        // End key is the exclusive upper bound: `si/{prefix}` with the last
-        // character incremented so the scan stops at the prefix boundary.
-        // Build it by incrementing the last byte of the prefix — this gives the
-        // correct lexicographic upper bound even for non-ASCII prefixes.
-        let end_key: Option<Vec<u8>> = {
-            let mut upper = si_prefix.into_bytes();
-            // Find the last byte and increment; if overflow, pop and carry.
-            let mut carried = true;
-            while carried {
-                if let Some(last) = upper.last_mut() {
-                    if *last == u8::MAX {
-                        upper.pop();
-                    } else {
-                        *last += 1;
-                        carried = false;
-                    }
-                } else {
-                    // All bytes overflowed → scan to end of key space.
-                    carried = false;
-                }
-            }
-            if upper.is_empty() {
-                None // scan to end of entire key space
-            } else {
-                Some(upper)
-            }
-        };
-
-        let mut iter = match end_key {
-            Some(end) => self
-                .db
-                .scan(start_key.as_slice()..end.as_slice())
-                .await
-                .map_err(to_store_err)?,
-            None => self
-                .db
-                .scan(start_key.as_slice()..)
-                .await
-                .map_err(to_store_err)?,
-        };
-
-        let si_prefix_str = match prefix {
-            Some(p) => format!("si/{p}"),
-            None => "si/".to_string(),
-        };
-        let mut streams = Vec::with_capacity(limit);
-        while streams.len() < limit {
-            match iter.next().await.map_err(to_store_err)? {
-                None => break,
-                Some(kv) => {
-                    let key = std::str::from_utf8(&kv.key)
-                        .map_err(|e| EngineError::store(e.to_string()))?;
-                    if let Some(stream_id_str) = key.strip_prefix(&si_prefix_str) {
-                        // Skip empty suffixes (guard for malformed keys).
-                        if !stream_id_str.is_empty() {
-                            streams.push(
-                                StreamId::try_new(stream_id_str)
-                                    .map_err(|e| EngineError::store(e.to_string()))?,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        Ok(streams)
-    }
 }
 
 // ── AtomicAppend impl ─────────────────────────────────────────────────────────
@@ -1501,7 +1349,7 @@ async fn claim_protocol_receipt(
     Ok(true)
 }
 
-/// Register `deadlines` inside `txn`, keeping the `_count/dl` counter in step.
+/// Register `deadlines` inside `txn`.
 async fn write_deadlines_txn(
     txn: &slatedb::DbTransaction,
     deadlines: &[Deadline],
@@ -1509,36 +1357,28 @@ async fn write_deadlines_txn(
     if deadlines.is_empty() {
         return Ok(());
     }
-    let mut added = 0u64;
     for deadline in deadlines {
         let payload =
             serde_json::to_vec(deadline).map_err(|e| EngineError::deadline(e.to_string()))?;
         let dl_k = dl_key(&deadline.deadline_id());
-        let time_key = dt_key(deadline.due_at(), &deadline.deadline_id());
+        let time_key = dt_key(deadline.fires_at(), &deadline.deadline_id());
         let stream_key = ds_key(deadline.stream_id(), &deadline.deadline_id());
         if let Some(bytes) = txn.get(dl_k.as_bytes()).await.map_err(to_deadline_err)? {
             let previous: Deadline =
                 serde_json::from_slice(&bytes).map_err(|e| EngineError::deadline(e.to_string()))?;
-            if previous.due_at() != deadline.due_at() {
-                txn.delete(dt_key(previous.due_at(), &previous.deadline_id()).as_bytes())
+            if previous.fires_at() != deadline.fires_at() {
+                txn.delete(dt_key(previous.fires_at(), &previous.deadline_id()).as_bytes())
                     .map_err(to_deadline_err)?;
             }
             if previous.stream_id() != deadline.stream_id() {
                 txn.delete(ds_key(previous.stream_id(), &previous.deadline_id()).as_bytes())
                     .map_err(to_deadline_err)?;
             }
-        } else {
-            added += 1;
         }
         txn.put(dl_k.as_bytes(), payload.as_slice())
             .map_err(to_deadline_err)?;
         txn.put(time_key.as_bytes(), b"").map_err(to_deadline_err)?;
         txn.put(stream_key.as_bytes(), b"")
-            .map_err(to_deadline_err)?;
-    }
-    if added > 0 {
-        let count = read_dl_count_txn(txn).await?;
-        txn.put(DL_COUNT_KEY, (count + added).to_le_bytes().as_slice())
             .map_err(to_deadline_err)?;
     }
     Ok(())
@@ -1593,10 +1433,6 @@ impl AtomicAppend for SlateDbStore {
             .map(|p| crate::outbox::materialise(p, stream_id, &envelopes, now))
             .collect();
         if !messages.is_empty() {
-            let current_count = read_om_count_txn(&txn).await?;
-            let new_count = current_count + messages.len() as u64;
-            txn.put(OM_COUNT_KEY, new_count.to_le_bytes().as_slice())
-                .map_err(to_outbox_err)?;
             write_outbox_entries_txn(&txn, &messages)?;
         }
 
@@ -1628,99 +1464,11 @@ impl AtomicAppend for SlateDbStore {
     }
 }
 
-impl crate::projection::ProjectionCheckpointStore for SlateDbStore {
-    /// Load the checkpoint for `name` from per-stream cursor keys.
-    ///
-    /// Scans the prefix `cp/{name}/` and reconstructs a
-    /// [`crate::projection::GlobalProjectionCheckpoint`] from the individual u64 LE cursor
-    /// values.  Returns an empty checkpoint (all cursors zero) when no keys
-    /// exist under the prefix yet, triggering a full replay from the
-    /// beginning.
-    async fn load_projection_checkpoint(
-        &self,
-        name: &str,
-    ) -> Result<crate::projection::GlobalProjectionCheckpoint, EngineError> {
-        let prefix = format!("cp/{name}/");
-        let end = cp_prefix_end(name);
-        let mut iter = self
-            .db
-            .scan(prefix.as_bytes()..end.as_bytes())
-            .await
-            .map_err(to_store_err)?;
-        let mut cp = crate::projection::GlobalProjectionCheckpoint::new();
-        while let Some(kv) = iter.next().await.map_err(to_store_err)? {
-            let key_str = std::str::from_utf8(&kv.key)
-                .map_err(|e| EngineError::store(format!("checkpoint key utf8: {e}")))?;
-            let stream_id_str = key_str.strip_prefix(&prefix).ok_or_else(|| {
-                EngineError::store(format!("unexpected checkpoint key: {key_str}"))
-            })?;
-            if kv.value.len() != 8 {
-                return Err(EngineError::store(format!(
-                    "checkpoint cursor for '{key_str}' is {} bytes, expected 8",
-                    kv.value.len()
-                )));
-            }
-            let seq = u64::from_le_bytes(kv.value[..8].try_into().unwrap());
-            cp.advance(&StreamId::new(stream_id_str), seq);
-        }
-        Ok(cp)
-    }
-
-    /// Persist all cursors from `checkpoint` as individual per-stream keys.
-    ///
-    /// Writes the full set of cursors in a single `WriteBatch` so the
-    /// operation is atomic — readers either see the previous generation or
-    /// the new one, never a partial mix.
-    async fn save_projection_checkpoint(
-        &self,
-        name: &str,
-        checkpoint: &crate::projection::GlobalProjectionCheckpoint,
-    ) -> Result<(), EngineError> {
-        let mut batch = WriteBatch::new();
-        for (stream_id, &seq) in &checkpoint.cursors {
-            let key = cp_cursor_key(name, stream_id);
-            batch.put(key.as_bytes(), seq.to_le_bytes().as_slice());
-        }
-        write_durable(&self.db, batch).await.map_err(to_store_err)?;
-        Ok(())
-    }
-
-    /// Write only the cursors that advanced since `previous`.
-    ///
-    /// For deployments with tens of thousands of streams this is O(changed)
-    /// instead of O(total), avoiding redundant writes on every catch-up cycle
-    /// when only a handful of streams received new events.
-    async fn advance_projection_cursors(
-        &self,
-        name: &str,
-        previous: &crate::projection::GlobalProjectionCheckpoint,
-        current: &crate::projection::GlobalProjectionCheckpoint,
-    ) -> Result<(), EngineError> {
-        let mut batch = WriteBatch::new();
-        for (stream_id, &seq) in &current.cursors {
-            if seq > previous.cursor_for(stream_id) {
-                let key = cp_cursor_key(name, stream_id);
-                batch.put(key.as_bytes(), seq.to_le_bytes().as_slice());
-            }
-        }
-        // Only write if there is at least one changed cursor — SlateDB rejects empty batches.
-        if batch.is_empty() {
-            return Ok(());
-        }
-        write_durable(&self.db, batch).await.map_err(to_store_err)?;
-        Ok(())
-    }
-}
-
 // ── OutboxStore impl ──────────────────────────────────────────────────────────
 
 impl OutboxStore for SlateDbStore {
-    /// Atomically enqueues `messages` and increments the `_count/om` counter.
-    ///
-    /// Uses a snapshot-isolation transaction so the counter read-modify-write
-    /// is safe under concurrent callers.  The outbox entries themselves have
-    /// fresh UUIDs so there is no logical conflict risk — the transaction
-    /// exists solely to keep the counter consistent.
+    /// Atomically enqueues `messages`. Every entry has its own key, so
+    /// concurrent callers do not conflict.
     async fn enqueue(&self, messages: &[OutboxMessage]) -> Result<(), EngineError> {
         if messages.is_empty() {
             return Ok(());
@@ -1731,19 +1479,16 @@ impl OutboxStore for SlateDbStore {
             .begin(IsolationLevel::SerializableSnapshot)
             .await
             .map_err(to_outbox_err)?;
-        let current_count = read_om_count_txn(&txn).await?;
-        let new_count = current_count + messages.len() as u64;
-        txn.put(OM_COUNT_KEY, new_count.to_le_bytes().as_slice())
-            .map_err(to_outbox_err)?;
         write_outbox_entries_txn(&txn, messages)?;
         commit_durable(txn).await.map_err(to_outbox_err)?;
         Ok(())
     }
 
-    async fn pending(
+    async fn pending_where(
         &self,
         limit: usize,
         now: OffsetDateTime,
+        wanted: &(dyn Fn(&OutboxMessage) -> bool + Sync),
     ) -> Result<Vec<OutboxMessage>, EngineError> {
         // Clamp pre-epoch to zero consistent with ot_key.
         let now_nanos = u64::try_from(now.unix_timestamp_nanos().max(0)).unwrap_or(u64::MAX);
@@ -1785,7 +1530,7 @@ impl OutboxStore for SlateDbStore {
                     .map_err(|e| EngineError::outbox(e.to_string()))?;
                 // A reschedule between the scan and lookup invalidates the old index entry.
                 let due = msg.deliver_after.unwrap_or(msg.created_at);
-                if due <= now && key == ot_key(due, &msg.message_id) {
+                if due <= now && key == ot_key(due, &msg.message_id) && wanted(&msg) {
                     result.push(msg);
                 }
             }
@@ -1793,18 +1538,11 @@ impl OutboxStore for SlateDbStore {
         Ok(result)
     }
 
-    /// Removes a delivered message and decrements the `_count/om` counter.
+    /// Removes a delivered message.
     ///
-    /// Uses a snapshot-isolation transaction to keep the counter consistent
-    /// with the `om/` key space under concurrent acknowledgers.
-    ///
-    /// Retries on a write conflict, exactly as [`reschedule`][Self::reschedule]
-    /// does. Every acknowledgement writes the same `_count/om` key, so under two
-    /// concurrent workers conflicts are routine, not exceptional. Returning the
-    /// conflict made the caller read a delivered message as undelivered: it
-    /// stayed in the outbox, came back on the next poll, and was sent again —
-    /// a live loop that delivers duplicates for as long as the contention
-    /// lasts, which is what a busy queue guarantees.
+    /// Retries when a concurrent reschedule of the same message conflicts, as
+    /// [`reschedule`][Self::reschedule] does: a caller given the conflict would
+    /// read a delivered message as undelivered and send it again.
     async fn acknowledge(&self, id: OutboxMessageId) -> Result<(), EngineError> {
         const MAX_ACK_RETRIES: usize = 8;
         let msg_key = om_key(&id);
@@ -1825,12 +1563,8 @@ impl OutboxStore for SlateDbStore {
             let msg: OutboxMessage = serde_json::from_slice(&msg_bytes)
                 .map_err(|e| EngineError::outbox(e.to_string()))?;
             let ts_key = ot_key(msg.deliver_after.unwrap_or(msg.created_at), &id);
-            let current_count = read_om_count_txn(&txn).await?;
-            let new_count = current_count.saturating_sub(1);
             txn.delete(msg_key.as_bytes()).map_err(to_outbox_err)?;
             txn.delete(ts_key.as_bytes()).map_err(to_outbox_err)?;
-            txn.put(OM_COUNT_KEY, new_count.to_le_bytes().as_slice())
-                .map_err(to_outbox_err)?;
             match commit_durable(txn).await {
                 Ok(()) => return Ok(()),
                 Err(e) if e.kind() == ErrorKind::Transaction => {
@@ -1932,47 +1666,9 @@ impl OutboxStore for SlateDbStore {
 
     /// Returns the number of pending outbox messages.
     ///
-    /// **O(1)** — reads the `_count/om` counter key that is maintained
-    /// atomically by [`enqueue`][Self::enqueue] and
-    /// [`acknowledge`][Self::acknowledge].
+    /// Scans the pending entries.
     async fn len(&self) -> Result<usize, EngineError> {
-        Ok(usize::try_from(read_om_count(&self.db).await?).unwrap_or(usize::MAX))
-    }
-}
-
-/// Counter key for the number of registered deadlines.
-///
-/// Stored as 8-byte little-endian u64. Updated atomically in every
-/// [`DeadlineStore::register`] and [`DeadlineStore::cancel`] call.
-const DL_COUNT_KEY: &[u8] = b"_count/dl";
-
-/// Read the `_count/dl` counter within an in-progress transaction.
-async fn read_dl_count_txn(txn: &slatedb::DbTransaction) -> Result<u64, EngineError> {
-    match txn.get(DL_COUNT_KEY).await.map_err(to_deadline_err)? {
-        None => Ok(0), // counter not yet written — store is empty, expected on first register
-        Some(bytes) if bytes.len() == 8 => Ok(u64::from_le_bytes(bytes[..8].try_into().unwrap())),
-        Some(bytes) => Err(EngineError::deadline(format!(
-            "_count/dl corrupt: expected 8-byte little-endian u64, got {} bytes",
-            bytes.len()
-        ))),
-    }
-}
-
-/// Counter key for the number of registered process identity entries (`pr/` keys).
-///
-/// Stored as 8-byte little-endian u64. Updated atomically in every
-/// [`ProcessRegistry::register`] and [`ProcessRegistry::remove`] call.
-const PR_COUNT_KEY: &[u8] = b"_count/pr";
-
-/// Read the `_count/pr` counter within an in-progress transaction.
-async fn read_pr_count_txn(txn: &slatedb::DbTransaction) -> Result<u64, EngineError> {
-    match txn.get(PR_COUNT_KEY).await.map_err(to_registry_err)? {
-        None => Ok(0), // counter not yet written — store is empty, expected on first register
-        Some(bytes) if bytes.len() == 8 => Ok(u64::from_le_bytes(bytes[..8].try_into().unwrap())),
-        Some(bytes) => Err(EngineError::registry(format!(
-            "_count/pr corrupt: expected 8-byte little-endian u64, got {} bytes",
-            bytes.len()
-        ))),
+        count_keys(&self.db, b"om/").await.map_err(to_outbox_err)
     }
 }
 
@@ -1982,13 +1678,10 @@ async fn read_pr_count_txn(txn: &slatedb::DbTransaction) -> Result<u64, EngineEr
 ///
 /// Key schema:
 /// - `dl/{deadline_id}` → `JSON(Deadline)` — deadline payload
-/// - `dt/{due_nanos:016x}/{deadline_id}` → `""` — time-sorted index for `due_now`
+/// - `dt/{fires_nanos:016x}/{deadline_id}` → `""` — time-sorted index for `due_now`
 /// - `ds/{stream_id}/{deadline_id}` → `""` — reverse index for `for_stream` (O(k))
-/// - `_count/dl` → u64 LE — O(1) total deadline count
 ///
-/// All writes use SSI transactions: registering increments `_count/dl` and
-/// writes all three payload/index entries atomically; cancelling decrements the
-/// counter and deletes all three entries atomically.
+/// Registering and cancelling write all three entries in one transaction.
 ///
 /// Obtain via [`SlateDbStore::as_deadline_store`].
 #[derive(Clone)]
@@ -2000,11 +1693,12 @@ pub struct SlateDbDeadlineStore {
 enum DeadlineWrite<'a> {
     Register(&'a Deadline),
     Cancel(DeadlineId),
+    Postpone(DeadlineId, OffsetDateTime),
 }
 
 impl SlateDbDeadlineStore {
-    // Independent deadlines share the counter. Repeat the full mutation against
-    // a fresh snapshot after a write conflict, including reading the old indexes.
+    // Two changes to one deadline conflict. Repeat the full mutation against a
+    // fresh snapshot, including reading the old indexes.
     async fn update(&self, change: DeadlineWrite<'_>) -> Result<(), EngineError> {
         for _ in 0..8 {
             let txn = self
@@ -2016,6 +1710,16 @@ impl SlateDbDeadlineStore {
                 DeadlineWrite::Register(deadline) => {
                     write_deadlines_txn(&txn, std::slice::from_ref(deadline)).await?;
                 }
+                DeadlineWrite::Postpone(id, until) => {
+                    let key = dl_key(&id);
+                    let Some(bytes) = txn.get(key.as_bytes()).await.map_err(to_deadline_err)?
+                    else {
+                        return Ok(());
+                    };
+                    let deadline: Deadline = serde_json::from_slice(&bytes)
+                        .map_err(|e| EngineError::deadline(e.to_string()))?;
+                    write_deadlines_txn(&txn, &[deadline.postponed(until)]).await?;
+                }
                 DeadlineWrite::Cancel(id) => {
                     let key = dl_key(&id);
                     let Some(bytes) = txn.get(key.as_bytes()).await.map_err(to_deadline_err)?
@@ -2024,14 +1728,8 @@ impl SlateDbDeadlineStore {
                     };
                     let deadline: Deadline = serde_json::from_slice(&bytes)
                         .map_err(|e| EngineError::deadline(e.to_string()))?;
-                    let count = read_dl_count_txn(&txn).await?;
-                    txn.put(
-                        DL_COUNT_KEY,
-                        count.saturating_sub(1).to_le_bytes().as_slice(),
-                    )
-                    .map_err(to_deadline_err)?;
                     txn.delete(key.as_bytes()).map_err(to_deadline_err)?;
-                    txn.delete(dt_key(deadline.due_at(), &id).as_bytes())
+                    txn.delete(dt_key(deadline.fires_at(), &id).as_bytes())
                         .map_err(to_deadline_err)?;
                     txn.delete(ds_key(deadline.stream_id(), &id).as_bytes())
                         .map_err(to_deadline_err)?;
@@ -2056,6 +1754,10 @@ impl DeadlineStore for SlateDbDeadlineStore {
 
     async fn cancel(&self, id: DeadlineId) -> Result<(), EngineError> {
         self.update(DeadlineWrite::Cancel(id)).await
+    }
+
+    async fn postpone(&self, id: DeadlineId, until: OffsetDateTime) -> Result<(), EngineError> {
+        self.update(DeadlineWrite::Postpone(id, until)).await
     }
 
     async fn due_now(&self, limit: usize) -> Result<DueNowResult, EngineError> {
@@ -2096,8 +1798,8 @@ impl DeadlineStore for SlateDbDeadlineStore {
                 let deadline: Deadline = serde_json::from_slice(&bytes)
                     .map_err(|e| EngineError::deadline(e.to_string()))?;
                 // A concurrent reschedule can replace the record after the index scan.
-                if deadline.due_at() > now
-                    || key != dt_key(deadline.due_at(), &deadline.deadline_id())
+                if deadline.fires_at() > now
+                    || key != dt_key(deadline.fires_at(), &deadline.deadline_id())
                 {
                     continue;
                 }
@@ -2152,42 +1854,9 @@ impl DeadlineStore for SlateDbDeadlineStore {
         Ok(result)
     }
 
-    /// Returns the number of registered deadlines.
-    ///
-    /// # Performance
-    ///
-    /// **O(1)** — reads the `_count/dl` counter key maintained by
-    /// [`register`][Self::register] and [`cancel`][Self::cancel].
-    ///
-    /// On first call against a store that was created before the counter key
-    /// existed (upgrade path), performs a one-time O(n) bootstrap scan,
-    /// persists the count, and returns the result. All subsequent calls are O(1).
+    /// Returns the number of registered deadlines, by a scan.
     async fn len(&self) -> Result<usize, EngineError> {
-        // Try O(1) counter first.
-        match self.db.get(DL_COUNT_KEY).await.map_err(to_deadline_err)? {
-            Some(bytes) if bytes.len() == 8 => {
-                return Ok(
-                    usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap()))
-                        .unwrap_or(usize::MAX),
-                );
-            }
-            _ => {} // not yet initialised — fall through to bootstrap scan
-        }
-        // One-time bootstrap: scan all dl/ keys and persist the counter.
-        let mut iter = self
-            .db
-            .scan_prefix(b"dl/", ..)
-            .await
-            .map_err(to_deadline_err)?;
-        let mut count = 0u64;
-        while iter.next().await.map_err(to_deadline_err)?.is_some() {
-            count += 1;
-        }
-        let mut batch = WriteBatch::new();
-        batch.put(DL_COUNT_KEY, count.to_le_bytes().as_slice());
-        // Best-effort write — len() is a health-check helper; ignore errors.
-        let _ = write_durable(&self.db, batch).await;
-        Ok(usize::try_from(count).unwrap_or(usize::MAX))
+        count_keys(&self.db, b"dl/").await.map_err(to_deadline_err)
     }
 }
 
@@ -2217,28 +1886,11 @@ impl ProcessRegistry for SlateDbProcessRegistry {
     ) -> Result<(), EngineError> {
         let k = pr_key(tenant_id, key);
         let v = serde_json::to_vec(&identity).map_err(|e| EngineError::registry(e.to_string()))?;
-        // An SSI transaction writes the routing entry and increments the
-        // _count/pr counter atomically; a blind WriteBatch would let two
-        // concurrent writers lose an increment.
-        let txn = self
-            .db
-            .begin(IsolationLevel::SerializableSnapshot)
+        let mut batch = WriteBatch::new();
+        batch.put(k.as_bytes(), v.as_slice());
+        write_durable(&self.db, batch)
             .await
             .map_err(to_registry_err)?;
-        // Only increment if this is a new key (not an update of an existing entry).
-        let is_new = txn
-            .get(k.as_bytes())
-            .await
-            .map_err(to_registry_err)?
-            .is_none();
-        if is_new {
-            let current_count = read_pr_count_txn(&txn).await?;
-            txn.put(PR_COUNT_KEY, (current_count + 1).to_le_bytes().as_slice())
-                .map_err(to_registry_err)?;
-        }
-        txn.put(k.as_bytes(), v.as_slice())
-            .map_err(to_registry_err)?;
-        commit_durable(txn).await.map_err(to_registry_err)?;
         Ok(())
     }
 
@@ -2260,67 +1912,17 @@ impl ProcessRegistry for SlateDbProcessRegistry {
 
     async fn remove(&self, tenant_id: TenantId, key: &RegistryKey) -> Result<(), EngineError> {
         let k = pr_key(tenant_id, key);
-        // Use SSI transaction to atomically delete the entry and decrement
-        // _count/pr. No-op if the key does not exist.
-        let txn = self
-            .db
-            .begin(IsolationLevel::SerializableSnapshot)
+        let mut batch = WriteBatch::new();
+        batch.delete(k.as_bytes());
+        write_durable(&self.db, batch)
             .await
             .map_err(to_registry_err)?;
-        if txn
-            .get(k.as_bytes())
-            .await
-            .map_err(to_registry_err)?
-            .is_some()
-        {
-            let current_count = read_pr_count_txn(&txn).await?;
-            txn.put(
-                PR_COUNT_KEY,
-                current_count.saturating_sub(1).to_le_bytes().as_slice(),
-            )
-            .map_err(to_registry_err)?;
-            txn.delete(k.as_bytes()).map_err(to_registry_err)?;
-        }
-        commit_durable(txn).await.map_err(to_registry_err)?;
         Ok(())
     }
 
-    /// Returns the number of registered process identity entries.
-    ///
-    /// # Performance
-    ///
-    /// **O(1)** — reads the `_count/pr` counter key maintained by
-    /// [`register`][Self::register] and [`remove`][Self::remove].
-    ///
-    /// On first call against a store created before the counter key existed
-    /// (upgrade path), performs a one-time O(n) bootstrap scan, persists the
-    /// count, and returns the result. All subsequent calls are O(1).
+    /// Returns the number of registered routing keys, by a scan.
     async fn len(&self) -> Result<usize, EngineError> {
-        // Try O(1) counter first.
-        match self.db.get(PR_COUNT_KEY).await.map_err(to_registry_err)? {
-            Some(bytes) if bytes.len() == 8 => {
-                return Ok(
-                    usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap()))
-                        .unwrap_or(usize::MAX),
-                );
-            }
-            _ => {} // not yet initialised — fall through to bootstrap scan
-        }
-        // One-time bootstrap: scan all pr/ keys and persist the counter.
-        let mut iter = self
-            .db
-            .scan_prefix(b"pr/", ..)
-            .await
-            .map_err(to_registry_err)?;
-        let mut count = 0u64;
-        while iter.next().await.map_err(to_registry_err)?.is_some() {
-            count += 1;
-        }
-        let mut batch = WriteBatch::new();
-        batch.put(PR_COUNT_KEY, count.to_le_bytes().as_slice());
-        // Best-effort write — len() is a health-check helper; ignore errors.
-        let _ = write_durable(&self.db, batch).await;
-        Ok(usize::try_from(count).unwrap_or(usize::MAX))
+        count_keys(&self.db, b"pr/").await.map_err(to_registry_err)
     }
 
     /// Associate `process_id`/`identity` with `tag` for `tenant_id`.
@@ -2484,7 +2086,7 @@ impl SnapshotStore for SlateDbSnapshotStore {
 ///
 /// Call [`purge_expired`] periodically to reclaim storage; nothing else
 /// purges. The retention is the caller's: `makod` keeps keys for 8 days,
-/// above the 7 days asx 0.24 requires of an AS4 dedup store.
+/// above the 7 days asx 0.25 requires of an AS4 dedup store.
 ///
 /// Obtain via [`SlateDbStore::as_inbox_store`].
 ///
@@ -2837,10 +2439,8 @@ impl SlateDbDeadLetterSink {
     /// Write the record for `reason`, its [`DEAD_LETTER_RECORDED`] notice and
     /// `answers` in one transaction, with the outbox count they move.
     ///
-    /// Every outbox write moves the one `_count/om` key, so concurrent
-    /// rejections, acknowledges and appends conflict routinely; a conflict is
-    /// retried against the fresh count rather than refused. Each retry follows
-    /// a commit that won, so a rejection storm drains rather than spins.
+    /// Two deliveries of one receipt conflict on its claim; the retry finds the
+    /// claim taken and writes nothing.
     ///
     /// [`DEAD_LETTER_RECORDED`]: crate::dead_letter::DEAD_LETTER_RECORDED
     async fn persist(
@@ -2850,7 +2450,7 @@ impl SlateDbDeadLetterSink {
         deadlines: &[crate::deadline::Deadline],
         receipt: Option<&crate::event_store::CorrelationEntry>,
     ) -> Result<(), EngineError> {
-        const MAX_RETRIES: usize = 4096;
+        const MAX_RETRIES: usize = 8;
         let (key, id, rejected_at, bytes) = Self::record(reason)?;
         let mut entries = answers.to_vec();
         entries.extend(crate::dead_letter::dead_letter_notice(
@@ -2882,12 +2482,6 @@ impl SlateDbDeadLetterSink {
             txn.put(key.as_bytes(), &bytes)
                 .map_err(|e| EngineError::dead_letter(slatedb_error_kind_str(&e)))?;
             if !entries.is_empty() {
-                let count = read_om_count_txn(&txn).await?;
-                txn.put(
-                    OM_COUNT_KEY,
-                    (count + entries.len() as u64).to_le_bytes().as_slice(),
-                )
-                .map_err(|e| EngineError::dead_letter(slatedb_error_kind_str(&e)))?;
                 write_outbox_entries_txn(&txn, &entries)?;
             }
             match commit_durable(txn).await {
@@ -2959,11 +2553,19 @@ impl SlateDbStore {
         }
     }
 
-    /// Return up to `limit` dead-letter records in **reverse-chronological**
-    /// order (most-recent first).
+    /// How many dead letters the store holds. Reads keys, never the records.
     ///
-    /// Scans the entire `dr/` key space (write-once, typically small).
-    /// Suitable for operator dashboards and integration tests.
+    /// # Errors
+    ///
+    /// Returns [`EngineError::DeadLetter`] on storage failures.
+    pub async fn count_dead_letters(&self) -> Result<usize, EngineError> {
+        count_keys(&self.db, b"dr/")
+            .await
+            .map_err(|e| EngineError::dead_letter(slatedb_error_kind_str(&e)))
+    }
+
+    /// Return up to `limit` dead-letter records, most recent first. Reads no
+    /// more records than it returns.
     ///
     /// # Errors
     ///
@@ -2972,36 +2574,26 @@ impl SlateDbStore {
         &self,
         limit: usize,
     ) -> Result<Vec<DeadLetterRecord>, EngineError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-
-        // Keys sort chronologically; reverse to give most-recent-first ordering.
+        let fail = |e: slatedb::Error| EngineError::dead_letter(slatedb_error_kind_str(&e));
+        // Keys sort chronologically.
+        let newest_first = ScanOptions {
+            order: slatedb::IterationOrder::Descending,
+            ..Default::default()
+        };
         let mut iter = self
             .db
-            .scan_prefix(b"dr/", ..)
+            .scan_prefix_with_options(b"dr/", .., &newest_first)
             .await
-            .map_err(|e| EngineError::dead_letter(slatedb_error_kind_str(&e)))?;
-
-        let mut all: Vec<Vec<u8>> = Vec::new();
-        while let Some(kv) = iter
-            .next()
-            .await
-            .map_err(|e| EngineError::dead_letter(slatedb_error_kind_str(&e)))?
+            .map_err(fail)?;
+        let mut records = Vec::new();
+        while records.len() < limit
+            && let Some(kv) = iter.next().await.map_err(fail)?
         {
-            all.push(kv.value.to_vec());
+            records.push(
+                serde_json::from_slice(&kv.value)
+                    .map_err(|e| EngineError::dead_letter(e.to_string()))?,
+            );
         }
-
-        all.reverse();
-        all.truncate(limit);
-
-        let mut records = Vec::with_capacity(all.len());
-        for bytes in all {
-            let record: DeadLetterRecord = serde_json::from_slice(&bytes)
-                .map_err(|e| EngineError::dead_letter(e.to_string()))?;
-            records.push(record);
-        }
-
         Ok(records)
     }
 
@@ -3289,6 +2881,26 @@ mod tests {
         );
     }
 
+    /// A page is the most recent records; the count is every record.
+    #[tokio::test]
+    async fn the_dead_letter_count_is_not_the_page() {
+        use crate::dead_letter::{AuditContext, DeadLetterReason, DeadLetterSink as _};
+        let store = make_store().await;
+        let sink = store.as_dead_letter_sink(crate::ids::TenantId::new());
+        for i in 0..3 {
+            sink.reject(&DeadLetterReason::ProcessingError {
+                message: format!("record {i}"),
+                context: AuditContext::now(),
+            })
+            .await
+            .unwrap();
+        }
+        let page = store.list_dead_letters(2).await.unwrap();
+        assert_eq!(page.len(), 2);
+        assert!(page[0].reason_detail.contains("record 2"), "{page:?}");
+        assert_eq!(store.count_dead_letters().await.unwrap(), 3);
+    }
+
     /// A refusal and its answer land in one write: the dead letter and the
     /// outbox entry are both there afterwards.
     #[tokio::test]
@@ -3321,6 +2933,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.list_dead_letters(10).await.unwrap().len(), 1);
+        assert_eq!(store.count_dead_letters().await.unwrap(), 1);
         let queued = store.pending_now(10).await.unwrap();
         assert_eq!(queued.len(), 2, "the answer and the dead-letter notice");
         assert!(queued.iter().any(|m| m.message_id == answer.message_id));
@@ -3719,11 +3332,8 @@ mod tests {
 
     /// Two workers acknowledging at the same time must both succeed.
     ///
-    /// Every acknowledgement writes `_count/om`, so concurrent acks conflict
-    /// under SSI as a matter of course. Surfacing that conflict to the caller
-    /// made a delivered message look undelivered — it stayed in the outbox and
-    /// was sent again on the next poll, which is duplicate delivery on the
-    /// healthy path, not a rare race.
+    /// A conflict surfaced to the caller makes a delivered message look
+    /// undelivered: it stays in the outbox and is sent again on the next poll.
     #[tokio::test]
     async fn concurrent_acknowledges_all_succeed() {
         let store = std::sync::Arc::new(make_store().await);
@@ -3755,7 +3365,46 @@ mod tests {
             0,
             "every acknowledged message must be gone from the outbox",
         );
-        assert_eq!(store.len().await.unwrap(), 0, "the counter must reach zero");
+        assert_eq!(store.len().await.unwrap(), 0, "nothing stays behind");
+    }
+
+    /// Writers that share no message share no key. One key every outbox write
+    /// touches turns unrelated answers into transaction conflicts, and a
+    /// CONTRL or APERAK is lost to its caller's error path under load.
+    #[tokio::test]
+    async fn unrelated_outbox_writers_never_conflict() {
+        const WRITERS: usize = 32;
+        let store = std::sync::Arc::new(make_store().await);
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|i| {
+                let store = std::sync::Arc::clone(&store);
+                tokio::spawn(async move {
+                    store
+                        .enqueue_protocol_answer(&[make_outbox_msg(Duration::hours(-1))], &[], None)
+                        .await?;
+                    store
+                        .append(
+                            AppendBatch::new(
+                                &make_stream(&format!("test/writer-{i}")),
+                                ExpectedVersion::NoStream,
+                                &[make_event(1)],
+                            )
+                            .outbox(&[
+                                PendingOutbox::aperak_anerkennung(
+                                    "9900000000002",
+                                    "9900000000001",
+                                    "UNH1",
+                                ),
+                            ]),
+                        )
+                        .await
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.await.unwrap().expect("no other writer's key");
+        }
+        assert_eq!(OutboxStore::len(&*store).await.unwrap(), 2 * WRITERS);
     }
 
     #[tokio::test]
@@ -4444,88 +4093,5 @@ mod tests {
 
         // The key must be gone — claimable as new again.
         inbox_claimed(&inbox, "sender:old-ref").await;
-    }
-
-    // ── ProjectionCheckpointStore tests ───────────────────────────────────────
-
-    #[tokio::test]
-    async fn projection_checkpoint_round_trip() {
-        use crate::projection::{GlobalProjectionCheckpoint, ProjectionCheckpointStore};
-
-        let store = make_store().await;
-
-        // Loading a non-existent checkpoint returns an empty one (all zeros).
-        let empty = store.load_projection_checkpoint("billing").await.unwrap();
-        assert_eq!(empty.cursor_for(&StreamId::new("any")), 0);
-
-        // Save a checkpoint with two cursor entries.
-        let mut cp = GlobalProjectionCheckpoint::new();
-        cp.advance(&StreamId::new("process/t1/p1"), 42);
-        cp.advance(&StreamId::new("process/t1/p2"), 7);
-        store
-            .save_projection_checkpoint("billing", &cp)
-            .await
-            .unwrap();
-
-        // Reload and verify cursors are preserved.
-        let loaded = store.load_projection_checkpoint("billing").await.unwrap();
-        assert_eq!(loaded.cursor_for(&StreamId::new("process/t1/p1")), 42);
-        assert_eq!(loaded.cursor_for(&StreamId::new("process/t1/p2")), 7);
-        assert_eq!(loaded.cursor_for(&StreamId::new("process/t1/p3")), 0);
-    }
-
-    #[tokio::test]
-    async fn projection_checkpoints_are_independent_by_name() {
-        use crate::projection::{GlobalProjectionCheckpoint, ProjectionCheckpointStore};
-
-        let store = make_store().await;
-
-        let mut cp_a = GlobalProjectionCheckpoint::new();
-        cp_a.advance(&StreamId::new("s1"), 10);
-        store
-            .save_projection_checkpoint("proj-a", &cp_a)
-            .await
-            .unwrap();
-
-        let mut cp_b = GlobalProjectionCheckpoint::new();
-        cp_b.advance(&StreamId::new("s1"), 99);
-        store
-            .save_projection_checkpoint("proj-b", &cp_b)
-            .await
-            .unwrap();
-
-        let loaded_a = store.load_projection_checkpoint("proj-a").await.unwrap();
-        let loaded_b = store.load_projection_checkpoint("proj-b").await.unwrap();
-        assert_eq!(loaded_a.cursor_for(&StreamId::new("s1")), 10);
-        assert_eq!(loaded_b.cursor_for(&StreamId::new("s1")), 99);
-    }
-
-    #[tokio::test]
-    async fn advance_projection_cursors_only_writes_changed_streams() {
-        use crate::projection::{GlobalProjectionCheckpoint, ProjectionCheckpointStore};
-
-        let store = make_store().await;
-
-        // Save an initial checkpoint with two streams.
-        let mut prev = GlobalProjectionCheckpoint::new();
-        prev.advance(&StreamId::new("p/a"), 10);
-        prev.advance(&StreamId::new("p/b"), 20);
-        store
-            .save_projection_checkpoint("adv-test", &prev)
-            .await
-            .unwrap();
-
-        // Only stream "p/b" advances; "p/a" stays at 10.
-        let mut curr = prev.clone();
-        curr.advance(&StreamId::new("p/b"), 30);
-        store
-            .advance_projection_cursors("adv-test", &prev, &curr)
-            .await
-            .unwrap();
-
-        // After advance, both cursors should be visible and correct.
-        let loaded = store.load_projection_checkpoint("adv-test").await.unwrap();
-        assert_eq!(loaded.cursor_for(&StreamId::new("p/a")), 10);
-        assert_eq!(loaded.cursor_for(&StreamId::new("p/b")), 30);
     }
 }

@@ -342,49 +342,7 @@ deployed binary. The other reasons indicate a malformed message.
 
 ---
 
-## Step 8 — Run in-flight process migration (online, no downtime)
-
-The migration endpoint repoints in-flight processes' snapshots from the old FV
-to the new one, inside the running daemon — `makod` holds an exclusive lock on
-its data directory, so no second process could open the store.
-
-```bash
-# Replace FV dates as appropriate for the current release cycle.
-curl -s -X POST \
-     -H "Authorization: Bearer ${TOKEN}" \
-     -H "Content-Type: application/json" \
-     -d '{"from":"FV2025-10-01","to":"FV2026-10-01"}' \
-     http://makod-admin:8080/admin/migrations | jq .
-```
-
-Expected response (success):
-
-```json
-{
-  "from": "FV2025-10-01",
-  "to": "FV2026-10-01",
-  "migrated": 47,
-  "skipped": 18234,
-  "errors": [],
-  "runners_executed": 57,
-  "workflows": ["esa-wertebestellung", "gabi-gas-allocation", "…"]
-}
-```
-
-**Assert `errors == []`** (the endpoint answers `207` otherwise); investigate
-each failed stream. A pair outside `KNOWN_FV_TRANSITIONS` (`migration_api.rs`,
-one entry per release cycle) is `422`.
-`workflows` names every workflow the run covered — each registered
-`WorkflowDriver`.
-
-If a workflow's state schema changed between FVs, add a bespoke `StateMigration`
-implementation in the domain crate (see
-[`mako_engine::migration::StateMigration`](https://github.com/hupe1980/mako/blob/main/crates/mako-engine/src/migration.rs))
-and run it for that workflow in `services/makod/src/api/migration_api.rs`.
-
----
-
-## Step 9 — Retire a profile
+## Step 8 — Retire a profile
 
 A profile stays in `sources.json` — and compiled in — while any deployment can
 still receive its format; it is removed from `sources.json` and its directory
@@ -480,21 +438,6 @@ calendar date, because a Formatversion takes effect at German midnight.
 The wire release code is `UNH` DE 0057 and must match `release` in `mig.json`.
 
 ---
-
-## The lead time
-
-```bash
-cargo xtask lead-time
-```
-
-Per profile, the days from the release's `publikationsdatum` to the first
-commit that names its key in `sources.json` (found with
-`git log -S'"<type>/fv<date>"' --reverse`), and from that commit to
-`valid_from`. A profile committed after it was already binding reads negative.
-Only profiles added after the cut count — the commit that added the command, or
-`--cut <rev>` — because the repository's history opens after most existing
-profiles were binding, and their figure would be the repository's age. A
-shallow clone is refused: it has no first commit to find.
 
 ## Read the candidate preview
 

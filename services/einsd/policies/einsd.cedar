@@ -28,7 +28,7 @@
 //   "read-config"        — GET  /admin/einrichtung (the configuration findings)
 
 // ── Reads ─────────────────────────────────────────────────────────────────────
-// Any authenticated caller may read their own tenant's plants and settlements.
+// Any role may read their own tenant's plants and settlements.
 permit(
     principal,
     action in [
@@ -42,7 +42,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── Writes ────────────────────────────────────────────────────────────────────

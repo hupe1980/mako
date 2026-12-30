@@ -179,7 +179,11 @@ async fn klaerfall(estate: &Estate) -> anyhow::Result<()> {
 async fn freigabe(estate: &Estate) -> anyhow::Result<()> {
     let malo = world::freigabe_malo();
     let pending = estate
-        .tool("processd", "list_pending_approvals", json!({}))
+        .tool(
+            "processd",
+            "list_pending_approvals",
+            json!({ "malo_id": malo }),
+        )
         .await?;
     ensure!(
         pending.to_string().contains(&malo),

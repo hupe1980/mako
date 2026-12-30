@@ -91,7 +91,7 @@ prefixed() {
 start() {
   local s=$1 var
   var="$(echo "$s" | tr 'a-z-' 'A-Z_')"
-  prefixed "$s" env "${var}_CONFIG=$dir/$s.toml" \
+  prefixed "$s" env MAKO_DEMO=1 "${var}_CONFIG=$dir/$s.toml" \
     "EDMD_ARCHIVE__STORAGE_URI=file://$PWD/deploy/dev/.data/edmd-warehouse" \
     "$bin/$s"
 }

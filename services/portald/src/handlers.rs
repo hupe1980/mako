@@ -7,16 +7,15 @@
 //! ```
 //!
 //! [`crate::auth::authorize`] is the only way to obtain a
-//! [`PortalAuthCtx`], and every customer-scoped handler takes one. A handler
+//! [`crate::auth::PortalAuthCtx`], and every customer-scoped handler takes one. A handler
 //! that skips the check has no context to carry, which is what keeps the gate
 //! from being forgotten on the next route.
 //!
-//! # Ownership is checked on the object, not only the path
+//! # What the context narrows
 //!
-//! Authorising `malo_id` is not enough for routes that also take an object id.
-//! `GET …/invoices/{record_id}/download` re-reads the billing record and
-//! compares its `malo_id` to the authorised one before rendering: otherwise any
-//! authenticated customer could stream any other customer's XRechnung by id.
+//! A read goes through [`crate::reads`], which takes the context instead of a
+//! `malo_id`: the Marktlokation served other customers before this one, and
+//! what the services hold about them is under the same `malo_id`.
 
 use axum::{
     Extension,
@@ -24,15 +23,16 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use mako_service::http::UpstreamError;
 use mako_service::{ApiError, ApiResult, Json};
 use serde::Deserialize;
 use std::sync::Arc;
+use time::Date;
 
 use crate::{
-    auth::{PortalAuthCtx, authorize},
-    clients::{PortalClients, UpstreamClient},
+    auth::authorize,
+    clients::PortalClients,
     config::PortaldConfig,
+    reads::{self, require, upstream_err},
 };
 
 // ── Shared plumbing ───────────────────────────────────────────────────────────
@@ -40,50 +40,6 @@ use crate::{
 /// Config + clients, as every handler receives them.
 type Cfg = Extension<Arc<PortaldConfig>>;
 type Clients = Extension<Arc<PortalClients>>;
-
-/// An upstream failure as the caller sees it: the service named, its status
-/// and body logged beside the `error_id` and never echoed — an upstream's
-/// error text is that service's internals.
-fn upstream_err(e: UpstreamError) -> ApiError {
-    match e {
-        UpstreamError::Transport { service, source } => ApiError::upstream_request(service, source),
-        UpstreamError::Status {
-            service,
-            status,
-            body,
-        } => ApiError::upstream_status(service, status, body),
-        UpstreamError::Body { service, source } => ApiError::upstream(service, source),
-    }
-}
-
-/// Proxy a GET to an upstream, mapping absence to 404 and a failure to the
-/// upstream's gateway status.
-async fn proxy(client: &UpstreamClient, path: &str) -> ApiResult<Response> {
-    match client.get_json(path).await {
-        Ok(Some(body)) => Ok(Json(body).into_response()),
-        Ok(None) => Err(ApiError::NotFound),
-        Err(e) => Err(upstream_err(e)),
-    }
-}
-
-/// [`proxy`], for an upstream that may not be configured at all.
-async fn proxy_opt(
-    client: Option<&Arc<UpstreamClient>>,
-    path: &str,
-    service: &str,
-) -> ApiResult<Response> {
-    proxy(require(client, service)?, path).await
-}
-
-/// Require an upstream, or the 503 for one this deployment does not configure.
-fn require<'a>(
-    client: Option<&'a Arc<UpstreamClient>>,
-    service: &str,
-) -> ApiResult<&'a UpstreamClient> {
-    client.map(AsRef::as_ref).ok_or_else(|| {
-        ApiError::upstream_unreachable(service, anyhow::anyhow!("{service} not configured"))
-    })
-}
 
 /// Relay an upstream write verdict.
 ///
@@ -114,13 +70,62 @@ fn relay_write(
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────
 
+/// The customer's start page: one field per upstream read.
+///
+/// A field is `null` where there is nothing to show. A field that could not be
+/// read is `null` too and named in `unavailable`: without it, an unreachable
+/// accountingd reads as a customer without a balance.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct Dashboard {
+    pub malo_id: String,
+    pub tenant: String,
+    pub kundentyp: String,
+    /// marktd's supply status.
+    pub versorgung: Option<serde_json::Value>,
+    /// accountingd's open-items balance.
+    pub balance: Option<serde_json::Value>,
+    /// billingd's newest invoice of the customer, in a list of at most one.
+    pub last_invoice: Option<serde_json::Value>,
+    /// edmd's consumption of the running month.
+    pub meter_summary: Option<serde_json::Value>,
+    /// accountingd's Abschlag schedule.
+    pub vorauszahlung: Option<serde_json::Value>,
+    /// The fields whose upstream failed: `null` above, and not because nothing
+    /// is there. Empty when every read answered.
+    #[schema(value_type = Vec<String>)]
+    pub unavailable: Vec<&'static str>,
+}
+
+/// One field of the [`Dashboard`]. Nothing held (404), nothing of this
+/// customer's (409) and an upstream the deployment does not have are `None`;
+/// any other failure is logged and named in `unavailable`.
+fn tile(
+    name: &'static str,
+    configured: bool,
+    read: ApiResult<serde_json::Value>,
+    unavailable: &mut Vec<&'static str>,
+) -> Option<serde_json::Value> {
+    match read {
+        Ok(value) => Some(value),
+        Err(e)
+            if !configured
+                || matches!(e.status(), StatusCode::NOT_FOUND | StatusCode::CONFLICT) =>
+        {
+            None
+        }
+        Err(e) => {
+            tracing::warn!(tile = name, error = ?e, "portald: a dashboard field could not be read");
+            unavailable.push(name);
+            None
+        }
+    }
+}
+
 /// `GET /api/v1/portal/{malo_id}/dashboard`
 ///
 /// Supply status, account balance, latest invoice, current billing period and
-/// advance-payment schedule in one call, fetched concurrently.
-///
-/// A field is `null` when its upstream is not configured or has no data — one
-/// unreachable backend degrades a tile rather than the whole screen.
+/// advance-payment schedule in one call, fetched concurrently. One unreachable
+/// backend costs its field, not the whole screen, and `unavailable` names it.
 #[utoipa::path(
     get,
     path = "/api/v1/portal/{malo_id}/dashboard",
@@ -129,7 +134,7 @@ fn relay_write(
         ("malo_id" = String, Path, description = "11-digit Marktlokations-ID the caller must own"),
     ),
     responses(
-        (status = 200, description = "Supply status, balance, latest invoice, billing period and advance-payment schedule; a field is null when its upstream has no answer", body = serde_json::Value),
+        (status = 200, description = "Supply status, balance, latest invoice, billing period and advance-payment schedule; `unavailable` names the fields whose upstream failed", body = Dashboard),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 503, description = "vertragd cannot answer the ownership check, or the upstream is not configured", body = ApiError),
@@ -140,71 +145,66 @@ pub async fn get_dashboard(
     Extension(clients): Clients,
     headers: HeaderMap,
     Path(malo_id): Path<String>,
-) -> ApiResult<Response> {
+) -> ApiResult<Json<Dashboard>> {
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
 
-    async fn opt(client: Option<&Arc<UpstreamClient>>, path: String) -> Option<serde_json::Value> {
-        client?.get_json(&path).await.ok().flatten()
-    }
-
-    let (versorgung, balance, last_invoice, meter_summary, vorauszahlung) = tokio::join!(
-        opt(
-            clients.marktd.as_ref(),
-            format!("/api/v1/versorgung/{malo_id}")
-        ),
-        opt(
-            clients.accountingd.as_ref(),
-            format!("/api/v1/accounts/{malo_id}/balance")
-        ),
-        opt(
-            clients.billingd.as_ref(),
-            format!("/api/v1/billing?malo_id={malo_id}&limit=1")
-        ),
-        opt(
-            clients.edmd.as_ref(),
-            format!("/api/v1/billing-period/{malo_id}")
-        ),
-        opt(
-            clients.accountingd.as_ref(),
-            format!("/api/v1/accounts/{malo_id}/vorauszahlung")
-        ),
+    let (versorgung, balance, invoices, meter_summary, vorauszahlung) = tokio::join!(
+        reads::versorgung(&clients, &ctx),
+        reads::balance(&clients, &ctx),
+        reads::invoices(&clients, &ctx, None, 1),
+        reads::meter_summary(&clients, &ctx),
+        reads::vorauszahlung(&clients, &ctx),
     );
 
-    Ok(Json(serde_json::json!({
-        "malo_id":       malo_id,
-        "tenant":        cfg.tenant,
-        "kundentyp":     ctx.kundentyp,
-        "versorgung":    versorgung,
-        "balance":       balance,
-        "last_invoice":  last_invoice,
-        "meter_summary": meter_summary,
-        "vorauszahlung": vorauszahlung,
+    let mut unavailable = Vec::new();
+    let accounting = clients.accountingd.is_some();
+    Ok(Json(Dashboard {
+        malo_id,
+        tenant: cfg.tenant.clone(),
+        kundentyp: ctx.kundentyp.clone(),
+        versorgung: tile(
+            "versorgung",
+            clients.marktd.is_some(),
+            versorgung,
+            &mut unavailable,
+        ),
+        balance: tile("balance", accounting, balance, &mut unavailable),
+        last_invoice: tile(
+            "last_invoice",
+            clients.billingd.is_some(),
+            invoices.map(serde_json::Value::Array),
+            &mut unavailable,
+        ),
+        meter_summary: tile(
+            "meter_summary",
+            clients.edmd.is_some(),
+            meter_summary,
+            &mut unavailable,
+        ),
+        vorauszahlung: tile("vorauszahlung", accounting, vorauszahlung, &mut unavailable),
+        unavailable,
     }))
-    .into_response())
 }
 
 // ── Shared query shapes ───────────────────────────────────────────────────────
 
-/// An inclusive `from`/`to` date range narrowing a read.
-///
-/// Both bounds are passed upstream only when **both** are present: every
-/// upstream that takes them reads them as a pair, and half a range is not a
-/// period. Absent, the caller gets the whole series or account.
+/// An inclusive `from`/`to` date range narrowing a read. A missing bound is the
+/// edge of the customer's own supply.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct PeriodQuery {
-    /// Inclusive start, ISO 8601 (`YYYY-MM-DD`).
-    pub from: Option<String>,
-    /// Inclusive end, ISO 8601 (`YYYY-MM-DD`).
-    pub to: Option<String>,
+    /// Inclusive start (`YYYY-MM-DD`).
+    pub from: Option<Date>,
+    /// Inclusive end (`YYYY-MM-DD`).
+    pub to: Option<Date>,
 }
 
 // ── Consumption ───────────────────────────────────────────────────────────────
 
 /// `GET /api/v1/portal/{malo_id}/lastgang?from=&to=`
 ///
-/// Proxies `edmd GET /api/v1/lastgang/{malo_id}`. Both bounds are passed only
-/// when both are present — `edmd` reads them as a pair.
+/// edmd's Lastgang on the days the customer was supplied, whatever range is
+/// asked for; the last 31 days when `from` is absent.
 #[utoipa::path(
     get,
     path = "/api/v1/portal/{malo_id}/lastgang",
@@ -215,6 +215,7 @@ pub struct PeriodQuery {
     ),
     responses(
         (status = 200, description = "edmd's Lastgang for the Marktlokation", body = serde_json::Value),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: nothing here is this customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "The upstream holds nothing for this Marktlokation", body = ApiError),
@@ -229,12 +230,8 @@ pub async fn get_lastgang(
     Path(malo_id): Path<String>,
     Query(q): Query<PeriodQuery>,
 ) -> ApiResult<Response> {
-    authorize(&cfg, &clients, &headers, &malo_id).await?;
-    let path = match (q.from.as_deref(), q.to.as_deref()) {
-        (Some(from), Some(to)) => format!("/api/v1/lastgang/{malo_id}?from={from}&to={to}"),
-        _ => format!("/api/v1/lastgang/{malo_id}"),
-    };
-    proxy_opt(clients.edmd.as_ref(), &path, "edmd").await
+    let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
+    Ok(Json(reads::lastgang(&clients, &ctx, q.from, q.to).await?).into_response())
 }
 
 // ── Invoices ──────────────────────────────────────────────────────────────────
@@ -244,15 +241,39 @@ pub async fn get_lastgang(
 pub struct InvoicesQuery {
     /// Page size, clamped to 1..=100; 24 when absent.
     pub limit: Option<u32>,
-    /// billingd outcome filter, passed through.
-    pub outcome: Option<String>,
+    /// Only records in this state.
+    #[param(inline)]
+    pub outcome: Option<InvoiceOutcome>,
+}
+
+/// The states billingd keeps an issued record in.
+#[derive(Debug, Clone, Copy, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InvoiceOutcome {
+    Dispatched,
+    Paid,
+    Partial,
+    Disputed,
+    Cancelled,
+}
+
+impl InvoiceOutcome {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dispatched => "dispatched",
+            Self::Paid => "paid",
+            Self::Partial => "partial",
+            Self::Disputed => "disputed",
+            Self::Cancelled => "cancelled",
+        }
+    }
 }
 
 /// `GET /api/v1/portal/{malo_id}/invoices?limit=&outcome=`
 ///
-/// Proxies `billingd GET /api/v1/billing?malo_id=…`. The page size is clamped
-/// here: an unbounded `limit` reaches `billingd` as a full-table read on a
-/// customer-facing route.
+/// The billing records of the customer's own contracts at the Marktlokation.
+/// The page size is clamped here: an unbounded `limit` reaches `billingd` as a
+/// full-table read on a customer-facing route.
 #[utoipa::path(
     get,
     path = "/api/v1/portal/{malo_id}/invoices",
@@ -263,6 +284,7 @@ pub struct InvoicesQuery {
     ),
     responses(
         (status = 200, description = "billingd's billing records for the Marktlokation", body = serde_json::Value),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: nothing here is this customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "The upstream holds nothing for this Marktlokation", body = ApiError),
@@ -277,13 +299,10 @@ pub async fn get_invoices(
     Path(malo_id): Path<String>,
     Query(q): Query<InvoicesQuery>,
 ) -> ApiResult<Response> {
-    authorize(&cfg, &clients, &headers, &malo_id).await?;
+    let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
     let limit = q.limit.unwrap_or(24).clamp(1, MAX_INVOICE_PAGE);
-    let mut path = format!("/api/v1/billing?malo_id={malo_id}&limit={limit}");
-    if let Some(outcome) = q.outcome.as_deref() {
-        path.push_str(&format!("&outcome={outcome}"));
-    }
-    proxy_opt(clients.billingd.as_ref(), &path, "billingd").await
+    let outcome = q.outcome.map(InvoiceOutcome::as_str);
+    Ok(Json(reads::invoices(&clients, &ctx, outcome, limit).await?).into_response())
 }
 
 /// Largest invoice page a portal caller may request.
@@ -293,20 +312,18 @@ pub const MAX_INVOICE_PAGE: u32 = 100;
 ///
 /// Stream a billing document as XRechnung 3.0 CII XML (EN 16931).
 ///
-/// The record is read back and its `malo_id` compared to the authorised one
-/// before anything is rendered. Authorising only the path's `malo_id` would let
-/// any authenticated customer download any invoice in the tenant by id — the id
-/// is a UUID, but that is obscurity, not authorization.
+/// Only an invoice of the customer's own contracts; see [`reads::invoice_xml`].
 #[utoipa::path(
     get,
     path = "/api/v1/portal/{malo_id}/invoices/{record_id}/download",
     tag = "read",
     params(
         ("malo_id" = String, Path, description = "11-digit Marktlokations-ID the caller must own"),
-        ("record_id" = String, Path, description = "billingd record id"),
+        ("record_id" = uuid::Uuid, Path, description = "billingd record id"),
     ),
     responses(
         (status = 200, description = "The invoice as XRechnung 3.0 CII XML", body = String, content_type = "application/xml"),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: nothing here is this customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "No such record, or it belongs to another Marktlokation", body = ApiError),
@@ -318,57 +335,25 @@ pub async fn get_portal_invoice_download(
     Extension(cfg): Cfg,
     Extension(clients): Clients,
     headers: HeaderMap,
-    Path((malo_id, record_id)): Path<(String, String)>,
+    Path((malo_id, record_id)): Path<(String, uuid::Uuid)>,
 ) -> ApiResult<Response> {
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
-    let billingd = require(clients.billingd.as_ref(), "billingd")?;
-
-    match billingd
-        .get_json(&format!("/api/v1/billing/{record_id}"))
-        .await
-    {
-        Ok(Some(record)) => {
-            let owner = record["malo_id"].as_str().unwrap_or_default();
-            if owner != ctx.malo_id {
-                tracing::warn!(
-                    record_id,
-                    requested_malo = %ctx.malo_id,
-                    "portald: invoice download refused — record belongs to another Marktlokation"
-                );
-                // 404, not 403: confirming the record exists would turn the id
-                // space into an oracle for which invoices the tenant holds.
-                return Err(ApiError::NotFound);
-            }
-        }
-        Ok(None) => return Err(ApiError::NotFound),
-        Err(e) => {
-            tracing::warn!(record_id, error = %e, "portald: billingd record lookup failed");
-            return Err(upstream_err(e));
-        }
-    }
-
-    match billingd
-        .get_text(&format!("/api/v1/billing/{record_id}/xrechnung"))
-        .await
-    {
-        Ok(Some(xml)) => Ok((
-            StatusCode::OK,
-            [
-                (
-                    axum::http::header::CONTENT_TYPE,
-                    "application/xml".to_owned(),
-                ),
-                (
-                    axum::http::header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"rechnung-{record_id}.xml\""),
-                ),
-            ],
-            xml,
-        )
-            .into_response()),
-        Ok(None) => Err(ApiError::NotFound),
-        Err(e) => Err(upstream_err(e)),
-    }
+    let xml = reads::invoice_xml(&clients, &ctx, record_id).await?;
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/xml".to_owned(),
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"rechnung-{record_id}.xml\""),
+            ),
+        ],
+        xml,
+    )
+        .into_response())
 }
 
 // ── Account ledger ────────────────────────────────────────────────────────────
@@ -383,6 +368,7 @@ pub async fn get_portal_invoice_download(
     ),
     responses(
         (status = 200, description = "accountingd's open-items balance", body = serde_json::Value),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: nothing here is this customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "The upstream holds nothing for this Marktlokation", body = ApiError),
@@ -396,21 +382,16 @@ pub async fn get_balance(
     headers: HeaderMap,
     Path(malo_id): Path<String>,
 ) -> ApiResult<Response> {
-    authorize(&cfg, &clients, &headers, &malo_id).await?;
-    proxy_opt(
-        clients.accountingd.as_ref(),
-        &format!("/api/v1/accounts/{malo_id}/balance"),
-        "accountingd",
-    )
-    .await
+    let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
+    Ok(Json(reads::balance(&clients, &ctx).await?).into_response())
 }
 
 /// `GET /api/v1/portal/{malo_id}/kontoauszug?from=&to=` — account statement
 /// (§ 666 BGB).
 ///
-/// Both bounds are passed only when both are present — `accountingd` reads them
-/// as a pair and answers a period statement, opening at the balance the period
-/// started from. Without them the customer gets the whole account.
+/// With `from` and `to` a period statement, opening at the balance the period
+/// started from; otherwise the whole account. Where the Marktlokation had
+/// another customer, both are cut to this customer's own supply.
 #[utoipa::path(
     get,
     path = "/api/v1/portal/{malo_id}/kontoauszug",
@@ -421,6 +402,7 @@ pub async fn get_balance(
     ),
     responses(
         (status = 200, description = "accountingd's account statement", body = serde_json::Value),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: nothing here is this customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "The upstream holds nothing for this Marktlokation", body = ApiError),
@@ -435,14 +417,8 @@ pub async fn get_kontoauszug(
     Path(malo_id): Path<String>,
     Query(q): Query<PeriodQuery>,
 ) -> ApiResult<Response> {
-    authorize(&cfg, &clients, &headers, &malo_id).await?;
-    let path = match (q.from.as_deref(), q.to.as_deref()) {
-        (Some(from), Some(to)) => {
-            format!("/api/v1/accounts/{malo_id}/kontoauszug?from={from}&to={to}")
-        }
-        _ => format!("/api/v1/accounts/{malo_id}/kontoauszug"),
-    };
-    proxy_opt(clients.accountingd.as_ref(), &path, "accountingd").await
+    let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
+    Ok(Json(reads::statement(&clients, &ctx, q.from, q.to).await?).into_response())
 }
 
 /// `GET /api/v1/portal/{malo_id}/vorauszahlung` — Abschlag schedule (§ 40 Abs. 1 EnWG).
@@ -455,6 +431,7 @@ pub async fn get_kontoauszug(
     ),
     responses(
         (status = 200, description = "accountingd's Abschlag schedule", body = serde_json::Value),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: nothing here is this customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "The upstream holds nothing for this Marktlokation", body = ApiError),
@@ -468,13 +445,8 @@ pub async fn get_portal_vorauszahlung(
     headers: HeaderMap,
     Path(malo_id): Path<String>,
 ) -> ApiResult<Response> {
-    authorize(&cfg, &clients, &headers, &malo_id).await?;
-    proxy_opt(
-        clients.accountingd.as_ref(),
-        &format!("/api/v1/accounts/{malo_id}/vorauszahlung"),
-        "accountingd",
-    )
-    .await
+    let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
+    Ok(Json(reads::vorauszahlung(&clients, &ctx).await?).into_response())
 }
 
 // ── EEG + supply status ───────────────────────────────────────────────────────
@@ -489,6 +461,7 @@ pub async fn get_portal_vorauszahlung(
     ),
     responses(
         (status = 200, description = "einsd's EEG/KWKG plants and settlements", body = serde_json::Value),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: nothing here is this customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "The upstream holds nothing for this Marktlokation", body = ApiError),
@@ -502,13 +475,8 @@ pub async fn get_eeg_status(
     headers: HeaderMap,
     Path(malo_id): Path<String>,
 ) -> ApiResult<Response> {
-    authorize(&cfg, &clients, &headers, &malo_id).await?;
-    proxy_opt(
-        clients.einsd.as_ref(),
-        &format!("/api/v1/anlagen?malo_id={malo_id}"),
-        "einsd",
-    )
-    .await
+    let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
+    Ok(Json(reads::plants(&clients, &ctx).await?).into_response())
 }
 
 /// `GET /api/v1/portal/{malo_id}/versorgung` — supply status.
@@ -521,6 +489,7 @@ pub async fn get_eeg_status(
     ),
     responses(
         (status = 200, description = "marktd's supply status", body = serde_json::Value),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: nothing here is this customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "The upstream holds nothing for this Marktlokation", body = ApiError),
@@ -534,81 +503,11 @@ pub async fn get_versorgung(
     headers: HeaderMap,
     Path(malo_id): Path<String>,
 ) -> ApiResult<Response> {
-    authorize(&cfg, &clients, &headers, &malo_id).await?;
-    proxy_opt(
-        clients.marktd.as_ref(),
-        &format!("/api/v1/versorgung/{malo_id}"),
-        "marktd",
-    )
-    .await
+    let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
+    Ok(Json(reads::versorgung(&clients, &ctx).await?).into_response())
 }
 
-// ── Contract lookup ───────────────────────────────────────────────────────────
-
-/// Resolve `(vertrag_id, komponente_id)` for the authorised customer's MaLo.
-///
-/// `vertragd` keys contracts by customer, and the portal speaks MaLo-IDs, so
-/// this walks the customer's contracts to the component that carries the MaLo.
-/// The detail fetches run concurrently — the sequential version issued one
-/// round-trip per contract before it could answer, on the critical path of
-/// every write route.
-///
-/// A component without a parseable `id` is skipped rather than aborting the
-/// search — one malformed row must not make the lookup answer "no contract"
-/// and reject a lawful Kündigung.
-async fn resolve_vertrag_for_malo(
-    vertragd: &UpstreamClient,
-    ctx: &PortalAuthCtx,
-) -> Option<(uuid::Uuid, uuid::Uuid)> {
-    let list = vertragd
-        .get_json(&format!("/api/v1/kunden/{}/vertraege", ctx.customer_id))
-        .await
-        .ok()
-        .flatten()?;
-    let ids: Vec<uuid::Uuid> = list
-        .as_array()?
-        .iter()
-        .filter_map(|v| v["id"].as_str()?.parse().ok())
-        .collect();
-
-    let details = futures::future::join_all(ids.iter().map(|vtid| async move {
-        let detail = vertragd
-            .get_json(&format!("/api/v1/vertraege/{vtid}"))
-            .await
-            .ok()
-            .flatten();
-        (*vtid, detail)
-    }))
-    .await;
-
-    for (vtid, detail) in details {
-        let Some(detail) = detail else { continue };
-        let Some(komps) = detail["komponenten"].as_array() else {
-            continue;
-        };
-        for komp in komps {
-            if komp["malo_id"].as_str() == Some(ctx.malo_id.as_str())
-                && let Some(komp_id) = komp["id"].as_str().and_then(|s| s.parse().ok())
-            {
-                return Some((vtid, komp_id));
-            }
-        }
-    }
-    None
-}
-
-/// Resolve the contract, or produce the 404/503 to return.
-async fn require_vertrag<'a>(
-    clients: &'a PortalClients,
-    ctx: &PortalAuthCtx,
-) -> ApiResult<(&'a UpstreamClient, uuid::Uuid, uuid::Uuid)> {
-    let vertragd = require(clients.vertragd.as_ref(), "vertragd")?;
-    match resolve_vertrag_for_malo(vertragd, ctx).await {
-        Some((vtid, komp_id)) => Ok((vertragd, vtid, komp_id)),
-        // No contract for this MaLo is the resource the route names not existing.
-        None => Err(ApiError::NotFound),
-    }
-}
+// ── Contract ──────────────────────────────────────────────────────────────────
 
 /// `GET /api/v1/portal/{malo_id}/vertrag`
 ///
@@ -638,8 +537,14 @@ pub async fn get_portal_vertrag(
     Path(malo_id): Path<String>,
 ) -> ApiResult<Response> {
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
-    let (vertragd, vtid, _) = require_vertrag(&clients, &ctx).await?;
-    proxy(vertragd, &format!("/api/v1/vertraege/{vtid}")).await
+    let vertragd = require(clients.vertragd.as_ref(), "vertragd")?;
+    let path = format!("/api/v1/vertraege/{}", ctx.contract()?.vertrag_id);
+    let mut contract = reads::get(vertragd, &path, &[]).await?;
+    // The operator's own remarks, as on the customer record.
+    if let Some(vertrag) = contract["vertrag"].as_object_mut() {
+        vertrag.remove("notizen");
+    }
+    Ok(Json(contract).into_response())
 }
 
 // ── Self-service writes (§ 41 EnWG customer rights) ──────────────────────────
@@ -648,13 +553,14 @@ pub async fn get_portal_vertrag(
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PortalTarifwechselRequest {
-    /// New product code in `productd`.
-    pub new_product_code: String,
-    /// When the new tariff takes effect (`YYYY-MM-DD`).
+    /// The Endkunden-Angebot of `productd` the customer accepts. It fixes the
+    /// product and its prices; the portal names neither.
+    pub angebot_id: uuid::Uuid,
+    /// When the new tariff takes effect (`YYYY-MM-DD`), after today.
     ///
     /// Whether that date is reachable is `vertragd`'s decision: it depends on
-    /// the Vertragsart, the running Preisgarantie and the billing cycle.
-    pub wirksamkeit: String,
+    /// the offer and the running Preisgarantie.
+    pub wirksamkeit: Date,
     /// Optional customer reason, kept in the contract audit trail.
     pub grund: Option<String>,
 }
@@ -666,9 +572,8 @@ pub struct PortalTarifwechselRequest {
 /// **The notice period is not checked here.** § 41 EnWG states none for a
 /// tariff switch, and the facts that decide the real one — Vertragsart,
 /// running Preisgarantie, billing cycle — live in `vertragd`. A second, simpler
-/// rule here could only disagree with the one that decides. Only the date
-/// *format* is this service's business; `vertragd` answers 422 with the rule it
-/// applied, relayed unchanged.
+/// rule here could only disagree with the one that decides. `vertragd` answers
+/// 422 with the rule it applied, relayed unchanged.
 #[utoipa::path(
     post,
     path = "/api/v1/portal/{malo_id}/tarifwechsel",
@@ -679,7 +584,6 @@ pub struct PortalTarifwechselRequest {
     request_body = PortalTarifwechselRequest,
     responses(
         (status = 202, description = "vertragd registered the switch", body = serde_json::Value),
-        (status = 400, description = "`wirksamkeit` is not YYYY-MM-DD", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "No contract carries this Marktlokation", body = ApiError),
@@ -696,37 +600,39 @@ pub async fn post_portal_tarifwechsel(
     Json(req): Json<PortalTarifwechselRequest>,
 ) -> ApiResult<Response> {
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
-    if !is_iso_date(&req.wirksamkeit) {
-        return Err(ApiError::bad_request("wirksamkeit must be YYYY-MM-DD"));
-    }
-    let (vertragd, vtid, komp_id) = require_vertrag(&clients, &ctx).await?;
+    let vertragd = require(clients.vertragd.as_ref(), "vertragd")?;
+    let supply = ctx.contract()?;
 
     // A switch the customer made in the portal is not a supplier exercising a
     // reserved right to change the contract, so § 41 Abs. 5 EnWG does not
     // attach: Satz 1 obliges notice of a *beabsichtigte* unilateral change and
-    // Satz 4 hangs the Sonderkündigungsrecht on that same act. `vertragd`
-    // decides that from `initiator`, which is required and has no default
-    // precisely because confirming a customer's own choice and announcing an
-    // imposed change are different legal acts.
+    // Satz 4 hangs the Sonderkündigungsrecht on that same act. `vertragd` has a
+    // route of its own for the customer's act, which takes the accepted offer
+    // and no product.
     let body = serde_json::json!({
-        "komp_id":          komp_id,
-        "new_product_code": req.new_product_code,
-        "wirksamkeit":      req.wirksamkeit,
-        "grund":            req.grund,
-        "initiator":        "KUNDE",
+        "komp_id":     supply.komponente_id,
+        "angebot_id":  req.angebot_id,
+        "wirksamkeit": req.wirksamkeit,
+        "grund":       req.grund,
     });
     match vertragd
-        .post_json(&format!("/api/v1/vertraege/{vtid}/tarifwechsel"), &body)
+        .post_json(
+            &format!(
+                "/api/v1/vertraege/{}/tarifwechsel/angebot",
+                supply.vertrag_id
+            ),
+            &body,
+        )
         .await
     {
         Ok((status, resp_body)) => relay_write(
             status,
             resp_body.clone(),
             serde_json::json!({
-                "message":          "Tarifwechsel registered",
-                "wirksamkeit":      req.wirksamkeit,
-                "new_product_code": req.new_product_code,
-                "detail":           resp_body,
+                "message":     "Tarifwechsel registered",
+                "wirksamkeit": req.wirksamkeit,
+                "angebot_id":  req.angebot_id,
+                "detail":      resp_body,
             }),
         ),
         Err(e) => Err(upstream_err(e)),
@@ -741,7 +647,7 @@ pub struct PortalKuendigungRequest {
     ///
     /// `GET /api/v1/portal/{malo_id}/kuendigungsfrist` answers which dates are
     /// reachable before this is sent.
-    pub lieferende: String,
+    pub lieferende: Date,
     /// Why. Decides the notice period: `ORDENTLICH` (default),
     /// `PREISANPASSUNG` (§ 41 Abs. 5 Satz 4 EnWG), `UMZUG` (§ 41b Abs. 5 EnWG)
     /// or `LIEFERANTENWECHSEL`.
@@ -780,17 +686,17 @@ pub async fn get_portal_kuendigungsfrist(
     Path(malo_id): Path<String>,
 ) -> ApiResult<Response> {
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
-    let (vertragd, vtid, _) = require_vertrag(&clients, &ctx).await?;
-    proxy(
-        vertragd,
-        &format!("/api/v1/vertraege/{vtid}/kuendigungsfrist"),
-    )
-    .await
+    let vertragd = require(clients.vertragd.as_ref(), "vertragd")?;
+    let path = format!(
+        "/api/v1/vertraege/{}/kuendigungsfrist",
+        ctx.contract()?.vertrag_id
+    );
+    Ok(Json(reads::get(vertragd, &path, &[]).await?).into_response())
 }
 
 /// `POST /api/v1/portal/{malo_id}/kuendigen`
 ///
-/// Customer-initiated termination. Format-checked here, decided by `vertragd`
+/// Customer-initiated termination, decided by `vertragd`
 /// — see [`get_portal_kuendigungsfrist`] for why the period is not duplicated.
 #[utoipa::path(
     post,
@@ -802,7 +708,6 @@ pub async fn get_portal_kuendigungsfrist(
     request_body = PortalKuendigungRequest,
     responses(
         (status = 202, description = "vertragd registered the Kündigung", body = serde_json::Value),
-        (status = 400, description = "`lieferende` is not YYYY-MM-DD", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 404, description = "No contract carries this Marktlokation", body = ApiError),
@@ -819,10 +724,8 @@ pub async fn post_portal_kuendigen(
     Json(req): Json<PortalKuendigungRequest>,
 ) -> ApiResult<Response> {
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
-    if !is_iso_date(&req.lieferende) {
-        return Err(ApiError::bad_request("lieferende must be YYYY-MM-DD"));
-    }
-    let (vertragd, vtid, _) = require_vertrag(&clients, &ctx).await?;
+    let vertragd = require(clients.vertragd.as_ref(), "vertragd")?;
+    let vtid = ctx.contract()?.vertrag_id;
 
     let body = serde_json::json!({
         "lieferende": req.lieferende,
@@ -882,7 +785,7 @@ pub async fn get_portal_kontakt(
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
     let vertragd = require(clients.vertragd.as_ref(), "vertragd")?;
     match vertragd
-        .get_json(&format!("/api/v1/kunden/{}", ctx.customer_id))
+        .get_json(&format!("/api/v1/kunden/{}", ctx.customer_id), &[])
         .await
     {
         Ok(Some(body)) => {
@@ -1022,6 +925,7 @@ pub struct PortalSepaRequest {
     request_body = PortalSepaRequest,
     responses(
         (status = 201, description = "accountingd registered the mandate", body = serde_json::Value),
+        (status = 409, description = "`supply_not_started` / `supply_ended`: the account is another customer's", body = ApiError),
         (status = 401, description = "No bearer token, an unverifiable one, or no customer behind it", body = ApiError),
         (status = 403, description = "The customer does not own this Marktlokation", body = ApiError),
         (status = 422, description = "accountingd refused; its status (any 4xx) and body are relayed unchanged", body = serde_json::Value),
@@ -1036,8 +940,11 @@ pub async fn put_portal_sepa(
     Path(malo_id): Path<String>,
     Json(req): Json<PortalSepaRequest>,
 ) -> ApiResult<Response> {
-    authorize(&cfg, &clients, &headers, &malo_id).await?;
+    let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
     let accountingd = require(clients.accountingd.as_ref(), "accountingd")?;
+    // One account per Marktlokation: a mandate given before Lieferbeginn would
+    // replace the one the predecessor still pays by.
+    reads::account_is_own(&ctx)?;
 
     // `debtor_address` is **omitted** when absent, never sent as `null`.
     // `accountingd`'s `CreateMandateRequest` denies unknown fields and takes the
@@ -1076,11 +983,6 @@ fn mandatsref(malo_id: &str) -> String {
     format!("PORTAL-{malo_id}-{}", &unique[..16])
 }
 
-/// `YYYY-MM-DD`, and a date that exists.
-fn is_iso_date(s: &str) -> bool {
-    time::Date::parse(s, &time::format_description::well_known::Iso8601::DATE).is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1101,18 +1003,6 @@ mod tests {
     #[test]
     fn mandate_references_are_unique_per_mandate() {
         assert_ne!(mandatsref("51238696012"), mandatsref("51238696012"));
-    }
-
-    /// A present-but-malformed date is a 400. Both write routes accept the date
-    /// the customer typed and pass it to `vertragd`, so the format check is the
-    /// only thing standing between a typo and a rejected market message.
-    #[test]
-    fn date_validation_accepts_iso_and_rejects_the_rest() {
-        assert!(is_iso_date("2026-06-01"));
-        assert!(!is_iso_date("01.06.2026"), "German format is not ISO 8601");
-        assert!(!is_iso_date("2026-6-1"), "unpadded components are not ISO");
-        assert!(!is_iso_date("2026-02-30"), "a date that does not exist");
-        assert!(!is_iso_date(""));
     }
 
     /// An unbounded `limit` on a customer-facing route reaches `billingd` as a
@@ -1136,8 +1026,9 @@ mod tests {
 /// **Not the same list as `/invoices`.** That one is billing *records* —
 /// what was calculated, drafts included. This is what the customer received.
 ///
-/// Scoped by the authorised MaLo; `outputd` refuses an unscoped document query
-/// outright, so the scope is enforced on both sides of the hop.
+/// Scoped by the authorised MaLo — `outputd` refuses an unscoped document query
+/// outright — and, where the Marktlokation had another customer, by the
+/// Kundennummer and the customer's own invoice numbers.
 #[utoipa::path(
     get,
     path = "/api/v1/portal/{malo_id}/dokumente",
@@ -1164,14 +1055,12 @@ pub async fn get_dokumente(
 ) -> ApiResult<Response> {
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let mut path = format!("/api/v1/documents?malo_id={}&limit={limit}", ctx.malo_id);
-    if let Some(kind) = q.kind.as_deref().filter(|k| {
-        // An allowlist, not a passthrough — the value reaches outputd.
-        matches!(*k, "INVOICE" | "MAHNUNG" | "PREISANPASSUNG")
-    }) {
-        path.push_str(&format!("&kind={kind}"));
-    }
-    proxy_opt(clients.outputd.as_ref(), &path, "outputd").await
+    // An allowlist, not a passthrough — the value reaches outputd.
+    let kind = q
+        .kind
+        .as_deref()
+        .filter(|k| matches!(*k, "INVOICE" | "MAHNUNG" | "PREISANPASSUNG"));
+    Ok(Json(reads::documents(&clients, &ctx, kind, limit).await?).into_response())
 }
 
 /// Filters for the document inbox.
@@ -1188,9 +1077,9 @@ pub struct DokumenteQuery {
 ///
 /// The document itself — the bytes that were issued, not a re-render.
 ///
-/// The document is read back and its `malo_id` compared to the authorised one
-/// before anything is streamed, as the invoice download does: a UUID is
-/// obscurity, not authorization.
+/// The document is read back and checked to be the customer's before anything is
+/// streamed, as the invoice download does: a UUID is obscurity, not
+/// authorization.
 ///
 /// Fetching it also marks the portal delivery **read** — the evidence a
 /// § 41f EnWG dispute asks about.
@@ -1200,7 +1089,7 @@ pub struct DokumenteQuery {
     tag = "documents",
     params(
         ("malo_id" = String, Path, description = "11-digit Marktlokations-ID the caller must own"),
-        ("document_id" = String, Path, description = "outputd document id"),
+        ("document_id" = uuid::Uuid, Path, description = "outputd document id"),
     ),
     responses(
         (status = 200, description = "The issued document's bytes, with the media type outputd recorded", body = String, content_type = "application/pdf"),
@@ -1215,32 +1104,12 @@ pub async fn get_dokument(
     Extension(cfg): Cfg,
     Extension(clients): Clients,
     headers: HeaderMap,
-    Path((malo_id, document_id)): Path<(String, String)>,
+    Path((malo_id, document_id)): Path<(String, uuid::Uuid)>,
 ) -> ApiResult<Response> {
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
     let outputd = require(clients.outputd.as_ref(), "outputd")?;
 
-    let document = match outputd
-        .get_json(&format!("/api/v1/documents/{document_id}"))
-        .await
-    {
-        Ok(Some(d)) => d,
-        Ok(None) => return Err(ApiError::NotFound),
-        Err(e) => {
-            tracing::warn!(document_id, error = %e, "portald: outputd document lookup failed");
-            return Err(upstream_err(e));
-        }
-    };
-    if document["malo_id"].as_str().unwrap_or_default() != ctx.malo_id {
-        tracing::warn!(
-            document_id,
-            requested_malo = %ctx.malo_id,
-            "portald: document refused — it belongs to another Marktlokation"
-        );
-        // 404, not 403: confirming the document exists would turn the id space
-        // into an oracle for what the tenant has issued.
-        return Err(ApiError::NotFound);
-    }
+    let document = reads::document(&clients, &ctx, document_id).await?;
 
     // Best-effort, before the bytes: a failed receipt must not withhold the
     // customer's own document.
@@ -1255,7 +1124,7 @@ pub async fn get_dokument(
             )
             .await
     {
-        tracing::warn!(document_id, error = %e, "portald: could not record the portal read receipt");
+        tracing::warn!(%document_id, error = %e, "portald: could not record the portal read receipt");
     }
 
     match outputd
@@ -1266,7 +1135,7 @@ pub async fn get_dokument(
             let kind = document["kind"].as_str().unwrap_or("dokument");
             let name: String = document["subject_ref"]
                 .as_str()
-                .unwrap_or(&document_id)
+                .map_or_else(|| document_id.to_string(), str::to_owned)
                 .chars()
                 .map(|c| {
                     if c.is_ascii_alphanumeric() || c == '-' {

@@ -431,7 +431,7 @@ pub fn zulaessige_kuendigungsfrist_monate(haushaltskunde: bool, vertraglich: i32
 /// 1 February (31 days), and from 1 February on 1 March (28). A flat 30 days is
 /// one day *short* of the statute for every 31-day month, and two days longer
 /// than it for February.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(tag = "einheit", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Frist {
     /// A day-denominated period. Weeks are exact multiples of 7 days, so they
@@ -481,7 +481,7 @@ fn add_monate(from: Date, monate: u32) -> Date {
 }
 
 /// How much notice a price change needs, and under which rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Preisanpassungsregime {
     /// The statutory period, in the unit the statute uses.
     pub frist: Frist,

@@ -94,6 +94,140 @@ pub(super) struct AddressedMalo {
     antwortcode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codeliste: Option<String>,
+    /// When an `executed` Sperrung or Entsperrung was done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completed_at: Option<String>,
+    /// The MSB an executed Sperrung or Entsperrung was reported to beside the
+    /// LF. Absent on an `executed` outcome, no MSB was told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    msb_mp_id: Option<String>,
+}
+
+/// The LF's Sperr- or Entsperrauftrag at the NB, with what it asks of the
+/// field work (ORDERS AHB 1.1b Kap. 4.3).
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IncomingSupplyOrder {
+    pid: u32,
+    sparte: String,
+    own_role: String,
+    own_mp_id: String,
+    partner_mp_id: String,
+    answer_context: String,
+    market_reference: MarketReference,
+    malo_id: String,
+    /// `DTM+137`, when the LF issued the order: nothing done for it lies
+    /// before this instant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    document_date: Option<String>,
+    /// `DTM+203`, the fixed Sperrtermin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    ausfuehrung_am: Option<String>,
+    /// `DTM+469`, the earliest Sperrtermin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    fruehestens_am: Option<String>,
+    /// `IMD` `Z53` / `Z54`, the hours an Entsperrung may be carried out in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arbeitszeit: Option<PermittedHours>,
+    /// `NAD+Z24`, where the NB meets the LF's Beauftragter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    treffpunkt: Option<MeetingPoint>,
+    /// `FTX+ACB`, the LF's remark.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hinweis: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum PermittedHours {
+    WorkingHours,
+    IncludingOutsideWorkingHours,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MeetingPoint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hinweis: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strasse: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plz: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    land: Option<String>,
+}
+
+/// The MSB's Auftrag Änderung der Technik (ORDERS 17011): what is to be done
+/// at which Messlokation in which period, and what came of it.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MeteringWork {
+    pid: u32,
+    sparte: String,
+    own_role: String,
+    own_mp_id: String,
+    /// The NB or LF that ordered.
+    partner_mp_id: String,
+    answer_context: String,
+    /// The Auftrag's `BGM` DE 1004.
+    document_number: String,
+    /// From the answer on: the 17011 does not say in which Marktrolle its
+    /// sender ordered, the MSB states it when it answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    market_reference: Option<MarketReference>,
+    melo_id: Option<String>,
+    /// `SG29 PIA+5` — the ordered Produkt-Codes.
+    produkte: Vec<String>,
+    /// First day of the ordered period.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date"))]
+    fruehestens_am: Option<String>,
+    /// Last day of the ordered period.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date"))]
+    spaetestens_am: Option<String>,
+    /// `rejected`, `executed` or `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
+    /// The day of the visit the outcome rests on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date"))]
+    besuch_am: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+/// `E_0233` decision received by the gMSB while the LF/NB notices remain due.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AnnouncementAnswered {
+    pid: u32,
+    melo_id: String,
+    empfaengerrolle: String,
+    own_role: String,
+    partner_mp_id: String,
+    answer_context: String,
+    sparte: String,
+    antwortcode: String,
+    codeliste: String,
+}
+
+/// An answer given or received while the process still has work to do.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub(super) enum ProcessAnswered {
+    Announcement(Box<AnnouncementAnswered>),
+    /// The NB confirmed the LF's order; the act and its report are due.
+    SupplyOrder(Box<AddressedMalo>),
+    /// The MSB confirmed a 17011; the visit is due.
+    MeteringWork(Box<MeteringWork>),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -455,8 +589,10 @@ pub(super) enum ProcessInitiated {
     IncomingSupplyApplication(Box<IncomingSupplyApplication>),
     AllocationNotice(Box<AllocationNotice>),
     AddressedMalo(Box<AddressedMalo>),
+    IncomingSupplyOrder(Box<IncomingSupplyOrder>),
     Announcement(Box<Announcement>),
     IncomingDeviceOrder(Box<IncomingDeviceOrder>),
+    MeteringWork(Box<MeteringWork>),
     ReadingOrder(Box<ReadingOrder>),
     IncomingInvoice(Box<IncomingInvoice>),
     PaymentRefusal(Box<PaymentRefusal>),
@@ -474,5 +610,6 @@ pub(super) enum ProcessCompleted {
     BalancingAuthorization(Box<BalancingAuthorization>),
     MeterOperatorAssigned(Box<MeterOperatorAssigned>),
     MeterOrderRefused(Box<MeterOrderRefused>),
+    MeteringWork(Box<MeteringWork>),
     InvoiceOutcome(Box<InvoiceOutcome>),
 }

@@ -48,6 +48,27 @@ pub(super) fn local_sender(
     store: &mako_engine::store_slatedb::SlateDbStore,
     registry: &Arc<makod::party_registry::MpIdRegistry>,
 ) -> makod::as4_sender::BdewAs4Sender {
+    sender_with_routes(
+        store,
+        registry,
+        &[
+            // 55001 — Anmeldung Lieferbeginn (LF → NB), spawn-capable on the NB side.
+            (55001, "gpke-supplier-change"),
+            (44037, mako_geli_gas::zuordnungsmeldung::WORKFLOW_NAME),
+            (44038, mako_geli_gas::zuordnungsmeldung::WORKFLOW_NAME),
+            (44007, mako_geli_gas::WORKFLOW_NAME),
+            (55002, "gpke-lf-anmeldung"),
+            (55037, "gpke-zuordnungsmeldung"),
+            (55240, mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME),
+        ],
+    )
+}
+
+fn sender_with_routes(
+    store: &mako_engine::store_slatedb::SlateDbStore,
+    registry: &Arc<makod::party_registry::MpIdRegistry>,
+    routes: &[(u32, &'static str)],
+) -> makod::as4_sender::BdewAs4Sender {
     let tenant = mako_engine::ids::TenantId::from_tenant(registry.primary_mp_id());
     // Dispatcher + loopback state, mirroring `main.rs` wiring.
     let dispatcher = Arc::new(makod::ingest_dispatcher::EdifactIngestDispatcher::new(
@@ -57,14 +78,9 @@ pub(super) fn local_sender(
         tenant,
     ));
     let mut pid_router = mako_engine::pid_router::PidRouter::new();
-    // 55001 — Anmeldung Lieferbeginn (LF → NB), spawn-capable on the NB side.
-    pid_router.register(55001, "gpke-supplier-change");
-    pid_router.register(44037, mako_geli_gas::zuordnungsmeldung::WORKFLOW_NAME);
-    pid_router.register(44038, mako_geli_gas::zuordnungsmeldung::WORKFLOW_NAME);
-    pid_router.register(44007, mako_geli_gas::WORKFLOW_NAME);
-    pid_router.register(55002, "gpke-lf-anmeldung");
-    pid_router.register(55037, "gpke-zuordnungsmeldung");
-    pid_router.register(55240, mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME);
+    for (pid, workflow) in routes {
+        pid_router.register(*pid, *workflow);
+    }
     let platform = Arc::new(edi_energy::Platform::with_all_profiles());
     let loopback = Arc::new(makod::edifact_api::EdifactApiState {
         platform: Arc::clone(&platform),
@@ -76,7 +92,7 @@ pub(super) fn local_sender(
         max_body_bytes: 1024 * 1024,
         partner_store: None,
         tenant_id: tenant,
-        dl_sink: Arc::new(mako_engine::dead_letter::LogDeadLetterSink),
+        dl_sink: Arc::new(store.as_dead_letter_sink(tenant)),
         dispatcher: Some(Arc::clone(&dispatcher)),
         contrl_ack: None,
     });
@@ -124,6 +140,29 @@ pub(super) fn local_sender(
     )
 }
 
+/// A sendable 55001 from our own LF to our own NB.
+fn anmeldung_55001(malo: &str) -> serde_json::Value {
+    serde_json::json!({
+        "pid": 55001,
+        "sender": OWN_LF,
+        "receiver": OWN_NB,
+        "malo": malo,
+        "process_date": "2026-03-01",
+        // `SG8 SEQ+Z79` is Muss on 55001 (UTILMD AHB Strom 2.1 Kap. 5.3): the NB
+        // cannot assign the Marktlokation without a Bilanzkreis, so a command
+        // that omits it renders a message the pre-send gate dead-letters.
+        "bilanzkreis": "11XBK-EEG------Q",
+        // The rest of the 55001 column: the Transaktionsgrund, the
+        // Marktlokation's Gruppenzuordnung, the Kunde's EnFG-Grundlage,
+        // and the Kunde with a Korrespondenzanschrift.
+        "transaktionsgrund": "E03",
+        "kundengruppe": "Z15",
+        "enfg_grundlage": "ZG0",
+        "kunde_name": "Mustermann, Max",
+        "kunde_anschrift": { "strasse": "Musterstr. 1", "plz": "10115", "ort": "Berlin", "land": "DE" },
+    })
+}
+
 /// The full loopback round-trip: a UTILMD outbox message addressed to our own
 /// NB MP-ID is rendered, re-parsed, and dispatched in-process; afterwards the
 /// process registry holds the spawned process for the MaLo.
@@ -146,29 +185,7 @@ async fn loopback_round_trip_spawns_process() {
 
     // A UTILMD 55001 addressed to OUR OWN NB MP-ID.
     let malo = "51238696781";
-    let mut msg = support::outbox_message(
-        "UTILMD",
-        OWN_NB,
-        serde_json::json!({
-            "pid": 55001,
-            "sender": OWN_LF,
-            "receiver": OWN_NB,
-            "malo": malo,
-            "process_date": "2026-03-01",
-            // `SG8 SEQ+Z79` is Muss on 55001 (UTILMD AHB Strom 2.1 Kap. 5.3): the NB
-            // cannot assign the Marktlokation without a Bilanzkreis, so a command
-            // that omits it renders a message the pre-send gate dead-letters.
-            "bilanzkreis": "11XBK-EEG------Q",
-            // The rest of the 55001 column: the Transaktionsgrund, the
-            // Marktlokation's Gruppenzuordnung, the Kunde's EnFG-Grundlage,
-            // and the Kunde with a Korrespondenzanschrift.
-            "transaktionsgrund": "E03",
-            "kundengruppe": "Z15",
-            "enfg_grundlage": "ZG0",
-            "kunde_name": "Mustermann, Max",
-            "kunde_anschrift": { "strasse": "Musterstr. 1", "plz": "10115", "ort": "Berlin", "land": "DE" },
-        }),
-    );
+    let mut msg = support::outbox_message("UTILMD", OWN_NB, anmeldung_55001(malo));
 
     // The rendered UTILMD must pass its own AHB profile — the pre-send gate
     // dead-letters anything that does not.
@@ -201,6 +218,33 @@ async fn loopback_round_trip_spawns_process() {
             .any(|id| id.workflow_id.name.as_ref() == "gpke-supplier-change"),
         "loopback dispatch must spawn a gpke-supplier-change process for the MaLo; got: {found:?}"
     );
+}
+
+/// A self-addressed message that reaches no workflow ends as a dead letter the
+/// operator can read. Acknowledged without one, a message the sender's process
+/// counts as delivered would exist nowhere.
+#[tokio::test]
+async fn a_self_addressed_message_no_workflow_takes_is_dead_lettered() {
+    use mako_engine::{builder::As4Sender as _, ids::TenantId, store_slatedb::SlateDbStore};
+
+    let registry = Arc::new(viu_registry());
+    let tenant = TenantId::from_tenant(registry.primary_mp_id());
+    let cases: [(&str, &[(u32, &'static str)]); 2] = [
+        ("unknown_pid", &[]),
+        ("not_dispatchable", &[(55001, "no-such-workflow")]),
+    ];
+    for (reason, routes) in cases {
+        let store = SlateDbStore::open_in_memory().await.unwrap();
+        let mut msg = support::outbox_message("UTILMD", OWN_NB, anmeldung_55001("51238696781"));
+        msg.tenant_id = tenant;
+        sender_with_routes(&store, &registry, routes)
+            .send(&msg)
+            .await
+            .unwrap_or_else(|e| panic!("{reason}: settled by its dead letter, got {e}"));
+        let letters = store.list_dead_letters(10).await.unwrap();
+        assert_eq!(letters.len(), 1, "{reason}: {letters:?}");
+        assert_eq!(letters[0].reason_label, reason, "{letters:?}");
+    }
 }
 
 /// One instance, both active FVs: the same UTILMD wire dispatches under

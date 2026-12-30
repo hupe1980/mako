@@ -1,6 +1,6 @@
 //! The router state every core handler receives.
 
-use crate::pg::{PgCorrelationIndex, PgMaloRepository, PgMeloRepository, PgPartnerRepository};
+use crate::pg::{PgMaloRepository, PgMeloRepository, PgPartnerRepository};
 
 /// The repositories and identity behind the core routes, passed to handlers as
 /// `State<Arc<AppState>>`.
@@ -14,8 +14,6 @@ pub struct AppState {
     pub malo_repo: PgMaloRepository,
     /// MeLo master data.
     pub melo_repo: PgMeloRepository,
-    /// Process correlation index.
-    pub correlation_index: PgCorrelationIndex,
     /// Market partners.
     pub partner_repo: PgPartnerRepository,
     /// Data-isolation key for this deployment.

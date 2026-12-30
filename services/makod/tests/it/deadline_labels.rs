@@ -46,7 +46,7 @@ const LABEL_RESOLVERS: &[&str] = &["device_change_window_label"];
 
 /// The functions a workflow's one guard may live in. `on_deadline` and the
 /// `TimeoutExpired` arm both call it.
-const GUARD_FNS: &[&str] = &["window_open", "answer_owed", "nomres_window_open"];
+const GUARD_FNS: &[&str] = &["window_open", "answer_owed", "nomres_window_open", "lapses"];
 
 fn workspace_root() -> PathBuf {
     // …/services/makod → …
@@ -762,6 +762,19 @@ fn window_open(label: &str, state: &S) -> bool {
     label == ANTWORT_WINDOW_LABEL || label == REGISTERED_LABEL
 }
 "#;
+    // A door generic over a trait registers what its implementations assign.
+    let sparte = r#"
+pub const STORNO_LABEL: &str = "gas-storno";
+pub const FORGOTTEN_LABEL: &str = "gas-forgotten";
+
+impl SperrSparte for Gas {
+    const STORNO_LABEL: &'static str = STORNO_LABEL;
+    const FORGOTTEN_LABEL: &'static str = FORGOTTEN_LABEL;
+}
+"#;
+    let generic = r#"
+async fn door<S: SperrSparte>() { spawn_process(cmd, &[(S::STORNO_LABEL, due)]).await; }
+"#;
     // Another module's constant of the same name is registered — and must not
     // count for this one.
     let other = r#"
@@ -782,15 +795,29 @@ async fn door() { spawn_process(cmd, &[(REGISTERED_LABEL, due)]).await; }
             other.to_owned(),
         ),
         (root.join("services/makod/src/door.rs"), door.to_owned()),
+        (root.join("crates/mako-gas/src/gas.rs"), sparte.to_owned()),
+        (
+            root.join("services/makod/src/generic.rs"),
+            generic.to_owned(),
+        ),
     ];
     let unregistered = unregistered_labels(
         &root,
         &files,
-        &["thing-antwort", "thing-registered", "other-antwort"],
+        &[
+            "thing-antwort",
+            "thing-registered",
+            "other-antwort",
+            "gas-storno",
+            "gas-forgotten",
+        ],
     );
     assert_eq!(
         unregistered,
-        vec!["thing-antwort (crates/mako-thing/src/thing.rs)".to_owned()]
+        [
+            "gas-forgotten (crates/mako-gas/src/gas.rs)",
+            "thing-antwort (crates/mako-thing/src/thing.rs)"
+        ]
     );
 }
 
@@ -894,6 +921,14 @@ fn registration_text(src: &str) -> String {
     text
 }
 
+/// The trait whose associated constant `name` the file `src` sets to its own
+/// `constant`: a function generic over that trait registers it as `S::NAME`.
+fn assigned_by<'a>(src: &'a str, name: &str, constant: &str) -> Option<&'a str> {
+    let at = src.find(&format!("    const {name}: &'static str = {constant};"))?;
+    let head = src[..at].rsplit("\nimpl ").next()?;
+    head.split(" for ").next()
+}
+
 /// The labels in `owned` that no production mention registers, as
 /// `value (file)`.
 fn unregistered_labels(root: &Path, files: &[(PathBuf, String)], owned: &[&str]) -> Vec<String> {
@@ -970,7 +1005,15 @@ fn unregistered_labels(root: &Path, files: &[(PathBuf, String)], owned: &[&str])
                             .to_owned()
                     });
                     let refers = match qualifier.as_deref() {
-                        Some(q) => q == c.module || q == c.krate,
+                        Some(q) => {
+                            q == c.module
+                                || q == c.krate
+                                || files
+                                    .iter()
+                                    .find(|(p, _)| *p == c.file)
+                                    .and_then(|(_, own)| assigned_by(own, &spelling, &c.name))
+                                    .is_some_and(|tr| src.contains(&format!("<{q}: {tr}>")))
+                        }
                         // A bare spelling names the file's own constant where it
                         // defines one, and otherwise one its imports bring in.
                         None => {
@@ -1068,7 +1111,6 @@ const UNCLASSIFIED: &[&str] = &[
     "gabi-gas-nomination",
     "geli-gas-datenabruf",
     "geli-gas-geschaeftsdatenanfrage",
-    "geli-gas-sperrung-nb",
     "geli-gas-stammdatenaenderung",
     "geli-gas-stornierung",
     "gpke-abrechnungsdaten",
@@ -1083,7 +1125,6 @@ const UNCLASSIFIED: &[&str] = &[
     "gpke-kuendigung",
     "gpke-nb-lieferende",
     "gpke-neuanlage",
-    "gpke-sperrung",
     "gpke-stammdatenaenderung",
     "gpke-stornierung",
     "mabis-billing",

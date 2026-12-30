@@ -132,6 +132,47 @@ impl mako_service::EventPayload for GridAccessUpdated {
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
+pub(crate) struct GridConnectionUpdated {
+    #[schemars(extend("format" = "uuid"))]
+    pub begehren_id: String,
+    pub nb_mp_id: String,
+    pub referenz: String,
+    /// `kleine_anlage`, `solar_bis_100_kw`, `anlage` or `ohne_eeg`.
+    pub klasse: String,
+    #[schemars(extend("format" = "date"))]
+    pub eingang_am: String,
+    /// `erfasst`, the event recorded, or the answer sent.
+    pub anlass: String,
+}
+
+impl mako_service::EventPayload for GridConnectionUpdated {
+    const TYPE: &'static str = mako_events::markt::NETZANSCHLUSS_BEGEHREN_UPDATED;
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub(crate) struct GridConnectionDue {
+    #[schemars(extend("format" = "uuid"))]
+    pub begehren_id: String,
+    pub nb_mp_id: String,
+    pub referenz: String,
+    pub pflicht: String,
+    pub lfd_nr: i32,
+    /// Where the duty is written.
+    pub grundlage: String,
+    #[schemars(extend("format" = "date"))]
+    pub faellig_am: String,
+    pub zustand: crate::netzanschluss::Zustand,
+    /// What the Anschlussbegehrende may do because the answer is late.
+    pub folgen: Vec<String>,
+}
+
+impl mako_service::EventPayload for GridConnectionDue {
+    const TYPE: &'static str = mako_events::markt::NETZANSCHLUSS_FRIST_FAELLIG;
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(crate) struct MeteringContractUpdated {
     #[schemars(extend("format" = "uuid"))]
     pub id: String,
@@ -315,6 +356,8 @@ mod tests {
             mako_service::cloudevent::event_schema::<SupplyChanged>(),
             mako_service::cloudevent::event_schema::<EogStarted>(),
             mako_service::cloudevent::event_schema::<GridAccessUpdated>(),
+            mako_service::cloudevent::event_schema::<GridConnectionUpdated>(),
+            mako_service::cloudevent::event_schema::<GridConnectionDue>(),
             mako_service::cloudevent::event_schema::<MeteringContractUpdated>(),
             mako_service::cloudevent::event_schema::<SupplyGap>(),
             mako_service::cloudevent::event_schema::<MaloUpdated>(),

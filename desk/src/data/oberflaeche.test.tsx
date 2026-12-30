@@ -4,12 +4,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Drift } from "../app/Drift";
-import { abdruck, type Dokument } from "./api/dokument";
-import { abweichungen, fingerabdruecke } from "./oberflaeche";
+import { abdruck } from "./api/dokument";
+import { STAND } from "./api/stand";
+import { marktdOberflaeche } from "./gen/marktd";
+import { processdOberflaeche } from "./gen/processd";
+import { fingerabdruecke, fnv, kanonisch, type Werkzeug } from "./oberflaeche";
 
-// The drift banner: each service's served tools against the snapshot the
-// Desk's types were generated from. A typed read against a changed tool fails
-// later and obscurely; the banner says so up front, naming the service.
+// The drift banner: the fingerprints a service states against the ones the
+// Desk was generated from. A typed read against a changed tool fails later and
+// obscurely; the banner says so up front, naming the service.
 
 const snapshot = (svc: string) =>
   JSON.parse(
@@ -17,33 +20,38 @@ const snapshot = (svc: string) =>
       resolve(import.meta.dirname, `../../../services/${svc}/mcp.snapshot.json`),
       "utf8",
     ),
-  ) as { name: string; inputSchema: unknown; outputSchema: unknown }[];
+  ) as Werkzeug[];
 
-/** Each service serves `tools`, or — for the services named in `stumm` — no list at all. */
-function served(tools: (svc: string) => unknown[] | null, dokument: Dokument = MARKTD) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/api/v1/openapi.json")) return Response.json(dokument);
-      const m = JSON.parse(String(init?.body ?? "{}"));
-      const svc = url.split("/")[2] ?? "";
-      const list = tools(svc);
-      const result = m.method === "tools/list" ? (list ? { tools: list } : {}) : {};
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }), {
-        headers: { "content-type": "application/json", "mcp-session-id": "s" },
-      });
-    }),
-  );
-}
+const GENERIERT = {
+  marktd: { etag: `"${STAND.marktd?.abdruck}"`, mcp: fnv(kanonisch(marktdOberflaeche)) },
+  processd: { etag: `"${STAND.processd?.abdruck}"`, mcp: fnv(kanonisch(processdOberflaeche)) },
+};
+type Dienst = keyof typeof GENERIERT;
+type Kopf = { etag?: string; mcp?: string };
 
-function show() {
+/** The Desk after it read from `gelesen`, each service stating the headers of `kopf`. */
+async function zeige(gelesen: Dienst[], kopf: (svc: Dienst) => Kopf | null) {
+  const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+    const k = kopf(url.split("/")[2] as Dienst);
+    if (!k) return new Response(null, { status: 503 });
+    const headers = new Headers();
+    if (k.etag) headers.set("etag", k.etag);
+    if (k.mcp) headers.set("mako-mcp-surface", k.mcp);
+    return new Response(null, { headers });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  for (const svc of gelesen) client.setQueryData(["netz", svc, "ein_werkzeug"], {});
   render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={client}>
       <Drift />
     </QueryClientProvider>,
   );
+  await waitFor(() => {
+    for (const svc of gelesen)
+      expect(client.getQueryState(["drift", svc])?.status).not.toBe("pending");
+  });
+  return fetch.mock.calls.map(([url, init]) => `${init?.method ?? "GET"} ${url}`);
 }
 
 afterEach(() => {
@@ -51,95 +59,70 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// The REST documents the Desk was generated against, in this test: marktd's.
-const MARKTD: Dokument = { openapi: "3.1.0", info: { title: "marktd", version: "1.0" }, paths: {} };
-vi.mock("./api/stand", async () => {
-  const { abdruck: a } = await import("./api/dokument");
-  const d = { openapi: "3.1.0", info: { title: "marktd", version: "1.0" }, paths: {} };
-  return { STAND: { marktd: { version: "1.0", abdruck: a(d) } } };
-});
-
 describe("the MCP surface fingerprint", () => {
   it("does not depend on key order or tool order", () => {
     const tools = snapshot("processd");
     const shuffled = [...tools]
       .reverse()
-      .map((t) => Object.fromEntries(Object.entries(t).reverse())) as typeof tools;
-    expect(abweichungen(shuffled, fingerabdruecke(tools))).toEqual([]);
+      .map((t) => Object.fromEntries(Object.entries(t).reverse())) as unknown as typeof tools;
+    expect(kanonisch(fingerabdruecke(shuffled))).toBe(kanonisch(fingerabdruecke(tools)));
   });
 
-  it("is no drift when a tool is not listed: a grant may leave it out", () => {
+  it("changes when a typed tool's output changes, and not for an untyped one", () => {
     const tools = snapshot("processd");
-    expect(
-      abweichungen(
-        tools.filter((t) => t.name !== "get_process"),
-        fingerabdruecke(tools),
-      ),
-    ).toEqual([]);
+    const stand = fnv(kanonisch(fingerabdruecke(tools)));
+    const changed = tools.map((t) => (t.name === "get_process" ? { ...t, outputSchema: {} } : t));
+    expect(fnv(kanonisch(fingerabdruecke(changed)))).not.toBe(stand);
+    const untyped = [...tools, { name: "neu", inputSchema: {} }];
+    expect(fnv(kanonisch(fingerabdruecke(untyped)))).toBe(stand);
   });
 
-  it("changes when a typed tool's output changes", () => {
-    const tools = snapshot("processd");
-    const changed = tools.map((t) =>
-      t.name === "get_process"
-        ? { ...t, outputSchema: { ...(t.outputSchema as object), required: ["nothing"] } }
-        : t,
+  // The vector `mako_service::openapi` tests too: both sides compute the same.
+  it("is the one the services compute", () => {
+    const vektor = JSON.parse(
+      '{"z":[1,1.0,0.5,-0.0,18446744073709551615,1e21,0.0000001],"ä":"Zeile\\n\\"Tab\\"\\t\\u0001","\\ud83d\\ude00":null,"\\uffee":true,"a":{}}',
     );
-    expect(abweichungen(changed, fingerabdruecke(tools))).toEqual(["get_process"]);
+    expect(abdruck(vektor)).toBe("58c4f3ff");
+    const tools: Werkzeug[] = [
+      { name: "b", inputSchema: { type: "object" }, outputSchema: { x: 1 } },
+      { name: "a", inputSchema: {}, outputSchema: null },
+    ];
+    expect(fnv(kanonisch(fingerabdruecke(tools)))).toBe("caa65617");
   });
 });
 
 describe("the drift banner", () => {
-  it("stays away while every service serves its snapshot", async () => {
-    const calls: string[] = [];
-    served((svc) => {
-      calls.push(svc);
-      return snapshot(svc);
-    });
-    show();
-    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(9));
+  it("asks each service the view reads once, for its headers alone", async () => {
+    const calls = await zeige(["marktd", "processd"], (svc) => GENERIERT[svc]);
+    expect(calls.sort()).toEqual([
+      "HEAD /svc/marktd/api/v1/openapi.json",
+      "HEAD /svc/processd/api/v1/openapi.json",
+    ]);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("names the service whose served tools differ from the snapshot", async () => {
-    served((svc) =>
-      svc === "processd"
-        ? snapshot(svc).map((t) => (t.name === "get_process" ? { ...t, outputSchema: {} } : t))
-        : snapshot(svc),
+  it("names the service whose typed tools differ, and no other", async () => {
+    await zeige(["marktd", "processd"], (svc) =>
+      svc === "processd" ? { ...GENERIERT.processd, mcp: "00000000" } : GENERIERT[svc],
     );
-    show();
     const banner = await screen.findByRole("alert");
     expect(banner.textContent).toContain("Prozessüberwachung");
+    expect(banner.textContent).not.toContain("Marktstammdaten");
     expect(banner.textContent).not.toContain("processd");
   });
 
-  it("says nothing about a service that does not list its tools", async () => {
-    const calls: string[] = [];
-    served((svc) => {
-      calls.push(svc);
-      return null;
-    });
-    show();
-    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(9));
+  it("names a service whose REST document differs", async () => {
+    await zeige(["marktd"], () => ({ ...GENERIERT.marktd, etag: '"00000000"' }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Marktstammdaten");
+  });
+
+  it("reads the tag of a compressed answer", async () => {
+    await zeige(["marktd"], () => ({ ...GENERIERT.marktd, etag: `W/${GENERIERT.marktd.etag}` }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("names a service whose served REST document is another version", async () => {
-    served((svc) => snapshot(svc), { ...MARKTD, info: { title: "marktd", version: "1.1" } });
-    show();
-    const banner = await screen.findByRole("alert");
-    expect(banner.textContent).toContain("Marktstammdaten");
-  });
-
-  it("says nothing while the served REST document is the generated one", async () => {
-    const calls: string[] = [];
-    served((svc) => {
-      calls.push(svc);
-      return snapshot(svc);
-    });
-    show();
-    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(9));
-    expect(abdruck(MARKTD)).toMatch(/^[0-9a-f]{8}$/);
+  it("says nothing about a service that states no fingerprint or does not answer", async () => {
+    await zeige(["marktd", "processd"], (svc) => (svc === "marktd" ? {} : null));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });

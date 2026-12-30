@@ -6,6 +6,10 @@ assembled on the request path from `vertragd`, `edmd`, `billingd`,
 every route forwards the customer's bearer token to `vertragd` and serves only
 on its verdict. It holds no state, so replicas scale freely.
 
+`vertragd` answers with the customer's own supply periods at the Marktlokation,
+and every read is cut to them: a customer never sees a predecessor's readings or
+invoices, and before the Lieferbeginn sees the contract alone.
+
 | | |
 |---|---|
 | **Port** | 9480 (`deploy/ports.toml`) |
@@ -46,7 +50,9 @@ to `vertragd` to verify and to check ownership of `{malo_id}`.
 page: billingd's masked view of one invoice as HTML, 30 requests per minute per
 peer, addressed per `nachrechnen_anrede` (`sie` | `du`). The page distinguishes discrepancies in the arithmetic, invoice seal and charge evidence.
 
-Notice periods and tariff rules live in `vertragd`; `portald` relays its `422`,
+`POST /tarifwechsel` names one of the customer's own frozen offers
+(`angebot_id`), never a product, and takes effect after today. Notice periods
+and tariff rules live in `vertragd`; `portald` relays its `422`,
 which names the rule applied.
 
 ## Configuration

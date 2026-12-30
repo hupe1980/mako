@@ -8,9 +8,12 @@ import type { Answer, Bilanz, Schritt, Vorschlag } from "../data/agent";
 import type { GeparkteBuchung } from "../data/gen/accountingd";
 import { Abgelehnt } from "../data/rechnung";
 import { AiNote } from "../design/AiNote";
+import { CodeWahl, Umschalter } from "../design/Auswahl";
 import { Button } from "../design/Button";
+import { Eingabefeld, Textfeld } from "../design/Eingabe";
 import { FristUhr } from "../design/FristUhr";
 import { Gehalten } from "../design/Gehalten";
+import { Haken } from "../design/Haken";
 import { HaltRing } from "../design/HaltRing";
 import { Icon, type IconName } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
@@ -262,6 +265,80 @@ function Specimen({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** The choice controls, as they stand in a decision. */
+function AuswahlProbe() {
+  const [seite, setSeite] = useState<"ja" | "nein" | "gesperrt" | null>("nein");
+  const [code, setCode] = useState<string | null>("A06");
+  const [an, setAn] = useState(true);
+  const [aus, setAus] = useState(false);
+  return (
+    <div className="squircle flex w-full max-w-xl flex-col gap-3 rounded-panel border border-separator bg-surface px-5 py-4">
+      <Umschalter
+        label="Antwort"
+        value={seite}
+        onChange={setSeite}
+        wahl={[
+          { id: "ja", text: "Bestätigen" },
+          { id: "nein", text: "Ablehnen" },
+          { id: "gesperrt", text: "Nicht möglich", isDisabled: true },
+        ]}
+      />
+      <CodeWahl
+        label="Antwortcode aus E_0470"
+        value={code}
+        onChange={setCode}
+        codes={[
+          { code: "A01", bedeutung: "Marktlokation ist bereits gesperrt (Prüfschritt 10)" },
+          {
+            code: "A06",
+            bedeutung: "Fristverletzung bei einem termingebundenen Sperrauftrag (Prüfschritt 100)",
+            marke: "vorgeschlagen",
+          },
+        ]}
+      />
+      <Haken isSelected={an} onChange={setAn}>
+        Kein weiterer Besuch
+      </Haken>
+      <Haken isSelected={aus} onChange={setAus}>
+        Ich habe die Antwort gelesen
+      </Haken>
+    </div>
+  );
+}
+
+/** The fields of a step: empty, filled, refused, with a unit, and a few lines. */
+function EingabeProbe() {
+  const [nummer, setNummer] = useState("");
+  const [stand, setStand] = useState("12.345,6");
+  const [falsch, setFalsch] = useState("12.34");
+  const [tag, setTag] = useState("2026-11-05");
+  const [text, setText] = useState("Der Keller steht unter Wasser.");
+  return (
+    <div className="squircle flex w-full max-w-xl flex-col gap-3 rounded-panel border border-separator bg-surface px-5 py-4">
+      <Eingabefeld label="Gerätenummer" value={nummer} onChange={setNummer} />
+      <div className="flex flex-wrap gap-3">
+        <Eingabefeld
+          label="Zählerstand"
+          value={stand}
+          onChange={setStand}
+          breite="kurz"
+          einheit="kWh"
+        />
+        <Eingabefeld
+          label="Zählerstand"
+          value={falsch}
+          onChange={setFalsch}
+          breite="kurz"
+          einheit="kWh"
+          fehler="Das ist kein Zählerstand. Schreib zum Beispiel 12345,6."
+        />
+        <Eingabefeld type="date" label="Tag" value={tag} onChange={setTag} breite="kurz" />
+      </div>
+      <Textfeld label="Was war der Grund?" value={text} onChange={setText} />
+    </div>
+  );
+}
+
 /** The layout at the width the gallery gives it: one pane, or two. */
 function ListeDetailProbe() {
   const [gewaehlt, setGewaehlt] = useState<string | null>("b");
@@ -412,6 +489,14 @@ function Specimens() {
             defaultValue="51238696012"
           />
         </div>
+      </Specimen>
+
+      <Specimen title="Auswahl">
+        <AuswahlProbe />
+      </Specimen>
+
+      <Specimen title="Eingabe">
+        <EingabeProbe />
       </Specimen>
 
       <Specimen title="Tasten">

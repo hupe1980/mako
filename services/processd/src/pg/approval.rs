@@ -6,7 +6,17 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    rmcp::schemars::JsonSchema,
+    utoipa::ToSchema,
+)]
 #[serde(rename_all = "PascalCase")]
 pub enum QueueStatus {
     Pending,
@@ -50,6 +60,7 @@ impl std::str::FromStr for QueueStatus {
     Deserialize,
     sqlx::Type,
     rmcp::schemars::JsonSchema,
+    utoipa::ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
@@ -96,7 +107,8 @@ pub struct ApprovalQueueEntry {
     pub request_document: Option<String>,
     pub pid: i32,
     pub malo_id: Option<String>,
-    pub reason: String,
+    /// Why the entry needs a person.
+    pub grund: crate::freigabe::ApprovalReason,
     pub status: QueueStatus,
     /// `makod` command to dispatch when an operator approves. `None` means the
     /// approval carries no market message.
@@ -174,7 +186,7 @@ impl ApprovalQueueEntry {
         process_id: Uuid,
         pid: i32,
         malo_id: Option<String>,
-        reason: String,
+        grund: crate::freigabe::ApprovalReason,
         expires_at: OffsetDateTime,
         tenant: String,
         regel: &str,
@@ -186,7 +198,7 @@ impl ApprovalQueueEntry {
             request_document: None,
             pid,
             malo_id,
-            reason,
+            grund,
             status: QueueStatus::Pending,
             approve_command: None,
             reject_command: None,
@@ -362,7 +374,7 @@ pub fn vorschlag_sha256(command: &str, body: &serde_json::Value) -> String {
 }
 
 /// Every column `map_entry` reads.
-const ENTRY_COLUMNS: &str = "id, process_id, request_document, pid, malo_id, reason, status, approve_command, \
+const ENTRY_COLUMNS: &str = "id, process_id, request_document, pid, malo_id, grund, status, approve_command, \
                              reject_command, marktrolle, followup_command, followup_payload, followup_deadline, last_dispatch_failure, last_dispatch_failure_reason, \
                              answer_payload, reject_payload, ablehnung_ebd, approved_dispatch, dispatch_due_at, confirmation_accepted_at, \
                              expires_at, created_at, decided_at, decided_by, tenant, \
@@ -387,7 +399,9 @@ fn map_entry(row: &PgRow) -> Result<ApprovalQueueEntry, sqlx::Error> {
         request_document: row.try_get("request_document")?,
         pid: row.try_get("pid")?,
         malo_id: row.try_get("malo_id")?,
-        reason: row.try_get("reason")?,
+        grund: row
+            .try_get::<sqlx::types::Json<crate::freigabe::ApprovalReason>, _>("grund")?
+            .0,
         status,
         approve_command: row.try_get("approve_command")?,
         reject_command: row.try_get("reject_command")?,
@@ -431,6 +445,46 @@ pub struct QueueFilter {
     pub marktrolle: Option<String>,
     /// Only the entries of this process.
     pub process_id: Option<Uuid>,
+    /// Only the entries on this location.
+    pub malo_id: Option<String>,
+    /// Only the entries answering this PID.
+    pub pid: Option<i32>,
+}
+
+/// Where a page of the queue ended: the last entry's place in the order
+/// `expires_at`, `id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueCursor {
+    pub expires_at: OffsetDateTime,
+    pub id: Uuid,
+}
+
+impl QueueCursor {
+    /// The opaque text a caller hands back.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        format!("{}~{}", self.expires_at.unix_timestamp_nanos(), self.id)
+    }
+
+    /// Read [`Self::encode`] back; `None` for any other text.
+    #[must_use]
+    pub fn decode(s: &str) -> Option<Self> {
+        let (at, id) = s.split_once('~')?;
+        Some(Self {
+            expires_at: OffsetDateTime::from_unix_timestamp_nanos(at.parse().ok()?).ok()?,
+            id: id.parse().ok()?,
+        })
+    }
+}
+
+/// One page of the queue.
+#[derive(Debug)]
+pub struct QueuePage {
+    pub entries: Vec<ApprovalQueueEntry>,
+    /// How many entries the filter selects in all.
+    pub gesamt: i64,
+    /// Where the next page starts, when there is one.
+    pub weiter: Option<QueueCursor>,
 }
 
 #[derive(Clone, Debug)]
@@ -449,10 +503,10 @@ impl PgApprovalQueue {
     pub async fn enqueue(&self, entry: &ApprovalQueueEntry) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let queued = sqlx::query(
-            "INSERT INTO approval_queue (id, process_id, pid, malo_id, reason, status, approve_command, reject_command, marktrolle, followup_command, followup_payload, answer_payload, reject_payload, ablehnung_ebd, expires_at, created_at, tenant, vorschlag_quelle, vorschlag_sha256, followup_deadline, tranche_review, request_document) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (tenant, process_id, (COALESCE(pid::text || ':' || request_document, ''))) DO NOTHING",
+            "INSERT INTO approval_queue (id, process_id, pid, malo_id, grund, status, approve_command, reject_command, marktrolle, followup_command, followup_payload, answer_payload, reject_payload, ablehnung_ebd, expires_at, created_at, tenant, vorschlag_quelle, vorschlag_sha256, followup_deadline, tranche_review, request_document) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (tenant, process_id, (COALESCE(pid::text || ':' || request_document, ''))) DO NOTHING",
         )
         .bind(entry.id).bind(entry.process_id).bind(entry.pid).bind(&entry.malo_id)
-        .bind(&entry.reason).bind(entry.status.to_string())
+        .bind(sqlx::types::Json(&entry.grund)).bind(entry.status.to_string())
         .bind(&entry.approve_command).bind(&entry.reject_command).bind(&entry.marktrolle)
         .bind(&entry.followup_command).bind(&entry.followup_payload)
         .bind(&entry.answer_payload).bind(&entry.reject_payload)
@@ -600,36 +654,64 @@ impl PgApprovalQueue {
         let filter = QueueFilter {
             status,
             marktrolle: marktrolle.map(ToOwned::to_owned),
-            process_id: None,
+            ..QueueFilter::default()
         };
-        self.list_page(tenant, &filter, limit, 0).await
+        Ok(self.list_page(tenant, &filter, None, limit).await?.entries)
     }
 
-    /// The entries `filter` selects, the earliest `expires_at` first, `limit`
-    /// of them after skipping `offset`.
+    /// The page of the entries `filter` selects that starts behind `after`,
+    /// the earliest `expires_at` first.
     pub async fn list_page(
         &self,
         tenant: &str,
         filter: &QueueFilter,
+        after: Option<QueueCursor>,
         limit: u32,
-        offset: u32,
-    ) -> Result<Vec<ApprovalQueueEntry>, sqlx::Error> {
-        let status_str = filter.status.map(|s| s.to_string());
-        let rows = sqlx::query(mako_service::sql::dynamic(format!(
-            "SELECT {ENTRY_COLUMNS} FROM approval_queue WHERE tenant = $1 \
-             AND ($2::text IS NULL OR status = $2) AND ($3::text IS NULL OR marktrolle = $3) \
-             AND ($4::uuid IS NULL OR process_id = $4) \
-             ORDER BY expires_at ASC, created_at ASC, id ASC LIMIT $5 OFFSET $6"
+    ) -> Result<QueuePage, sqlx::Error> {
+        const SELECTED: &str = "tenant = $1 AND ($2::text IS NULL OR status = $2) \
+             AND ($3::text IS NULL OR marktrolle = $3) AND ($4::uuid IS NULL OR process_id = $4) \
+             AND ($5::text IS NULL OR malo_id = $5) AND ($6::int IS NULL OR pid = $6)";
+        let status = filter.status.map(|s| s.to_string());
+        let gesamt: i64 = sqlx::query_scalar(mako_service::sql::dynamic(format!(
+            "SELECT count(*) FROM approval_queue WHERE {SELECTED}"
         )))
         .bind(tenant)
-        .bind(status_str)
-        .bind(filter.marktrolle.as_deref())
+        .bind(&status)
+        .bind(&filter.marktrolle)
         .bind(filter.process_id)
-        .bind(i64::from(limit))
-        .bind(i64::from(offset))
+        .bind(&filter.malo_id)
+        .bind(filter.pid)
+        .fetch_one(&self.pool)
+        .await?;
+        let rows = sqlx::query(mako_service::sql::dynamic(format!(
+            "SELECT {ENTRY_COLUMNS} FROM approval_queue WHERE {SELECTED} \
+             AND ($7::timestamptz IS NULL OR (expires_at, id) > ($7, $8::uuid)) \
+             ORDER BY expires_at ASC, id ASC LIMIT $9"
+        )))
+        .bind(tenant)
+        .bind(&status)
+        .bind(&filter.marktrolle)
+        .bind(filter.process_id)
+        .bind(&filter.malo_id)
+        .bind(filter.pid)
+        .bind(after.map(|c| c.expires_at))
+        .bind(after.map(|c| c.id))
+        .bind(i64::from(limit) + 1)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(map_entry).collect()
+        let mut entries = rows.iter().map(map_entry).collect::<Result<Vec<_>, _>>()?;
+        let page = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = entries.len() > page;
+        entries.truncate(page);
+        let weiter = entries.last().filter(|_| more).map(|e| QueueCursor {
+            expires_at: e.expires_at,
+            id: e.id,
+        });
+        Ok(QueuePage {
+            entries,
+            gesamt,
+            weiter,
+        })
     }
 
     pub(crate) async fn for_case(
@@ -1665,7 +1747,7 @@ mod decision_tests {
             Uuid::nil(),
             55001,
             Some("51238696012".into()),
-            "test".into(),
+            crate::freigabe::ApprovalReasonCode::AcceptHeld.into(),
             OffsetDateTime::now_utc(),
             "t".into(),
             "test-regel",

@@ -100,9 +100,11 @@ fn domain_routes(
     let router = Router::new()
         .route("/webhook", post(handle_webhook))
         .route("/webhook/imsys", post(crate::imsys::receive))
-        .route("/edmd/metrics", get(metrics))
         .merge(api)
-        .merge(mako_service::openapi::serve(doc.clone()))
+        .merge(mako_service::openapi::serve_with_mcp(
+            doc.clone(),
+            include_str!("../../mcp.snapshot.json"),
+        ))
         .with_state(state);
     (router, doc)
 }
@@ -220,21 +222,23 @@ pub(crate) fn api_routes() -> OpenApiRouter<HandlerState> {
 
 // ── REST handlers ─────────────────────────────────────────────────────────────
 
+/// The routes of the operations listener.
+pub(crate) fn operations(pool: PgPool) -> Router {
+    Router::new()
+        .route("/edmd/metrics", get(metrics))
+        .with_state(pool)
+}
+
 /// `GET /edmd/metrics` — edmd's own Prometheus gauges.
-///
-/// The runner mounts the generic `/metrics` (request counters) and both health
-/// probes; this adds the domain numbers. No authentication — restrict network
-/// access at the ingress layer.
-async fn metrics(State(state): State<HandlerState>) -> impl IntoResponse {
+async fn metrics(State(pool): State<PgPool>) -> impl IntoResponse {
     let mut out = String::with_capacity(512);
-    let pool = state.repo.pool();
 
     // The readings count is meterstore's concern (the hot table is
     // `meter_reads_versions`, the resolved `meter_reads` is a DataFusion-only
     // relation) — there is no `meter_reads` table in edmd's Postgres to count, so
     // this gauge is dropped rather than left querying a non-existent relation.
     let billing_periods: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meter_billing_periods")
-        .fetch_one(state.repo.pool())
+        .fetch_one(&pool)
         .await
         .unwrap_or(0);
     let pool_size = pool.size();

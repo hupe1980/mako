@@ -118,7 +118,7 @@ const freigabe = {
   pid: 55001,
   malo_id: KEY,
   marktrolle: "NB",
-  grund: "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2031-01-02)",
+  grund: { code: "affiliate_held", params: { supplier: "9900077000006" } },
   art: "gehalten",
   antwort: { code: "E15", ebd: "E_0623", bedeutung: "Zustimmung" },
   codes_freigeben: null,
@@ -149,7 +149,7 @@ function stub(opts: {
   briefing?: unknown;
   projection?: Record<string, unknown>;
   posts?: { url: string; body: unknown }[];
-  /** processd lists `get_process` with another output schema than the snapshot. */
+  /** processd states another MCP surface than the one the Desk was generated against. */
   driftProcessd?: boolean;
   /** agentd's proposal waiting on the Freigabe `q-1`. */
   wartend?: unknown;
@@ -157,6 +157,8 @@ function stub(opts: {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (opts.driftProcessd && url === "/svc/processd/api/v1/openapi.json")
+        return new Response(null, { headers: { "mako-mcp-surface": "00000000" } });
       if (url.includes("/api/v1/queue/")) {
         opts.posts?.push({ url, body: JSON.parse(String(init?.body)) });
         return new Response(null, { status: 200 });
@@ -167,10 +169,6 @@ function stub(opts: {
       if (!init?.body) return Response.json({});
       const m = JSON.parse(String(init.body));
       let result: unknown = {};
-      if (m.method === "tools/list" && opts.driftProcessd && url.startsWith("/svc/processd/"))
-        result = {
-          tools: [{ name: "get_process", inputSchema: {}, outputSchema: { type: "object" } }],
-        };
       if (m.method === "tools/call") {
         const svc = url.split("/")[2];
         const tool = `${svc}/${m.params.name}`;
@@ -195,8 +193,7 @@ function stub(opts: {
           result = {
             structuredContent: {
               freigaben: opts.freigaben ?? [],
-              count: (opts.freigaben ?? []).length,
-              saturated: false,
+              gesamt: (opts.freigaben ?? []).length,
             },
           };
         else if (tool === "processd/rehearse_decision")
@@ -468,7 +465,7 @@ describe("the Prozess page", () => {
     stub({ deadlines: [ANTWORT_OFFEN], freigaben: [freigabe], posts });
     await open(`/prozess?key=${KEY}`);
     const bar = await screen.findByRole("region", { name: "Wartet auf deine Entscheidung" });
-    expect(within(bar).getByText(/verbundenen Lieferanten/)).toBeTruthy();
+    expect(within(bar).getByText(/gehört zum eigenen Unternehmen/)).toBeTruthy();
     // processd is asked for this process's entry, not for a page to search.
     const gefragt = (fetch as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls
       .filter(([, i]) => i?.body)
@@ -840,7 +837,7 @@ describe("drift on focus (SR-043)", () => {
     await screen.findByRole("heading", { level: 1, name: /Lieferantenwechsel/ });
     const lists = () =>
       (fetch as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls.filter(
-        ([u, i]) => u.startsWith("/svc/processd/mcp") && String(i?.body).includes('"tools/list"'),
+        ([u, i]) => u === "/svc/processd/api/v1/openapi.json" && i?.method === "HEAD",
       ).length;
     await waitFor(() => expect(lists()).toBeGreaterThan(0));
     const vorher = lists();

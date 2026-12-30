@@ -224,7 +224,10 @@ impl Daemon for Billingd {
             // `read-config`) and GET /api/v1/policy (Cedar `read-policy`), read-only.
             .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
             .merge(api)
-            .merge(mako_service::openapi::serve(doc.clone()))
+            .merge(mako_service::openapi::serve_with_mcp(
+                doc.clone(),
+                include_str!("../mcp.snapshot.json"),
+            ))
             .layer(Extension(mako_service::oidc::ExpectedTenant(
                 cfg.tenant.clone(),
             )))

@@ -29,11 +29,10 @@ use mako_engine::process::RunOptions;
 use mako_engine::{
     builder::EngineBuilder,
     deadline::{Deadline, DeadlineStore, InMemoryDeadlineStore},
-    event_store::{EventStore, InMemoryEventStore},
+    event_store::InMemoryEventStore,
     ids::TenantId,
     inbox::{InMemoryInboxStore, InboxClaim, InboxStore, inbox_key},
     outbox::{InMemoryOutboxStore, OutboxMessage, OutboxStore},
-    projection::ProjectionRunner,
     registry::{InMemoryProcessRegistry, ProcessRegistry, RegistryKey},
     snapshot::InMemorySnapshotStore,
     types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator},
@@ -41,9 +40,7 @@ use mako_engine::{
     workflow::CommandContext,
 };
 use mako_fristen::{self as fristen};
-use mako_geli_gas::{
-    GasSupplierChangeCommand, GasSupplierChangeProjection, GeliGasSupplierChangeWorkflow,
-};
+use mako_geli_gas::{GasSupplierChangeCommand, GeliGasSupplierChangeWorkflow};
 
 // ── EDIFACT fixture ───────────────────────────────────────────────────────────
 //
@@ -376,7 +373,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         process.event_count().await?
     );
 
-    // ── Step 6: State + projections ───────────────────────────────────────────
+    // ── Step 6: State ─────────────────────────────────────────────────────────
     println!();
     println!("[6/6] Inspecting typed process state...");
 
@@ -392,37 +389,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  Sender (GLN)         : {}", data.sender);
         println!("  Receiver (GLN)       : {}", data.receiver);
         println!("  Prüfidentifikator    : {}", data.pruefidentifikator);
-    }
-
-    println!();
-    println!("  [6b] Full-replay projection (GasSupplierChangeProjection)...");
-    let all_events = ctx.event_store().load(process.stream_id()).await?;
-    let mut proj = GasSupplierChangeProjection::default();
-    ProjectionRunner::run(&mut proj, &all_events);
-    if let Some(rec) = proj.records.get(process.stream_id().as_str()) {
-        println!(
-            "  Status: {}  (events: {}, cursor seq: {})",
-            rec.status(),
-            rec.event_count(),
-            proj.last_seq
-        );
-    }
-
-    println!();
-    println!("  [6c] Incremental catch-up projection...");
-    let mut partial = GasSupplierChangeProjection::default();
-    ProjectionRunner::run(&mut partial, &all_events[..2]);
-    println!(
-        "  Partial cursor (after ReceiveUtilmd): seq {}",
-        partial.last_seq
-    );
-    ProjectionRunner::catch_up(&mut partial, &all_events);
-    if let Some(rec) = partial.records.get(process.stream_id().as_str()) {
-        println!(
-            "  After catch-up: seq {} — status: {}",
-            partial.last_seq,
-            rec.status()
-        );
     }
 
     // ── Guards ────────────────────────────────────────────────────────────────

@@ -70,6 +70,67 @@ export interface MarktdTools {
       zaehler: Zaehler[];
     };
   };
+  get_netzanschlussbegehren: {
+    input: {
+      /**
+       * Id of the Begehren
+       */
+      id: string;
+    };
+    /**
+     * A recorded Netzanschlussbegehren with every answer owed on it.
+     */
+    output: {
+      /**
+       * What is to be connected.
+       */
+      anlagenart: string;
+      /**
+       * The day it arrived.
+       */
+      eingang_am: BusinessDate;
+      /**
+       * The id mako gave it.
+       */
+      id: string;
+      /**
+       * The day the required information was complete.
+       */
+      informationen_vollstaendig_am?: BusinessDate | null;
+      /**
+       * `kleine_anlage`, `solar_bis_100_kw`, `anlage` or `ohne_eeg`.
+       */
+      klasse: string;
+      /**
+       * Installed power in kW, in total.
+       */
+      leistung_gesamt_kw: string;
+      /**
+       * The Netzbetreiber the Begehren reached.
+       */
+      nb_mp_id: string;
+      /**
+       * Every answer owed, the next due first.
+       */
+      pflichten: PflichtStand[];
+      /**
+       * The portal's or the operator's own reference.
+       */
+      referenz: string;
+      /**
+       * The day documents were found missing.
+       */
+      unterlagen_fehlen_seit?: BusinessDate | null;
+      /**
+       * The day the Verknüpfungspunkt was fixed.
+       */
+      verknuepfungspunkt_am?: BusinessDate | null;
+      /**
+       * The day it was withdrawn; nothing is owed after it.
+       */
+      zurueckgezogen_am?: BusinessDate | null;
+    };
+  };
   get_paket_id_at: {
     input: {
       /**
@@ -199,6 +260,31 @@ export interface MarktdTools {
       size: number;
     };
   };
+  list_netzanschlussbegehren: {
+    input: {
+      /**
+       * Only Begehren on which an answer is still owed. Default `true`.
+       */
+      offen?: boolean;
+      /**
+       * How many to skip; a page holds 200.
+       */
+      ab?: number;
+    };
+    /**
+     * `GET /api/v1/netzanschluss/begehren`.
+     */
+    output: {
+      /**
+       * The Begehren, the most urgent first.
+       */
+      begehren: Begehren[];
+      /**
+       * How many match in all.
+       */
+      gesamt: number;
+    };
+  };
   list_webhook_deliveries: {
     input: {
       /**
@@ -257,7 +343,8 @@ export interface MarktdTools {
          */
         id: string;
         /**
-         * The last attempt's failure.
+         * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+         * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
          */
         last_error?: string | null;
         /**
@@ -465,6 +552,49 @@ export interface Zaehler {
   zaehlertyp_spezifikation: string | null;
 }
 /**
+ * One answer owed on a Begehren.
+ */
+export interface PflichtStand {
+  /**
+   * Where the sent document is kept.
+   */
+  dokument?: string | null;
+  /**
+   * The last day, where the statute names one.
+   */
+  faellig_am?: BusinessDate | null;
+  /**
+   * `am` (see `faellig_am`), `unverzueglich`, `wartet_auf_informationen` or
+   * `ohne_frist`.
+   */
+  faelligkeit: string;
+  /**
+   * What the Anschlussbegehrende may do because this answer is late.
+   */
+  folgen: string[];
+  /**
+   * Where the duty is written.
+   */
+  grundlage: string;
+  /**
+   * Counts the repeated Statusinformationen; 1 for every other answer.
+   */
+  lfd_nr: number;
+  /**
+   * `eingangsbestaetigung`, `nachforderung`, `zeitplan`,
+   * `statusinformation`, `ergebnis` or `einspeiseort`.
+   */
+  pflicht: string;
+  /**
+   * The day it was sent.
+   */
+  uebermittelt_am?: BusinessDate | null;
+  /**
+   * How it stands today.
+   */
+  zustand: "offen" | "faellig_bald" | "versaeumt" | "erfuellt" | "verspaetet_erfuellt";
+}
+/**
  * Retained signed completion and the authenticated originating source.
  */
 export interface AcceptedPaketSource {
@@ -617,6 +747,59 @@ export interface VersorgungsStatusHistoryResponse {
   valid_from: Instant;
 }
 /**
+ * A recorded Netzanschlussbegehren with every answer owed on it.
+ */
+export interface Begehren {
+  /**
+   * What is to be connected.
+   */
+  anlagenart: string;
+  /**
+   * The day it arrived.
+   */
+  eingang_am: BusinessDate;
+  /**
+   * The id mako gave it.
+   */
+  id: string;
+  /**
+   * The day the required information was complete.
+   */
+  informationen_vollstaendig_am?: BusinessDate | null;
+  /**
+   * `kleine_anlage`, `solar_bis_100_kw`, `anlage` or `ohne_eeg`.
+   */
+  klasse: string;
+  /**
+   * Installed power in kW, in total.
+   */
+  leistung_gesamt_kw: string;
+  /**
+   * The Netzbetreiber the Begehren reached.
+   */
+  nb_mp_id: string;
+  /**
+   * Every answer owed, the next due first.
+   */
+  pflichten: PflichtStand[];
+  /**
+   * The portal's or the operator's own reference.
+   */
+  referenz: string;
+  /**
+   * The day documents were found missing.
+   */
+  unterlagen_fehlen_seit?: BusinessDate | null;
+  /**
+   * The day the Verknüpfungspunkt was fixed.
+   */
+  verknuepfungspunkt_am?: BusinessDate | null;
+  /**
+   * The day it was withdrawn; nothing is owed after it.
+   */
+  zurueckgezogen_am?: BusinessDate | null;
+}
+/**
  * How many rows the whole list holds, where the list counts them.
  */
 export interface TotalEstimate {
@@ -654,7 +837,7 @@ export interface PartnerName {
 }
 
 /** Tools marktd serves without an output schema: no view may read them. */
-export const marktdUntyped = ["get_correlation","get_malo","get_melo","get_melo_standorteigenschaften","get_nb_contract","get_nb_energiemix","get_partner","get_policy","get_preisblatt","get_referenzwert","get_rollenzuordnung","get_steuerbare_ressource","get_technische_ressource","get_versorgungsstatus","list_malo","list_partners","list_pricat_versions","list_referenzreihen"] as const;
+export const marktdUntyped = ["get_malo","get_melo","get_melo_standorteigenschaften","get_nb_contract","get_nb_energiemix","get_partner","get_policy","get_preisblatt","get_referenzwert","get_rollenzuordnung","get_steuerbare_ressource","get_technische_ressource","get_versorgungsstatus","list_malo","list_partners","list_pricat_versions","list_referenzreihen"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const marktdOberflaeche: Record<string, string> = {"get_lokationsbuendel":"62d812b6","get_paket_id_at":"d6c0a85c","get_versorgung_at":"dd023f2a","get_versorgungsstatus_history":"76c7f659","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c","partner_namen":"3a65fea4"};
+export const marktdOberflaeche: Record<string, string> = {"get_lokationsbuendel":"62d812b6","get_netzanschlussbegehren":"ec4acde2","get_paket_id_at":"d6c0a85c","get_versorgung_at":"dd023f2a","get_versorgungsstatus_history":"76c7f659","list_netzanschlussbegehren":"58eac5b5","list_webhook_deliveries":"8eb9690d","list_webhook_endpoints":"834d761c","partner_namen":"3a65fea4"};

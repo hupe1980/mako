@@ -1,5 +1,5 @@
-import { useQueries } from "@tanstack/react-query";
-import { abdruck, type Dokument } from "../data/api/dokument";
+import { notifyManager, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { STAND } from "../data/api/stand";
 import { accountingdOberflaeche } from "../data/gen/accountingd";
 import { billingdOberflaeche } from "../data/gen/billingd";
@@ -11,12 +11,12 @@ import { marktdOberflaeche } from "../data/gen/marktd";
 import { netzbilanzdOberflaeche } from "../data/gen/netzbilanzd";
 import { processdOberflaeche } from "../data/gen/processd";
 import { vertragdOberflaeche } from "../data/gen/vertragd";
-import { type Service, werkzeuge } from "../data/mcp";
-import { abweichungen } from "../data/oberflaeche";
+import type { Service } from "../data/mcp";
+import { fnv, kanonisch } from "../data/oberflaeche";
 import { Icon } from "../design/Icon";
 import { useT } from "../i18n";
 import { DIENST } from "./dienste";
-import { driftKey, driftRestKey } from "./imDrift";
+import { DRIFT, driftKey } from "./imDrift";
 
 /** The fingerprint each service's snapshot had when the Desk was generated. */
 const GENERIERT: Record<Service, Record<string, string>> = {
@@ -32,23 +32,62 @@ const GENERIERT: Record<Service, Record<string, string>> = {
   vertragd: vertragdOberflaeche,
 };
 
-const DIENSTE = Object.keys(GENERIERT) as Service[];
+type Dienst = keyof typeof DIENST;
+
+/** The services a view has read from: what the drift check asks, and no other. */
+function useGelesen(): Dienst[] {
+  const cache = useQueryClient().getQueryCache();
+  const namen = useSyncExternalStore(
+    useCallback((neu) => cache.subscribe(notifyManager.batchCalls(neu)), [cache]),
+    () =>
+      Object.keys(STAND)
+        .filter((dienst) =>
+          cache
+            .getAll()
+            .some(
+              (q) =>
+                q.queryKey[0] !== DRIFT &&
+                q.queryKey.includes(dienst) &&
+                (q.state.fetchStatus === "fetching" || q.state.status !== "pending"),
+            ),
+        )
+        .join(),
+  );
+  return useMemo(() => (namen ? (namen.split(",") as Dienst[]) : []), [namen]);
+}
 
 /**
- * The drift banner: a service serving a typed tool the Desk was generated
- * against with another schema is named once, at the top, instead of failing a
- * read later. A service that does not answer or lists no tools is not drift —
- * the view reading it says it is unreachable.
+ * Whether `service` serves what the Desk was generated against: one `HEAD` on
+ * its document, whose headers carry the fingerprint of the document and of its
+ * typed tools. Null where it states neither.
+ */
+async function imDrift(service: Dienst): Promise<boolean | null> {
+  const res = await fetch(`/svc/${service}/api/v1/openapi.json`, { method: "HEAD" });
+  if (!res.ok) return null;
+  // A proxy that compresses writes the tag as `W/"…"`.
+  const rest = /[0-9a-f]{8}/.exec(res.headers.get("etag") ?? "")?.[0];
+  const mcp = res.headers.get("mako-mcp-surface");
+  const werkzeuge = (GENERIERT as Partial<Record<Dienst, Record<string, string>>>)[service];
+  if (!rest && !mcp) return null;
+  return (
+    (rest !== undefined && rest !== STAND[service]?.abdruck) ||
+    (mcp !== null && werkzeuge !== undefined && mcp !== fnv(kanonisch(werkzeuge)))
+  );
+}
+
+/**
+ * The drift banner: a service serving another document or other typed tools
+ * than the Desk was generated against is named once, at the top, instead of
+ * failing a read later. A service that does not answer is not drift — the view
+ * reading it says it is unreachable.
  */
 export function Drift() {
   const t = useT();
-  const antworten = useQueries({
-    queries: DIENSTE.map((service) => ({
+  const dienste = useGelesen();
+  const staende = useQueries({
+    queries: dienste.map((service) => ({
       queryKey: driftKey(service),
-      queryFn: async () => {
-        const tools = await werkzeuge(service);
-        return tools ? abweichungen(tools, GENERIERT[service]) : null;
-      },
+      queryFn: () => imDrift(service),
       // Asked again when the Desk regains focus — a deploy while it was open
       // shows here — and at most once a minute otherwise.
       staleTime: 60_000,
@@ -56,36 +95,7 @@ export function Drift() {
       retry: false,
     })),
   });
-  // Each REST document the Desk was generated against, asked for as served:
-  // another `info.version` or another document is drift as well.
-  const rest = Object.keys(STAND) as (keyof typeof DIENST)[];
-  const dokumente = useQueries({
-    queries: rest.map((service) => ({
-      queryKey: driftRestKey(service),
-      queryFn: async () => {
-        const res = await fetch(`/svc/${service}/api/v1/openapi.json`, {
-          headers: { accept: "application/json" },
-        });
-        if (!res.ok) return null;
-        const d = (await res.json()) as Dokument;
-        // An answer that is no OpenAPI document says nothing about drift.
-        if (typeof d.info?.version !== "string") return null;
-        const stand = STAND[service];
-        return stand && (d.info?.version !== stand.version || abdruck(d) !== stand.abdruck)
-          ? [d.info?.version ?? ""]
-          : [];
-      },
-      staleTime: 60_000,
-      refetchOnWindowFocus: true,
-      retry: false,
-    })),
-  });
-  const abweichend = [
-    ...new Set([
-      ...DIENSTE.filter((_, i) => (antworten[i]?.data?.length ?? 0) > 0),
-      ...rest.filter((_, i) => (dokumente[i]?.data?.length ?? 0) > 0),
-    ]),
-  ];
+  const abweichend = dienste.filter((_, i) => staende[i]?.data);
   if (abweichend.length === 0) return null;
   return (
     <div

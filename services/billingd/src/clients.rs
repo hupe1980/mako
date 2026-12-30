@@ -229,7 +229,7 @@ fn decimal_from_json(v: Option<&serde_json::Value>) -> Option<Decimal> {
 /// `preisstaffeln[0].preis` is a scalar `Decimal` (string or JSON number) after
 /// `productd` normalisation.  The first staffel is the base price.
 ///
-/// Regulatory overrides (`stromsteuer_ct_per_kwh_override`, etc.) may be stored
+/// Regulatory overrides (`energiesteuer_gas_ct_per_kwh_override`, etc.) may be stored
 /// as top-level keys in `data`.
 fn extract_tariff_from_product_data(
     data: Option<&serde_json::Value>,
@@ -580,6 +580,7 @@ fn extract_tariff_from_product_data(
         "waerme_erneuerbar_anteil_pct": get_decimal("waerme_erneuerbar_anteil_pct"),
         "waerme_co2_kosten_ct_per_kwh": get_decimal("waerme_co2_kosten_ct_per_kwh"),
         "waerme_co2_emission_g_per_kwh": get_decimal("waerme_co2_emission_g_per_kwh"),
+        "waerme_ets_anteil_pct": get_decimal("waerme_ets_anteil_pct"),
         "wasser_grundpreis_eur_per_month": get_decimal("wasser_grundpreis_eur_per_month"),
         "wasser_mengenpreis_eur_per_m3": get_decimal("wasser_mengenpreis_eur_per_m3"),
         "schmutzwasser_eur_per_m3": get_decimal("schmutzwasser_eur_per_m3"),
@@ -601,7 +602,6 @@ fn extract_tariff_from_product_data(
         "stromsteuer_tarif": stromsteuer_tarif,
         "steuerentlastungen": steuerentlastungen,
         "preisgarantie_bis": setting("preisgarantie_bis").and_then(|v| v.as_str()),
-        "stromsteuer_ct_per_kwh_override": get_decimal("stromsteuer_ct_per_kwh_override"),
         "energiesteuer_gas_ct_per_kwh_override": get_decimal("energiesteuer_gas_ct_per_kwh_override"),
         "behg_gas_ct_per_kwh_override": get_decimal("behg_gas_ct_per_kwh_override"),
         "mwst_rate_override": get_decimal("mwst_rate_override"),
@@ -704,7 +704,6 @@ const STROM_FIELDS: &[&str] = &[
     "stromsteuer_tarif",
     "steuerentlastungen",
     "mwst_rate_override",
-    "stromsteuer_ct_per_kwh_override",
     "preisgarantie_bis",
     "minimum_invoice_eur_brutto",
     "anlage_kwp",
@@ -744,6 +743,7 @@ const WAERME_FIELDS: &[&str] = &[
     "waerme_erneuerbar_anteil_pct",
     "waerme_co2_kosten_ct_per_kwh",
     "waerme_co2_emission_g_per_kwh",
+    "waerme_ets_anteil_pct",
     "mwst_rate_override",
     "minimum_invoice_eur_brutto",
 ];

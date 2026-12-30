@@ -234,13 +234,20 @@ fn netzumlage_label(kind: BillingPositionKind) -> &'static str {
     }
 }
 
-/// The legal basis a network levy's position cites.
-fn netzumlage_legal(kind: BillingPositionKind) -> LegalReference {
+/// The legal basis a network levy's position cites for a delivery year.
+///
+/// Art. 1 Nr. 14 of BGBl. 2026 I Nr. 425, S. 7, in force from 01.01.2027:
+/// „Der bisherige § 17f wird zu § 17i". The §17f of that version governs the
+/// Netzanschlusskapazität in distribution networks, so a 2027 position citing
+/// it names a rule about something else.
+fn netzumlage_legal(kind: BillingPositionKind, jahr: i32) -> LegalReference {
     match kind {
         BillingPositionKind::Sect19StromNevUmlage => LegalReference::StromNev {
             paragraph: "§19 Abs. 2",
         },
-        BillingPositionKind::OffshoreNetzumlage => LegalReference::Enwg { paragraph: "§17f" },
+        BillingPositionKind::OffshoreNetzumlage => LegalReference::Enwg {
+            paragraph: if jahr >= 2027 { "§17i" } else { "§17f" },
+        },
         _ => LegalReference::Kwkg { paragraph: "§26" },
     }
 }
@@ -408,9 +415,9 @@ fn push_netzumlagen(
     let mut summe = Decimal::ZERO;
     for kind in NETZUMLAGEN {
         let label = netzumlage_label(kind);
-        let legal = netzumlage_legal(kind);
         for (idx, (jahr, menge_jahr)) in abschnitte.iter().enumerate() {
             let jahr = *jahr;
+            let legal = netzumlage_legal(kind, jahr);
             let rate_ct = netzumlage_override(input, kind)
                 .or_else(|| tabled(kind, jahr, gruppe))
                 .ok_or_else(|| BillingError::UmlageRateMissing {
@@ -557,7 +564,7 @@ fn push_netzumlagen(
 /// StromNEV-Umlage, Offshore-Netzumlage or KWKG-Umlage has neither a tabled
 /// rate nor an override for one of its calendar years,
 /// [`BillingError::UnsupportedEntgeltRegime`] for a Strom period governed by
-/// AgNeS (from 01.01.2029), whose methodology is not yet festgelegt, or
+/// AgNes (from 01.01.2029), whose parameter tables this crate does not hold, or
 /// [`BillingError::GasNevAusserKraft`] for a Gas period ending after
 /// 31.12.2027, when the GasNEV is außer Kraft.
 #[must_use = "handle the BillingError"]
@@ -627,7 +634,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
 
     // Resolved once from the period and recorded on the result. NNE positions
     // are priced on the Entgelt axis (StromNEV §§17/21, GasNEV §15, the
-    // §19 individual forms), which AgNeS replaces for Strom from 2029 and which
+    // §19 individual forms), which AgNes replaces for Strom from 2029 and which
     // has no published basis for Gas from 2028 — so a period outside the
     // Verordnung methodology is refused here rather than computed with lapsed
     // math and merely tagged.
@@ -1514,7 +1521,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
                             paragraph: "§19 Abs. 2",
                         },
                         LegalReference::BnetzaDecision {
-                            reference: "BK4-22-089",
+                            reference: "BK4-13-739",
                         },
                     ],
                     tariff_source: None,
@@ -1612,10 +1619,10 @@ pub fn settle_mmm(input: &MmmInput) -> Result<SettlementResult, BillingError> {
     // rather than re-comparing dates, so a future turnover is a new variant the
     // compiler makes us handle everywhere it matters.
     //
-    // Exempt from `ensure_berechenbar` (the AgNeS guard): Mehr-/Mindermengen
+    // Exempt from `ensure_berechenbar` (the AgNes guard): Mehr-/Mindermengen
     // prices are formed on the *Netzzugang* axis — GPKE (BK6-24-174) Teil 1
     // Kap. 8.4 for Strom, GaBi Gas 2.1 (BK7-24-01-008) for Gas, both market-
-    // price based — not by the StromNEV/ARegV Entgeltbildung that AgNeS
+    // price based — not by the StromNEV/ARegV Entgeltbildung that AgNes
     // (GBK-25-01) replaces. A 2029 MMM settlement therefore stays computable.
     let mut warnings: Vec<SettlementWarning> = Vec::new();
     let regime = crate::regulatory::RegulatoryRegime::for_period(
@@ -1817,7 +1824,7 @@ pub fn settle_mmm(input: &MmmInput) -> Result<SettlementResult, BillingError> {
 /// asking for nothing, or crediting money, is not an Abschlag. Reverse it with
 /// [`reverse`] instead.
 ///
-/// [`BillingError::UnsupportedEntgeltRegime`] for a Strom period under AgNeS
+/// [`BillingError::UnsupportedEntgeltRegime`] for a Strom period under AgNes
 /// and [`BillingError::GasNevAusserKraft`] for a Gas period after 31.12.2027,
 /// as for the invoice the Abschlag anticipates.
 #[must_use = "handle the BillingError"]
@@ -1833,7 +1840,7 @@ pub fn settle_abschlag(input: &AbschlagInput) -> Result<SettlementResult, Billin
     }
 
     // The Abschlag rests on the same charge authorisation as the invoice it
-    // anticipates, so a period AgNeS governs (Strom) or one after the GasNEV
+    // anticipates, so a period AgNes governs (Strom) or one after the GasNEV
     // lapsed (Gas) is refused here too.
     let regime = crate::regulatory::RegulatoryRegime::for_period(
         input.sparte,
@@ -1973,9 +1980,9 @@ pub fn settle_msb(input: &MsbInput) -> Result<SettlementResult, BillingError> {
         });
     }
 
-    // Exempt from `ensure_berechenbar` (the AgNeS guard): Messstellenbetrieb
+    // Exempt from `ensure_berechenbar` (the AgNes guard): Messstellenbetrieb
     // charges are formed under the MsbG (§§6–7, §30 Preisobergrenzen), which
-    // does not lapse with StromNEV/ARegV at the end of 2028 — AgNeS (GBK-25-01)
+    // does not lapse with StromNEV/ARegV at the end of 2028 — AgNes (GBK-25-01)
     // replaces the Netzentgeltbildung, not the metering-charge law.
     let mut warnings: Vec<SettlementWarning> = Vec::new();
     warn_if_straddles_turnover(
@@ -2300,7 +2307,7 @@ pub fn reverse(original: &SettlementResult, grund: KorrekturGrund) -> Settlement
         })
         .collect();
 
-    // Exempt from `ensure_berechenbar` (the AgNeS guard): a reversal prices
+    // Exempt from `ensure_berechenbar` (the AgNes guard): a reversal prices
     // nothing — it mirrors amounts an already-guarded builder computed, under
     // the regime recorded on the original. Refusing here would make a
     // Verordnung-era settlement irreversible once the 2029 turnover has
@@ -2380,7 +2387,7 @@ pub fn correct(
     mut replacement: SettlementResult,
     grund: KorrekturGrund,
 ) -> (SettlementResult, SettlementResult) {
-    // No AgNeS guard here: the reversal prices nothing (see [`reverse`]) and
+    // No AgNes guard here: the reversal prices nothing (see [`reverse`]) and
     // the replacement was computed by a settlement builder that already ran
     // `ensure_berechenbar` for its own period.
     let reversal = reverse(original, grund);
@@ -4318,6 +4325,31 @@ mod tests {
         );
     }
 
+    /// The Offshore-Netzumlage rests on §17f EnWG until 2026 and on §17i from
+    /// 2027. A period crossing 1 January cites each year's own paragraph on its
+    /// own position.
+    #[test]
+    fn the_offshore_levy_cites_the_paragraph_of_its_delivery_year() {
+        let mut i = base_nne();
+        i.letztverbrauchergruppe = crate::umlagen::Letztverbrauchergruppe::A;
+        i.period = SettlementPeriod::new(date!(2026 - 12 - 01), date!(2027 - 01 - 31)).unwrap();
+        let r = settle_nne(&i).expect("the 2026 and 2027 rows are tabled");
+        let basis: Vec<&LegalReference> = r
+            .positions
+            .iter()
+            .filter(|p| p.kind == BillingPositionKind::OffshoreNetzumlage)
+            .flat_map(|p| p.trace.legal_refs.iter())
+            .filter(|l| matches!(l, LegalReference::Enwg { .. }))
+            .collect();
+        assert_eq!(
+            basis,
+            [
+                &LegalReference::Enwg { paragraph: "§17f" },
+                &LegalReference::Enwg { paragraph: "§17i" },
+            ]
+        );
+    }
+
     #[test]
     fn a_2027_period_uses_the_final_grid_surcharge() {
         let mut i = base_nne();
@@ -5454,16 +5486,16 @@ mod tests {
         assert_eq!(r.settlement_type, SettlementType::MmmStrom);
     }
 
-    // ── AgNeS refusal (regime turnover 2028 → 2029) ───────────────────────────
+    // ── AgNes refusal (regime turnover 2028 → 2029) ───────────────────────────
 
     /// Strom NNE positions are priced under StromNEV — a 2029 period is
-    /// governed by AgNeS (GBK-25-01), whose tables are not festgelegt, so the
+    /// governed by AgNes (GBK-25-01-1#3), whose tables the crate does not hold, so the
     /// settlement is refused rather than computed under lapsed rules.
     #[test]
     fn a_2029_nne_settlement_is_refused_under_agnes() {
         let mut i = base_nne();
         i.period = SettlementPeriod::new(date!(2029 - 01 - 01), date!(2029 - 01 - 31)).unwrap();
-        let err = settle_nne(&i).expect_err("an AgNeS period must be refused");
+        let err = settle_nne(&i).expect_err("an AgNes period must be refused");
         assert!(matches!(
             err,
             BillingError::UnsupportedEntgeltRegime { tarifjahr: 2029 }
@@ -5511,12 +5543,12 @@ mod tests {
     }
 
     /// The Abschlag rests on the same charge authorisation as the invoice it
-    /// anticipates, so an AgNeS period is refused here too — removing
+    /// anticipates, so an AgNes period is refused here too — removing
     /// `regime.ensure_berechenbar()?` from `settle_abschlag` fails this test.
     #[test]
     fn a_2029_strom_abschlag_is_refused_under_agnes() {
         let input = abschlag_input(Sparte::Strom, date!(2029 - 01 - 01), date!(2029 - 01 - 31));
-        let err = settle_abschlag(&input).expect_err("an AgNeS Abschlag must be refused");
+        let err = settle_abschlag(&input).expect_err("an AgNes Abschlag must be refused");
         assert!(matches!(
             err,
             BillingError::UnsupportedEntgeltRegime { tarifjahr: 2029 }
@@ -5582,8 +5614,8 @@ mod tests {
     }
 
     /// MMM prices are formed on the Netzzugang axis (GPKE / GaBi Gas), not by
-    /// the Entgeltbildung AgNeS replaces — a 2029 MMM settlement stays
-    /// computable, and its regime tag records the AgNeS Entgelt axis.
+    /// the Entgeltbildung AgNes replaces — a 2029 MMM settlement stays
+    /// computable, and its regime tag records the AgNes Entgelt axis.
     #[test]
     fn a_2029_mmm_settlement_stays_computable() {
         let mut i = base_mmm();
@@ -5591,7 +5623,7 @@ mod tests {
         let r = settle_mmm(&i).expect("MMM does not price on the Entgelt axis");
         assert_eq!(
             r.regime.entgelt(),
-            crate::regulatory::EntgeltAchse::Strom(crate::regulatory::EntgeltRegime::AgNeS)
+            crate::regulatory::EntgeltAchse::Strom(crate::regulatory::EntgeltRegime::AgNes)
         );
     }
 
@@ -5604,7 +5636,7 @@ mod tests {
         let r = settle_msb(&i).expect("MSB does not price on the Entgelt axis");
         assert_eq!(
             r.regime.entgelt(),
-            crate::regulatory::EntgeltAchse::Strom(crate::regulatory::EntgeltRegime::AgNeS)
+            crate::regulatory::EntgeltAchse::Strom(crate::regulatory::EntgeltRegime::AgNes)
         );
     }
 
@@ -5626,7 +5658,7 @@ mod tests {
         );
     }
 
-    /// …and on MSB, which is exempt from the AgNeS guard but must still report
+    /// …and on MSB, which is exempt from the AgNes guard but must still report
     /// a period the turnover cuts in two.
     #[test]
     fn a_straddling_msb_period_warns() {

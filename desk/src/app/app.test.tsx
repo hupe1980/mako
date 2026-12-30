@@ -7,6 +7,8 @@ import { ladeSprache, setSprache } from "../i18n";
 import { OHNE_WARUM, QUELLE_IDS } from "../inbox/model";
 import { QUELLEN } from "../inbox/quellen";
 import { entscheide } from "../test-support/entscheidung";
+import { FAELLIG } from "../test-support/feldauftraege";
+import { seite } from "../test-support/sperrauftraege";
 import { refusalCode } from "./codes";
 import { SHORTCUTS } from "./keys";
 import { RolleProvider } from "./rollen";
@@ -313,8 +315,8 @@ describe("the Desk", () => {
         if (m.method === "tools/call" && m.params.name === "list_klaerfaelle") {
           result = {
             structuredContent: {
-              count: 1,
-              saturated: false,
+              gesamt: 1,
+              gruppen: [],
               klaerfaelle: [
                 {
                   id: "k-alt",
@@ -338,7 +340,7 @@ describe("the Desk", () => {
             },
           };
         } else if (m.method === "tools/call" && m.params.name === "list_pending_approvals") {
-          result = { structuredContent: { freigaben: [], count: 0, saturated: false } };
+          result = { structuredContent: { freigaben: [], gesamt: 0 } };
         } else if (m.method === "tools/call" && m.params.name === "list_korrekturbedarf") {
           result = {
             isError: true,
@@ -470,20 +472,22 @@ describe("the Desk", () => {
     await open("/ueberblick");
     // A capped answer is shown as the floor it is; the total is vertragd's,
     // not the length of the page it sent.
-    const fristen = await screen.findByRole("link", { name: /^Fristen überschritten\s*500\+/ });
+    const fristen = await screen.findByRole("link", {
+      name: /^Antwortfristen überschritten\s*500\+/,
+    });
     expect(fristen.getAttribute("href")).toBe("/fristen");
     const offen = await screen.findByRole("link", { name: /^Anmeldungen offen\s*1\.284/ });
-    expect(offen.getAttribute("href")).toBe("/heute");
+    expect(offen.getAttribute("href")).toBe("/heute?quelle=anmeldungen");
     const pruefung = await screen.findByRole("link", { name: /^Rechnungsprüfung\s*50\+/ });
-    expect(pruefung.getAttribute("href")).toBe("/heute");
+    expect(pruefung.getAttribute("href")).toBe("/heute?quelle=pruefposten");
     expect(
       (await screen.findByRole("link", { name: /^Rechnungsdispute\s*3/ })).getAttribute("href"),
-    ).toBe("/heute");
+    ).toBe("/heute?quelle=dispute");
     // accountingd's count is every parked booking, not the page it sent: exact
     // even when the page is full.
     expect(
       (await screen.findByRole("link", { name: /^Geparkte Buchungen\s*120/ })).getAttribute("href"),
-    ).toBe("/heute");
+    ).toBe("/heute?quelle=geparkt");
     // One read per tile, and none of another Rolle's sources.
     for (const tool of [
       "accountingd/list_parked_bookings",
@@ -529,7 +533,7 @@ describe("the Desk", () => {
     expect(dead.getAttribute("href")).toBe("/dead-letters");
     expect(
       await screen.findByRole("link", {
-        name: /^Fristen überschritten\s*—.*Prozessüberwachung ist nicht erreichbar/,
+        name: /^Antwortfristen überschritten\s*—.*Prozessüberwachung ist nicht erreichbar/,
       }),
     ).toBeTruthy();
   });
@@ -989,7 +993,7 @@ describe("the Desk", () => {
       pid: 55001,
       malo_id: "51238696012",
       marktrolle: "NB",
-      grund: "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2031-01-02)",
+      grund: { code: "affiliate_held", params: { supplier: "9900077000006" } },
       art: "eskaliert",
       antwort: null,
       codes_freigeben: {
@@ -1062,8 +1066,7 @@ describe("the Desk", () => {
             ? {
                 structuredContent: {
                   freigaben: opts.decided ? [] : [freigabe],
-                  count: opts.decided ? 0 : 1,
-                  saturated: false,
+                  gesamt: opts.decided ? 0 : 1,
                 },
               }
             : m.method === "tools/call" && m.params.name === "get_queue_entry"
@@ -1104,7 +1107,9 @@ describe("the Desk", () => {
     const posts: { url: string; body: unknown }[] = [];
     vi.stubGlobal("fetch", freigabeFetch({ posts }));
     await open("/freigaben");
-    expect(await screen.findByRole("heading", { name: /verbundenen Lieferanten/ })).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: /gehört zum eigenen Unternehmen/ }),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "Ablehnen" }));
     // The codes are the tree's own, each with its wording.
     expect(screen.getByText("E_0622")).toBeTruthy();
@@ -1160,7 +1165,7 @@ describe("the Desk", () => {
       }),
     );
     await open("/freigaben");
-    await screen.findByRole("heading", { name: /verbundenen Lieferanten/ });
+    await screen.findByRole("heading", { name: /gehört zum eigenen Unternehmen/ });
     // R chooses „Ablehnen" — not while typing in a field.
     fireEvent.keyDown(window, { key: "r" });
     expect((screen.getByRole("radio", { name: "Ablehnen" }) as HTMLInputElement).checked).toBe(
@@ -1244,7 +1249,7 @@ describe("the Desk", () => {
     });
     vi.stubGlobal("fetch", fetch);
     await open("/heute");
-    const zeile = await screen.findByRole("button", { name: /verbundenen Lieferanten/ });
+    const zeile = await screen.findByRole("button", { name: /gehört zum eigenen Unternehmen/ });
     // Waiting under the row, marked as the model's, before anyone asked.
     expect(
       await screen.findByText("Die MaLo nimmt nicht an der Marktkommunikation teil."),
@@ -1279,7 +1284,7 @@ describe("the Desk", () => {
     const posts: { url: string; body: unknown }[] = [];
     vi.stubGlobal("fetch", freigabeFetch({ posts }));
     await open("/heute");
-    const zeile = await screen.findByRole("button", { name: /verbundenen Lieferanten/ });
+    const zeile = await screen.findByRole("button", { name: /gehört zum eigenen Unternehmen/ });
     expect(zeile.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(zeile);
     expect(zeile.getAttribute("aria-expanded")).toBe("true");
@@ -1302,7 +1307,7 @@ describe("the Desk", () => {
 
   /** Choose „Ablehnen" with A02, send it, and end the hold. */
   async function ablehnenSenden() {
-    await screen.findByRole("heading", { name: /verbundenen Lieferanten/ });
+    await screen.findByRole("heading", { name: /gehört zum eigenen Unternehmen/ });
     fireEvent.click(screen.getByRole("radio", { name: "Ablehnen" }));
     fireEvent.click(screen.getByRole("radio", { name: /A02/ }));
     await entscheide("Ablehnen");
@@ -1512,7 +1517,7 @@ describe("the Desk", () => {
                       },
                     }
                   : name === "list_pending_approvals"
-                    ? { structuredContent: { freigaben: [], count: 0, saturated: false } }
+                    ? { structuredContent: { freigaben: [], gesamt: 0 } }
                     : name === "list_open_processes"
                       ? { structuredContent: { prozesse: [], weiter: null } }
                       : name === "list_overdue_processes"
@@ -2216,7 +2221,7 @@ describe("the Desk", () => {
             pid: 55001,
             malo_id: "51238696012",
             marktrolle: "NB",
-            grund: "Anmeldung eines verbundenen Lieferanten",
+            grund: { code: "affiliate_held", params: { supplier: "9900077000006" } },
             art: "eskaliert",
             antwort: null,
             codes_freigeben: null,
@@ -2276,6 +2281,7 @@ describe("the Desk", () => {
             bilanzierungsgebiet_id: "BG-1",
             period_from: "2031-01-01",
             period_to: "2031-01-31",
+            version: "2031-02-10T08:00:00Z",
           },
         ],
       },
@@ -2360,8 +2366,8 @@ describe("the Desk", () => {
         saturated: false,
       },
       list_klaerfaelle: {
-        count: 1,
-        saturated: false,
+        gesamt: 1,
+        gruppen: [],
         klaerfaelle: [
           {
             id: "k-1",
@@ -2461,11 +2467,18 @@ describe("the Desk", () => {
               },
             ],
           });
-        if (url === "/svc/einsd/api/v1/anlagen/ohne-mastr")
+        if (url.startsWith("/svc/processd/api/v1/sperr-orders?"))
+          return Response.json(seite(new URL(url, location.origin).searchParams.get("schritt")));
+        if (url.startsWith("/svc/processd/api/v1/feldauftraege?")) {
+          const { rolle, zu_tun } = Object.fromEntries(new URL(url, location.origin).searchParams);
           return Response.json({
-            count: 1,
-            total_monthly_penalty_eur: "10.00",
-            regulatory_note: "",
+            auftraege: zu_tun === "true" ? [{ ...FAELLIG, rolle }] : [],
+            saturated: false,
+          });
+        }
+        if (url.startsWith("/svc/einsd/api/v1/anlagen/ohne-mastr?"))
+          return Response.json({
+            gesamt: 1,
             plants: [
               {
                 tr_id: "TR-1",
@@ -2479,7 +2492,7 @@ describe("the Desk", () => {
             ],
           });
         if (url.startsWith("/svc/einsd/api/v1/anlagen/"))
-          return Response.json({ count: 0, horizon_days: 90, plants: [], unsettled_count: 0 });
+          return Response.json({ plants: [], gesamt: 0 });
         if (url.startsWith("/svc/accountingd/api/v1/credit-payouts"))
           return Response.json({
             count: 1,

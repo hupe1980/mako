@@ -146,7 +146,6 @@ impl Daemon for Marktd {
         let state = Arc::new(AppState {
             malo_repo: pg::PgMaloRepository::new(pool.clone()),
             melo_repo: pg::PgMeloRepository::new(pool.clone(), tenant.clone()),
-            correlation_index: pg::PgCorrelationIndex::new(pool.clone()),
             partner_repo: pg::PgPartnerRepository::new(pool.clone(), tenant.clone()),
             tenant: tenant.clone(),
         });
@@ -186,7 +185,10 @@ impl Daemon for Marktd {
                 post(crate::handlers::formula::receive_revision),
             )
             .layer(Extension(crate::handlers::formula::EdmdSecret(edmd_secret)))
-            .merge(mako_service::openapi::serve(doc.clone()))
+            .merge(mako_service::openapi::serve_with_mcp(
+                doc.clone(),
+                include_str!("../mcp.snapshot.json"),
+            ))
             .with_state(state)
             // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
             // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
@@ -202,6 +204,9 @@ impl Daemon for Marktd {
             .layer(Extension(http))
             .layer(Extension(Arc::new(cfg.mmma_import.clone())))
             .layer(Extension(pool.clone()))
+            .layer(Extension(crate::handlers::netzanschluss::Vorwarnung(
+                cfg.netzanschluss.vorwarnung_tage,
+            )))
             // Bound request bodies so an accidental bulk upload cannot exhaust
             // memory. The largest legitimate body is a BO4E price sheet.
             .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024));
@@ -264,7 +269,7 @@ fn repository_layers(app: Router, pool: &PgPool) -> Router {
 }
 
 /// Start the MMMA/MMM price import worker, the
-/// ESA consent-expiry sweep, and the `processed_events` retention sweep.
+/// ESA consent-expiry sweep, the Netzanschluss due-date sweep, and the `processed_events` retention sweep.
 fn spawn_workers(
     cfg: &Arc<Config>,
     pool: &PgPool,
@@ -289,6 +294,13 @@ fn spawn_workers(
         Arc::new(pg::PgEinwilligungRepository::new(pool.clone())),
         pool.clone(),
         tenant.to_owned(),
+        shutdown.clone(),
+    );
+
+    crate::netzanschluss::spawn_sweep(
+        pool.clone(),
+        tenant.to_owned(),
+        cfg.netzanschluss.vorwarnung_tage,
         shutdown.clone(),
     );
 

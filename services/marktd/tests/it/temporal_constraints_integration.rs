@@ -301,13 +301,14 @@ async fn the_strom_mehr_mindermengenpreise_are_keyed_by_month_alone() {
 async fn a_gas_mabis_zaehlpunkt_cannot_be_recorded() {
     let (pool, _pg) = crate::test_pool().await;
     // MaBiS is the Marktregeln für die Bilanzkreisabrechnung *Strom*; Gas runs
-    // under GaBi Gas and has no MaBiS-Zählpunkt. The CHECK admits 'STROM' only,
-    // so the attempt fails at the schema rather than storing an assignment that
-    // describes nothing.
+    // under GaBi Gas and has no MaBiS-Zählpunkt. The table has no Sparte, so the
+    // attempt fails at the schema.
     let err = sqlx::query(
-        "INSERT INTO mabis_zaehlpunkte (bilanzierungsgebiet, tenant, mabis_zp_id, sparte)
-         VALUES ('11YAPG4CTRDNZ--P', '9900357000004',
-                 'DE0004030099000000000000000012345', 'GAS')",
+        "INSERT INTO mabis_zaehlpunkte
+             (tenant, bilanzierungsgebiet, bilanzkreis, zeitreihentyp, mabis_zp_id,
+              aktiviert_ab, sparte)
+         VALUES ('9900357000004', '11YAPG4CTRDNZ--P', '11XSUEDWESTSTRO8', 'LGS',
+                 'DE0004030099000000000000000012345', '2026-06-01', 'GAS')",
     )
     .execute(&pool)
     .await
@@ -810,7 +811,13 @@ async fn formula_revisions_and_assignments_freeze_the_dated_bundle() {
                 .bind(tenant).bind(melo).bind(location).bind(date!(2020-01-01)).execute(&pool).await.unwrap();
         }
         registry
-            .assign_msb(tenant, melo, msb, date!(2020 - 01 - 01))
+            .assign_msb_with(
+                tenant,
+                melo,
+                msb,
+                date!(2020 - 01 - 01),
+                marktd::pg::MsbDetails::default(),
+            )
             .await
             .unwrap();
     }
@@ -890,11 +897,23 @@ async fn formula_revisions_and_assignments_freeze_the_dated_bundle() {
     }
     let replacement = "4012345000023";
     registry
-        .assign_msb(tenant, melos[1], replacement, mako_fristen::heute())
+        .assign_msb_with(
+            tenant,
+            melos[1],
+            replacement,
+            mako_fristen::heute(),
+            marktd::pg::MsbDetails::default(),
+        )
         .await
         .unwrap();
     registry
-        .assign_msb(tenant, melos[1], replacement, mako_fristen::heute())
+        .assign_msb_with(
+            tenant,
+            melos[1],
+            replacement,
+            mako_fristen::heute(),
+            marktd::pg::MsbDetails::default(),
+        )
         .await
         .unwrap();
     let new_assignments: Vec<String> = sqlx::query_scalar("SELECT d.msb_mp_id FROM formula_obligations d

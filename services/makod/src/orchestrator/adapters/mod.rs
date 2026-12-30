@@ -235,10 +235,10 @@ use mako_gabi_gas::{
     NominationCommand, NomresAcceptance,
 };
 use mako_geli_gas::{
-    GasKommunikationsdatenCommand, GasMsconsDatenCommand, GasSperrungNbCommand,
-    GasSupplierChangeCommand, GeliGasMsconsWorkflow, GeliGasPartinWorkflow,
-    GeliGasSperrprozesseInvoicWorkflow, GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow,
-    GeliGasStornierungCommand, GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow,
+    GasKommunikationsdatenCommand, GasMsconsDatenCommand, GasSupplierChangeCommand,
+    GeliGasMsconsWorkflow, GeliGasPartinWorkflow, GeliGasSperrprozesseInvoicWorkflow,
+    GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow, GeliGasStornierungCommand,
+    GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow,
 };
 use mako_gpke::{
     AbrechnungsdatenCommand as GpkeAbrechnungsdatenCommand, AllokationslisteCommand,
@@ -253,8 +253,8 @@ use mako_gpke::{
     GpkeSperrungWorkflow, GpkeStornierungCommand, GpkeStornierungWorkflow,
     GpkeSupplierChangeWorkflow, GpkeUtiltsWorkflow, KommunikationsdatenCommand,
     KonfigurationAenderungCommand, LfAbmeldungCommand, LfAnmeldungCommand,
-    MesswerteLieferungCommand, NeuanlageCommand, SperrungCommand, SperrungMsbCommand,
-    SupplierChangeCommand, UtiltsKonfigCommand, WerteAnfrage,
+    MesswerteLieferungCommand, NeuanlageCommand, SperrungMsbCommand, SupplierChangeCommand,
+    UtiltsKonfigCommand, WerteAnfrage,
 };
 use mako_mabis::{
     ClearinglisteCommand, Datenstatus, IFTSTA_ABWEISUNG_PID, IFTSTA_DATENSTATUS_PIDS,
@@ -281,6 +281,7 @@ mod gpke;
 mod mabis;
 mod msb_eingang;
 mod sperrung_lf;
+mod sperrung_nb;
 mod wim;
 
 pub use emob::*;
@@ -290,6 +291,7 @@ pub use gpke::*;
 pub use mabis::*;
 pub use msb_eingang::*;
 pub use sperrung_lf::*;
+pub use sperrung_nb::*;
 pub use wim::*;
 // ── Known format versions ─────────────────────────────────────────────────────
 
@@ -1084,9 +1086,7 @@ coverage_table! {
     geli_gas_payment_registry,
     geli_gas_sperrung_lf_registry,
     geli_gas_sperrung_msb_registry,
-    geli_gas_sperrung_nb_registry,
-    geli_gas_sperrung_nb_response_registry,
-    geli_gas_sperrung_nb_stornierung_registry,
+    geli_gas_sperrung_nb_registry(time::OffsetDateTime::UNIX_EPOCH),
     geli_gas_stammdaten_registry(time::OffsetDateTime::UNIX_EPOCH),
     geli_gas_stornierung_registry,
     geli_gas_zuordnungsmeldung_registry,
@@ -1119,9 +1119,7 @@ coverage_table! {
     gpke_zuordnungsmeldung_registry,
     gpke_sperrung_lf_registry,
     gpke_sperrung_msb_registry,
-    gpke_sperrung_msb_response_registry,
-    gpke_sperrung_registry,
-    gpke_sperrung_stornierung_registry,
+    gpke_sperrung_registry(time::OffsetDateTime::UNIX_EPOCH),
     gpke_stammdaten_registry(time::OffsetDateTime::UNIX_EPOCH),
     gpke_stornierung_registry,
     gpke_utilts_registry,

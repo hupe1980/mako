@@ -40,7 +40,12 @@ async function tools(
     const rpc = req.postDataJSON();
     if (!rpc.params?.name) return route.fallback();
     const recorded = beantworten(
-      { pathname: new URL(req.url()).pathname, method: req.method(), body: req.postData() },
+      {
+        pathname: new URL(req.url()).pathname,
+        suche: "",
+        method: req.method(),
+        body: req.postData(),
+      },
       "beantwortet",
     );
     const envelope = JSON.parse(recorded.body ?? "{}");
@@ -146,7 +151,7 @@ try {
     "page",
   );
   await page.goBack();
-  await page.getByRole("heading", { name: FREIGABE.grund }).waitFor();
+  await page.getByRole("heading", { name: /gehört zum eigenen Unternehmen/ }).waitFor();
   await page.goto(`${stage.base}freigaben?id=unavailable`);
   await page.getByText("Diese Freigabe ist nicht in den angezeigten offenen Freigaben.").waitFor();
   assert.equal(await page.getByRole("button", { name: "Freigeben", exact: true }).count(), 0);
@@ -232,7 +237,7 @@ try {
   await phone.getByRole("dialog").getByRole("link", { name: "Heute" }).tap();
   await phone.getByRole("dialog").waitFor({ state: "hidden" });
   await phone.goto(`${stage.base}freigaben?id=q-1`);
-  await phone.getByRole("heading", { name: FREIGABE.grund }).waitFor();
+  await phone.getByRole("heading", { name: /gehört zum eigenen Unternehmen/ }).waitFor();
   const mobileCommands = await palette(phone);
   await mobileCommands.getByRole("button", { name: /Alle Befehle/ }).tap();
   await mobileCommands.getByRole("menuitem", { name: "Zustellungen", exact: true }).tap();
@@ -284,7 +289,11 @@ try {
   const reference = "41203768152";
   await tools(payout.context(), (name, args) => {
     if (name === "list_klaerfaelle")
-      return { klaerfaelle: [{ ...caseFile.klaerfall, message_ref: reference }], saturated: false };
+      return {
+        klaerfaelle: [{ ...caseFile.klaerfall, message_ref: reference }],
+        gesamt: 1,
+        gruppen: [],
+      };
     if (name === "kunden_zu_malos") {
       assert(Array.isArray(args.malos) && !args.malos.includes(reference));
       return {
@@ -329,8 +338,7 @@ try {
     if (name === "list_pending_approvals")
       return {
         freigaben: records.slice(50, 100).map((r) => ({ ...FREIGABE, ...r, marktrolle: "LF" })),
-        count: 50,
-        saturated: false,
+        gesamt: 50,
       };
     if (name === "list_unbilled_periods")
       return {

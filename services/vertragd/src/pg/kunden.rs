@@ -329,6 +329,73 @@ pub async fn fetch_kunde_by_sub(
     .await?)
 }
 
+/// One period in which a customer is supplied at a Marktlokation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct Supply {
+    pub vertrag_id: Uuid,
+    pub komponente_id: Uuid,
+    pub vertrags_nr: String,
+    pub sparte: String,
+    pub lieferbeginn: time::Date,
+    /// The last supplied day; `None` while no end is known.
+    pub lieferende: Option<time::Date>,
+}
+
+/// A customer's own share of a Marktlokation's history.
+#[derive(Debug)]
+pub struct Occupancy {
+    /// Oldest first.
+    pub supplies: Vec<Supply>,
+    /// No other customer of the tenant was ever contracted there.
+    pub sole_occupant: bool,
+}
+
+/// The supply periods of `customer_id` at `malo_id` within the login's sites.
+///
+/// # Errors
+///
+/// Propagates storage errors.
+pub async fn fetch_occupancy(
+    pool: &PgPool,
+    tenant: &str,
+    customer_id: Uuid,
+    malo_id: &str,
+    standort_filter: Option<&str>,
+) -> Result<Occupancy> {
+    let supplies = sqlx::query_as(
+        "SELECT v.id AS vertrag_id, c.id AS komponente_id, v.vertrags_nr, c.sparte,
+                c.lieferbeginn, c.lieferende
+           FROM vertragskomponenten c
+           JOIN versorgungsvertraege v ON v.id=c.vertrag_id AND v.tenant=c.tenant
+          WHERE c.tenant=$1 AND v.customer_id=$2 AND c.malo_id=$3
+            AND ($4::TEXT IS NULL OR v.standort_bezeichnung=$4)
+            AND c.status IN ('AKTIV','BESTAETIGT','BEENDET')
+          ORDER BY c.lieferbeginn, c.id",
+    )
+    .bind(tenant)
+    .bind(customer_id)
+    .bind(malo_id)
+    .bind(standort_filter)
+    .fetch_all(pool)
+    .await?;
+    let sole_occupant = sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+           SELECT 1 FROM vertragskomponenten c
+             JOIN versorgungsvertraege v ON v.id=c.vertrag_id AND v.tenant=c.tenant
+            WHERE c.tenant=$1 AND v.customer_id<>$2 AND c.malo_id=$3
+              AND c.status IN ('AKTIV','BESTAETIGT','BEENDET'))",
+    )
+    .bind(tenant)
+    .bind(customer_id)
+    .bind(malo_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(Occupancy {
+        supplies,
+        sole_occupant,
+    })
+}
+
 /// List Kunden for the operator view.
 ///
 /// # Errors

@@ -75,20 +75,18 @@ pub enum BillingError {
     },
 
     /// The delivery period is governed by an Entgelt regime whose methodology
-    /// cannot be computed yet.
+    /// the crate does not implement.
     ///
     /// StromNEV and the ARegV lapse with the end of 2028; the successor
-    /// system AgNeS (GBK-25-01) is draft only — the Rahmenfestlegung is
-    /// expected end-2026, and its parameter tables follow as configuration
-    /// once they become binding. Refusing is deliberate: computing under the
-    /// lapsed Verordnung math and merely tagging the result AgNeS would be
+    /// system AgNes (GBK-25-01-1#3 of 22.12.2026) governs Netzentgelte from
+    /// 01.01.2029, and the crate holds no parameter tables for it. Refusing is deliberate: computing under the
+    /// lapsed Verordnung math and merely tagging the result AgNes would be
     /// wrong under both regimes. See
     /// [`crate::regulatory::RegulatoryRegime::ensure_berechenbar`].
     #[error(
         "cannot price Netzentgelte for Tarifjahr {tarifjahr}: the period is governed by the \
-         AgNeS Entgelt regime (GBK-25-01), whose parameter tables are not yet festgelegt — \
-         the Rahmenfestlegung is expected end-2026, and the methodology follows as \
-         configuration once binding"
+         AgNes Entgelt regime (GBK-25-01-1#3, in effect for Netzentgelte from 01.01.2029), \
+         for which mako holds no parameter tables"
     )]
     UnsupportedEntgeltRegime {
         /// The calendar year whose rates the settlement would have priced.

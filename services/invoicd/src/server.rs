@@ -14,7 +14,6 @@
 //! | `GET` | `/api/v1/disputes` | `read-disputes` |
 //! | `GET` | `/api/v1/overdue-remadv` | `read-overdue-remadv` |
 //! | `GET` | `/api/v1/zahlungsstatus/{malo_id}` | `read-receipt` |
-//! | `GET` | `/invoicd/metrics` | — (internal) |
 //!
 //! Every `/api/v1` route mounts through `utoipa-axum`'s `OpenApiRouter`
 //! ([`api`]), with the webhook routes of `mako_service::subscriptions`
@@ -22,7 +21,7 @@
 //! serves the document and `openapi.json` beside the crate is its committed copy.
 //!
 //! `/health/*` and the generic `/metrics` are the runner's and are not mounted
-//! here.
+//! here; `/invoicd/metrics` is served on the operations listener ([`operations`]).
 
 use std::sync::Arc;
 
@@ -108,6 +107,10 @@ impl Daemon for Invoicd {
         }
         out.extend(cfg.subscriptions.befunde());
         out
+    }
+
+    fn operations(cfg: &Arc<Config>, ctx: &ServiceContext) -> Router {
+        operations(ctx.pool().clone(), cfg.identity.tenant.clone())
     }
 
     async fn build(cfg: Arc<Config>, ctx: ServiceContext) -> anyhow::Result<Router> {
@@ -204,8 +207,8 @@ pub fn subscriptions(
         .with_default_endpoint(erp_url, erp_secret)
 }
 
-/// Build the domain router: the inbound webhook, the documented `/api/v1`
-/// routes with their document, and the internal metrics.
+/// Build the domain router: the inbound webhook and the documented `/api/v1`
+/// routes with their document.
 pub fn router(state: HandlerState, subs: &Subscriptions) -> Router {
     domain_routes(state, subs).0
 }
@@ -214,23 +217,31 @@ fn domain_routes(state: HandlerState, subs: &Subscriptions) -> (Router, utoipa::
     let (api, doc) = api(subs).split_for_parts();
     let router = Router::new()
         .route("/webhook", post(handle_webhook))
-        .route("/invoicd/metrics", get(metrics))
         .merge(api)
-        .merge(mako_service::openapi::serve(doc.clone()))
+        .merge(mako_service::openapi::serve_with_mcp(
+            doc.clone(),
+            include_str!("../mcp.snapshot.json"),
+        ))
         .with_state(state);
     (router, doc)
 }
 
 // ── Metrics ───────────────────────────────────────────────────────────────────
 
+/// The routes of the operations listener.
+pub fn operations(pool: PgPool, tenant: String) -> Router {
+    Router::new()
+        .route("/invoicd/metrics", get(metrics))
+        .with_state((pool, tenant))
+}
+
 /// `GET /invoicd/metrics` — receipt counts, disputes, overdue answers, and the
 /// two queues an operator has to watch.
 ///
 /// Each scrape reads the configured tenant. A failed query fails the scrape
 /// so monitoring cannot report an empty queue on a database outage.
-async fn metrics(State(state): State<HandlerState>) -> ApiResult<Response> {
-    let pool = &state.pool;
-    let tenant = &state.tenant;
+async fn metrics(State((pool, tenant)): State<(PgPool, String)>) -> ApiResult<Response> {
+    let (pool, tenant) = (&pool, &tenant);
 
     let scalar = |sql: &'static str| async move {
         sqlx::query_scalar::<_, i64>(sql)

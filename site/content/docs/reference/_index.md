@@ -1,6 +1,6 @@
 +++
 title = "Reference"
-description = "Deep reference for parsing, validation, builders, the platform API, and every process."
+description = "Reference for mako: EDIFACT parsing and validation, message builders, market processes, AS4, Redispatch 2.0, the HTTP APIs and the event catalogue."
 weight = 3
 sort_by = "weight"
 template = "section.html"

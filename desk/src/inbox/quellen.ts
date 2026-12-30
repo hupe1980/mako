@@ -5,20 +5,23 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   abrechnungsGrund,
-  freigabeGrund,
   klaerfallAktion,
   klaerfallHerkunft,
   readingReason,
   readingStatus,
+  refusalCode,
   sparte,
+  ursacheSatz,
 } from "../app/codes";
 import { nichtErreichbar } from "../app/dienste";
 import { disclosed } from "../app/disclosure";
-import { ROLLEN, type Rolle, useRolle } from "../app/rollen";
+import { feldOrt, feldRolle } from "../app/feld";
+import { freigabeGrund, freigabenAbfrage } from "../app/freigabegrund";
+import { type Rolle, useRolle } from "../app/rollen";
 import { type Answer, type Hinweis, hinweise, type VorschlagArt, vorschlaege } from "../data/agent";
-import { lesen } from "../data/api/lesen";
+import { lesen, RestAbgelehnt } from "../data/api/lesen";
 import { abgelehntWeil, buchungsart } from "../data/buchung";
-import { call, ServiceUnavailable } from "../data/mcp";
+import { call, ServiceUnavailable, ToolRefusal } from "../data/mcp";
 import { invoiceReviewReason, offeneSchritte } from "../data/rechnung";
 import type { BusinessDate, Decimal, Instant } from "../format/brands";
 import { formatCount } from "../format/count";
@@ -32,7 +35,15 @@ import type { Eintrag, QuelleId, Stand } from "./model";
 export const QUELLEN: Record<Rolle, QuelleId[]> = {
   // A 31009 MSB-Rechnung reaches NB, LF and ESA alike (PID-Übersicht 4.0),
   // so each holds its received invoices at an open Prüfschritt.
-  netz: ["freigaben", "klaerfaelle", "gehalten", "korrekturbedarf", "anlagen"],
+  netz: [
+    "freigaben",
+    "klaerfaelle",
+    "sperrauftraege",
+    "feldauftraege",
+    "gehalten",
+    "korrekturbedarf",
+    "anlagen",
+  ],
   lieferant: [
     "anmeldungen",
     "freigaben",
@@ -47,7 +58,7 @@ export const QUELLEN: Record<Rolle, QuelleId[]> = {
     "zahlungen",
     "guthaben",
   ],
-  messstelle: ["freigaben", "klaerfaelle", "ableseauftraege"],
+  messstelle: ["freigaben", "klaerfaelle", "feldauftraege", "ableseauftraege"],
   energieservice: ["freigaben", "klaerfaelle", "gehalten"],
 };
 
@@ -59,10 +70,22 @@ const SEITE = 50;
 /** While Heute is on screen, how often it reads again (refetch pauses in a hidden tab). */
 const TAKT = 15_000;
 
+/**
+ * A failed read in the Desk's words: the service that did not answer, else the
+ * catalogue's sentence for the refusal's code, else that the list was not read.
+ */
 function fehlerText(error: unknown): string {
   if (error instanceof ServiceUnavailable) return nichtErreichbar(error.service);
-  return error instanceof Error ? error.message : String(error);
+  const satz =
+    error instanceof RestAbgelehnt
+      ? refusalCode(`${error.code}: `).sentence
+      : error instanceof ToolRefusal
+        ? refusalCode(error.message).sentence
+        : null;
+  return satz ?? wort().nichtGelesen;
 }
+
+const roh = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 function stand(
   quelle: QuelleId,
@@ -70,6 +93,7 @@ function stand(
   q: { isPending: boolean; error: unknown },
   eintraege: Eintrag[],
   mehr: boolean,
+  gesamt?: number,
 ): Stand {
   return {
     quelle,
@@ -77,19 +101,16 @@ function stand(
     eintraege,
     laedt: q.isPending,
     fehler: q.error ? fehlerText(q.error) : null,
+    roh: q.error ? roh(q.error) : null,
     mehr,
+    gesamt,
   };
 }
 
 function useFreigaben(aktiv: boolean): Stand {
   const { rolle } = useRolle();
   const q = useQuery({
-    queryKey: [rolle, "processd", "list_pending_approvals", "inbox"],
-    queryFn: () =>
-      call("processd", "list_pending_approvals", {
-        marktrolle: ROLLEN[rolle].marktrolle,
-        limit: SEITE,
-      }),
+    ...freigabenAbfrage(rolle),
     enabled: aktiv,
     refetchInterval: TAKT,
   });
@@ -108,7 +129,8 @@ function useFreigaben(aktiv: boolean): Stand {
     ziel: { to: "/freigaben", search: { id: f.id } },
     freigabe: f,
   }));
-  return stand("freigaben", wort().freigaben, q, eintraege, q.data?.saturated ?? false);
+  const { weiter, gesamt } = q.data ?? {};
+  return stand("freigaben", wort().freigaben, q, eintraege, Boolean(weiter), gesamt);
 }
 
 /**
@@ -141,16 +163,15 @@ function useKlaerfaelle(aktiv: boolean): Stand {
     ]
       .filter(Boolean)
       .join(" · "),
-    grund: k.bedeutung
-      ? `${k.ursache_code} — ${k.bedeutung}`
-      : wort().ursacheOhneWortlaut(k.ursache_code, k.ursache_liste),
+    grund: ursacheSatz(k),
     frist: k.due_at,
     seit: k.opened_at,
     bezug: k.process_id ? [k.process_id] : [],
     anker: k.process_id ? { process: k.process_id } : null,
     ziel: { to: "/klaerfall/$id", params: { id: k.id } },
   }));
-  return stand("klaerfaelle", wort().klaerfaelle, q, eintraege, q.data?.saturated ?? false);
+  const { weiter, gesamt } = q.data ?? {};
+  return stand("klaerfaelle", wort().klaerfaelle, q, eintraege, Boolean(weiter), gesamt);
 }
 
 /**
@@ -223,6 +244,7 @@ function useNichtUebermittelt(aktiv: boolean): Stand {
     q,
     eintraege,
     gesamt > eintraege.length,
+    q.data?.gesamt,
   );
 }
 
@@ -238,14 +260,15 @@ function useKorrekturbedarf(aktiv: boolean): Stand {
   const eintraege: Eintrag[] = (q.data?.korrekturbedarf ?? []).map((k) => ({
     id: `korrektur:${k.pruefmitteilung_id}`,
     quelle: "korrekturbedarf",
-    titel: k.bilanzierungsgebiet_id,
+    titel: k.bilanzkreis_id,
     kennung: true,
-    detail: `${formatBusinessDate(k.period_from)} – ${formatBusinessDate(k.period_to)}`,
+    detail: `${k.zeitreihentyp} · ${k.bilanzierungsgebiet_id} · ${formatBusinessDate(k.period_from)} – ${formatBusinessDate(k.period_to)}`,
     grund: wort().korrekturGrund,
     frist: null,
-    bezug: [k.bilanzierungsgebiet_id],
+    bezug: [k.bilanzkreis_id, k.bilanzierungsgebiet_id],
     anker: null,
     ziel: null,
+    naechster: wort().korrekturNaechster(formatInstant(k.version)),
   }));
   return stand("korrekturbedarf", wort().korrekturbedarf, q, eintraege, false);
 }
@@ -592,23 +615,98 @@ function useGuthaben(aktiv: boolean): Stand {
   );
 }
 
+/** Orders and Stornierungen a Lieferant waits on an answer to, by the Frist processd states. */
+function useSperrauftraege(aktiv: boolean): Stand {
+  const { rolle } = useRolle();
+  const schritt = (s: "stornierung" | "antwort") => ({
+    queryKey: [rolle, "rest", "processd", "sperrauftraege", s, SEITE],
+    queryFn: () =>
+      lesen("processd", "/svc/processd/api/v1/sperr-orders", {
+        query: { schritt: s, limit: SEITE },
+      }),
+    enabled: aktiv,
+    refetchInterval: TAKT,
+  });
+  const storno = useQuery(schritt("stornierung"));
+  const antwort = useQuery(schritt("antwort"));
+  const eintraege: Eintrag[] = [
+    ...(storno.data?.orders ?? []),
+    ...(antwort.data?.orders ?? []),
+  ].map((o) => ({
+    id: `sperrauftrag:${o.id}`,
+    quelle: "sperrauftraege",
+    titel: o.malo_id,
+    namingMalo: o.malo_id,
+    kennung: true,
+    detail: `${sparte(o.sparte)} · ${wort().lieferant(o.lf_mp_id)}`,
+    grund:
+      o.schritt === "stornierung" ? wort().sperrStornierung : wort().sperrAntwort(o.order_type),
+    frist: o.schritt_faellig_at ?? null,
+    seit: o.created_at,
+    bezug: [...(o.process_id ? [o.process_id] : []), o.malo_id],
+    anker: null,
+    ziel: { to: "/sperrauftraege", search: { id: o.id } },
+  }));
+  return stand(
+    "sperrauftraege",
+    wort().sperrauftraege,
+    { isPending: storno.isPending || antwort.isPending, error: storno.error ?? antwort.error },
+    eintraege,
+    Boolean(storno.data?.saturated || antwort.data?.saturated),
+  );
+}
+
+/** Feldaufträge that wait for a person here: to plan, to report, to clear. */
+function useFeldauftraege(aktiv: boolean): Stand {
+  const { rolle } = useRolle();
+  const q = useQuery({
+    queryKey: [rolle, "rest", "processd", "feldauftraege", "zu_tun", SEITE],
+    queryFn: () =>
+      lesen("processd", "/svc/processd/api/v1/feldauftraege", {
+        query: { rolle: feldRolle(rolle), zu_tun: true, limit: SEITE },
+      }),
+    enabled: aktiv,
+    refetchInterval: TAKT,
+  });
+  const eintraege: Eintrag[] = (q.data?.auftraege ?? []).map((o) => ({
+    id: `feldauftrag:${o.id}`,
+    quelle: "feldauftraege",
+    titel: feldOrt(o.einsatzort).text,
+    namingMalo: null,
+    kennung: feldOrt(o.einsatzort).kennung,
+    detail: `${wort().feldArt[o.art]} · ${sparte(o.sparte)}`,
+    grund: o.schritt ? wort().feldSchritt[o.schritt] : wort().feldArt[o.art],
+    frist: o.schritt_faellig_at ?? null,
+    seit: o.created_at,
+    bezug: [o.process_id, o.einsatzort.malo_id].filter((x) => x != null),
+    anker: null,
+    ziel: { to: "/feldauftraege", search: { id: o.id } },
+  }));
+  return stand("feldauftraege", wort().feldauftraege, q, eintraege, q.data?.saturated ?? false);
+}
+
 /**
  * EEG plants that need a person: no MaStR entry (the payment is reduced),
  * support ending soon, and not settled for last month — einsd's three lists,
- * one source, each plant opening its Anlage page.
+ * one source, each plant opening its Anlage page. A list that failed says so
+ * under its name; the other two still show.
  */
 function useAnlagen(aktiv: boolean): Stand {
   const { rolle } = useRolle();
   const [jahr, monat] = vormonat();
   const ohne = useQuery({
     queryKey: [rolle, "rest", "einsd", "ohne-mastr"],
-    queryFn: () => lesen("einsd", "/svc/einsd/api/v1/anlagen/ohne-mastr", {}),
+    queryFn: () =>
+      lesen("einsd", "/svc/einsd/api/v1/anlagen/ohne-mastr", { query: { limit: SEITE } }),
     enabled: aktiv,
     refetchInterval: 300_000,
   });
   const ende = useQuery({
     queryKey: [rolle, "rest", "einsd", "foerderung-auslaufend"],
-    queryFn: () => lesen("einsd", "/svc/einsd/api/v1/anlagen/foerderung-auslaufend", { query: {} }),
+    queryFn: () =>
+      lesen("einsd", "/svc/einsd/api/v1/anlagen/foerderung-auslaufend", {
+        query: { limit: SEITE },
+      }),
     enabled: aktiv,
     refetchInterval: 300_000,
   });
@@ -617,6 +715,7 @@ function useAnlagen(aktiv: boolean): Stand {
     queryFn: () =>
       lesen("einsd", "/svc/einsd/api/v1/anlagen/unabgerechnet/{year}/{month}", {
         path: { year: jahr, month: monat },
+        query: { limit: SEITE },
       }),
     enabled: aktiv,
     refetchInterval: 300_000,
@@ -653,14 +752,29 @@ function useAnlagen(aktiv: boolean): Stand {
       ),
     ),
   ];
-  const fehler = ohne.error ?? ende.error ?? offen.error;
-  return stand(
+  // Three reads, one row: the list that failed is named, and the others count.
+  const listen = [
+    [k.ohneMastrListe, ohne],
+    [k.foerderendeListe, ende],
+    [k.unabgerechnetListe, offen],
+  ] as const;
+  const gescheitert = listen.filter(([, q]) => q.error);
+  const s = stand(
     "anlagen",
-    k.unabgerechnet,
-    { isPending: ohne.isPending || ende.isPending || offen.isPending, error: fehler },
+    k.pruefen,
+    { isPending: listen.some(([, q]) => q.isPending), error: null },
     eintraege,
-    false,
+    listen.some(([, q]) => q.data?.weiter),
+    gescheitert.length === 0 && listen.every(([, q]) => q.data)
+      ? listen.reduce((n, [, q]) => n + (q.data?.gesamt ?? 0), 0)
+      : undefined,
   );
+  if (gescheitert.length === 0) return s;
+  return {
+    ...s,
+    fehler: gescheitert.map(([name, q]) => `${name}: ${fehlerText(q.error)}`).join(" · "),
+    roh: [...new Set(gescheitert.map(([, q]) => roh(q.error)))].join(" · "),
+  };
 }
 
 /** The agent's open Hinweise, for every Rolle; agentd absent is no failure of Heute. */
@@ -783,6 +897,8 @@ export function useQuellen(rolle: Rolle, nur?: readonly QuelleId[], nach?: strin
     useZahlungen(liest.has("zahlungen")),
     useGuthaben(liest.has("guthaben")),
     useAnlagen(liest.has("anlagen")),
+    useSperrauftraege(liest.has("sperrauftraege")),
+    useFeldauftraege(liest.has("feldauftraege")),
   ];
   return [...liest].flatMap((id) => alle.filter((s) => s.quelle === id));
 }

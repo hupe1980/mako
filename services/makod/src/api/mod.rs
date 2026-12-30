@@ -11,7 +11,6 @@ pub mod invoic_api;
 pub mod malo_admin_api;
 pub mod mcp_server;
 pub mod metrics_api;
-pub mod migration_api;
 pub mod openapi;
 pub mod partner_api;
 

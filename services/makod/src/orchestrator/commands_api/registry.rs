@@ -757,12 +757,13 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     //     gpke.entsperrung.beauftragen → 17117 Entsperrauftrag
     //     gpke.sperrung.stornieren     → ORDCHG 39000
     //
-    //   NB side (`gpke-sperrung`):     NB receives the order and records the field report.
-    //     gpke.sperrung.bestaetigen    → executed
-    //     gpke.sperrung.fehlgeschlagen → failed with a reason
+    //   NB side (`gpke-sperrung`):     NB answers the order, reports the act and answers
+    //                                  a Stornierung.
+    //     gpke.sperrung.beantworten             → ORDRSP 19116 / 19117
+    //     gpke.sperrung.ausfuehrung.melden      → IFTSTA 21039 to the LF and the MSB
+    //     gpke.sperrung.stornierung.beantworten → ORDRSP 19128 / 19129
     //
-    // `processd` calls the NB-side pair after field-service confirmation
-    // (GPKE Teil 2 Kap. 3.5, BK6-24-174 Anlage 1b).
+    // GPKE Teil 2 Kap. 3.5 (BK6-24-174 Anlage 1b).
     CommandDescriptor {
         name: "gpke.sperrung.beauftragen",
         permitted_roles: &[Marktrolle::Lf],
@@ -830,22 +831,53 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         dispatch: cmd_geli_sperrung_stornieren,
     },
     CommandDescriptor {
-        name: "gpke.sperrung.bestaetigen",
+        name: mako_markt::commands::GPKE_SPERRUNG_BEANTWORTEN,
         permitted_roles: &[Marktrolle::Nb],
-        primary_pid: pid(17115),
+        primary_pid: pid(19116),
         workflow: Some("gpke-sperrung"),
         payload: Payload::Body,
-
-        dispatch: cmd_gpke_sperrung_bestaetigen,
+        dispatch: cmd_gpke_sperrung_beantworten,
     },
     CommandDescriptor {
-        name: "gpke.sperrung.fehlgeschlagen",
+        name: mako_markt::commands::GPKE_SPERRUNG_AUSFUEHRUNG_MELDEN,
         permitted_roles: &[Marktrolle::Nb],
-        primary_pid: pid(17115),
+        primary_pid: pid(21039),
         workflow: Some("gpke-sperrung"),
         payload: Payload::Body,
-
-        dispatch: cmd_gpke_sperrung_fehlgeschlagen,
+        dispatch: cmd_gpke_sperrung_ausfuehrung_melden,
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::GPKE_SPERRUNG_STORNIERUNG_BEANTWORTEN,
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(19128),
+        workflow: Some("gpke-sperrung"),
+        payload: Payload::Body,
+        dispatch: cmd_gpke_sperrung_stornierung_beantworten,
+    },
+    // The GNB's three in the Sparte Gas (AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4).
+    CommandDescriptor {
+        name: mako_markt::commands::GELI_SPERRUNG_BEANTWORTEN,
+        permitted_roles: &[Marktrolle::Gnb],
+        primary_pid: pid(19116),
+        workflow: Some("geli-gas-sperrung-nb"),
+        payload: Payload::Body,
+        dispatch: cmd_geli_sperrung_beantworten,
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::GELI_SPERRUNG_AUSFUEHRUNG_MELDEN,
+        permitted_roles: &[Marktrolle::Gnb],
+        primary_pid: pid(21039),
+        workflow: Some("geli-gas-sperrung-nb"),
+        payload: Payload::Body,
+        dispatch: cmd_geli_sperrung_ausfuehrung_melden,
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::GELI_SPERRUNG_STORNIERUNG_BEANTWORTEN,
+        permitted_roles: &[Marktrolle::Gnb],
+        primary_pid: pid(19128),
+        workflow: Some("geli-gas-sperrung-nb"),
+        payload: Payload::Body,
+        dispatch: cmd_geli_sperrung_stornierung_beantworten,
     },
     // MSB side (`gpke-sperrung-msb` / `geli-gas-sperrung-msb`): the MSB
     // answers the NB's Anfrage Sperrung 17116 out of `E_0488` (Strom) resp.
@@ -2045,7 +2077,7 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         dispatch: cmd_wim_technik_aenderung_beantworten,
     },
     CommandDescriptor {
-        name: "wim.technik-aenderung.ausfuehrung-melden",
+        name: mako_markt::commands::WIM_TECHNIK_AUSFUEHRUNG_MELDEN,
         permitted_roles: &[Marktrolle::Msb],
         primary_pid: pid(21027),
         workflow: Some("wim-technik-aenderung"),

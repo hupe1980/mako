@@ -94,6 +94,30 @@ pub struct Sect52Context {
     pub ausfallverguetung: AusfallverguetungNutzung,
 }
 
+/// The first month the Nulleinspeise rules of the EEG 2027 govern a
+/// Bestandsanlage (§ 100 Abs. 10 EEG, BGBl. 2026 I Nr. 426, S. 45).
+pub const NULLEINSPEISUNG_AB: Date = time::macros::date!(2027 - 01 - 01);
+
+/// Whether the plant ran as a declared Nulleinspeiseanlage for the whole month
+/// beginning `monat`.
+///
+/// § 9 Abs. 2c and § 21c Abs. 4 EEG then lift the duties § 52 Abs. 1 Nr. 1 and 9
+/// sanction, and § 100 Abs. 10 Satz 2 EEG stops the sanction for a breach that
+/// began before 01.01.2027. A month the plant spent partly outside the
+/// declaration is still one „in dem … zeitweise ein Pflichtverstoß … vorliegt".
+fn nulleinspeisung_im_monat(anlage: &AnlageRow, monat: Date) -> bool {
+    let monatsende = monat
+        .replace_day(monat.month().length(monat.year()))
+        .unwrap_or(monat);
+    monat >= NULLEINSPEISUNG_AB
+        && anlage
+            .nulleinspeisung_erklaert_am
+            .is_some_and(|ab| ab <= monat)
+        && anlage
+            .nulleinspeisung_beendet_am
+            .is_none_or(|ende| ende > monatsende)
+}
+
 /// Inclusive count of calendar months from `start` to `billing_date`.
 ///
 /// A violation that began in the billing month itself counts as one month —
@@ -162,10 +186,13 @@ pub fn derive_pflichtverstoesse(
     // Staged by capacity and gated on the Vergütungsform: Nr. 2 asks a geförderte
     // Anlage for the ferngesteuerte Reduzierung **and** the 60 % cap, Nr. 3 asks
     // only the geförderten und KWK-Anlagen below 25 kW for the cap alone.
-    if eeg_billing::settlement_state::sect9_verletzt(
-        anlage.sect9_anlage(),
-        anlage.sect9_erfuellung(),
-    ) {
+    let nulleinspeisung = nulleinspeisung_im_monat(anlage, ctx.billing_date);
+    if !nulleinspeisung
+        && eeg_billing::settlement_state::sect9_verletzt(
+            anlage.sect9_anlage(),
+            anlage.sect9_erfuellung(),
+        )
+    {
         push(SanktionsTyp::FernsteuerbarkeitFehlend, None);
     }
 
@@ -180,7 +207,8 @@ pub fn derive_pflichtverstoesse(
     }
 
     // ── Nr. 9 — §21c Zuordnung/Wechsel not notified ──────────────────────────
-    if anlage.last_veraeusserungsform_switch.is_some()
+    if !nulleinspeisung
+        && anlage.last_veraeusserungsform_switch.is_some()
         && anlage.veraeusserungsform_notification_sent_at.is_none()
     {
         push(

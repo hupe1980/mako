@@ -473,7 +473,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The last attempt's failure."
+                "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
               },
               "last_status": {
                 "type": [

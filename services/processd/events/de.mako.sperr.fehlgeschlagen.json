@@ -17,11 +17,8 @@
       "$ref": "#/$defs/OrderStatus"
     },
     "iftsta_code": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "description": "`SG15 STS DE4405` — `Z13` gescheitert."
+      "type": "string",
+      "description": "`SG15 STS DE4405` — `Z13` gescheitert, or `Z32` where the MSB's answer\nruled the Sperrung out."
     },
     "iftsta_queued": {
       "type": "boolean",
@@ -48,7 +45,12 @@
         {
           "type": "string",
           "const": "pending",
-          "description": "Waiting for the field team."
+          "description": "Open: waiting for its answer, or for the field team."
+        },
+        {
+          "type": "string",
+          "const": "rejected",
+          "description": "Refused with ORDRSP 19117. It never became field work."
         },
         {
           "type": "string",
@@ -58,7 +60,7 @@
         {
           "type": "string",
           "const": "failed",
-          "description": "Attempted and not carried out — IFTSTA `DE4405 = Z13 gescheitert`."
+          "description": "Not carried out — IFTSTA `DE4405 = Z13 gescheitert`, or `Z32` where the\nMSB's answer ruled it out."
         },
         {
           "type": "string",

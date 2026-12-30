@@ -37,6 +37,8 @@ fn printed_cluster(printed: &str) -> Option<mako_pruefung::codes::Cluster> {
         ("ablehnung", Cluster::Ablehnung),
         ("abweisung", Cluster::Abweisung),
         ("reklamation", Cluster::Reklamation),
+        ("erfolgreich", Cluster::Erfolgreich),
+        ("gescheitert", Cluster::Gescheitert),
     ]
     .into_iter()
     .find_map(|(name, cluster)| {

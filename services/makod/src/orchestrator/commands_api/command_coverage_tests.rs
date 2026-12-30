@@ -56,10 +56,6 @@ const RECORD_ONLY: &[(&str, &str)] = &[
 /// list: it only shrinks.
 const OHNE_KOMMANDO: &[(&str, &str)] = &[
     (
-        "geli-gas-sperrung-nb",
-        "the GNB's `BestaetigueSperrung` has no door",
-    ),
-    (
         "gpke-anfrage-bestellung",
         "the MSB's Bearbeitungsstand (`DispatchResponse`) has no door",
     ),

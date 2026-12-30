@@ -9,7 +9,7 @@ use axum::{
 };
 use mako_markt::bo4e::Bo4e;
 use mako_service::{ApiError, ApiResult, Json, oidc::Claims};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
 
@@ -1182,6 +1182,24 @@ pub(super) async fn marktprozesse_offen_melden(
 
 // ── Tarifwechsel ──────────────────────────────────────────────────────────────
 
+/// A component's product change, as written.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TarifwechselErgebnis {
+    pub vertrag_id: Uuid,
+    pub komp_id: Uuid,
+    pub new_product_code: String,
+    /// First day of the new product.
+    #[schema(format = Date)]
+    pub wirksamkeit: String,
+    /// The change starts today or before.
+    pub rueckwirkend: bool,
+    pub initiator: pg::produkte::Initiator,
+    /// A Preisänderungsanzeige is owed to the customer (§ 41 Abs. 5 EnWG).
+    pub preisanpassungsanzeige_erforderlich: bool,
+    /// Its notice period, where one is owed.
+    pub ankuendigungsfrist: Option<domain::Preisanpassungsregime>,
+}
+
 /// `POST /api/v1/vertraege/{id}/tarifwechsel` — change a component's product.
 ///
 /// A future supplier change queues a price notice. Supply the changed price
@@ -1196,7 +1214,7 @@ pub(super) async fn marktprozesse_offen_melden(
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
     request_body = pg::TarifwechselInput,
     responses(
-        (status = 200, body = serde_json::Value),
+        (status = 200, body = TarifwechselErgebnis),
         (status = 401, description = "No valid token", body = ApiError),
         (status = 403, description = "Cedar refused the action", body = ApiError),
         (status = 404, body = ApiError),
@@ -1209,10 +1227,100 @@ pub async fn tarifwechsel(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(vertrag_id): Path<Uuid>,
     Json(input): Json<pg::TarifwechselInput>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<TarifwechselErgebnis>> {
     authorize(&enforcer, &claims, "tarifwechsel-vertrag", ctx.tenant())?;
-    let vertrag = require_vertrag(&ctx, vertrag_id).await?;
-    let kunde = require_kunde(&ctx, vertrag.customer_id).await?;
+    wechsle(&ctx, claims.sub(), vertrag_id, input).await
+}
+
+/// `POST /api/v1/vertraege/{id}/tarifwechsel/angebot` — the customer accepts
+/// an offer for a running supply.
+///
+/// The product comes from the frozen offer in `productd`, which must price
+/// exactly this component's Marktlokation. The switch takes effect after today
+/// and never lifts a Preisgarantie.
+#[utoipa::path(
+    post,
+    path = "/api/v1/vertraege/{id}/tarifwechsel/angebot",
+    tag = "vertraege",
+    params(("id" = uuid::Uuid, Path, description = "The resource's id")),
+    request_body = pg::AngebotTarifwechselInput,
+    responses(
+        (status = 200, body = TarifwechselErgebnis),
+        (status = 401, description = "No valid token", body = ApiError),
+        (status = 403, description = "Cedar refused the action", body = ApiError),
+        (status = 404, body = ApiError),
+        (status = 422, description = "The offer does not carry the switch; `code` names why", body = ApiError),
+        (status = 503, description = "No productd is configured", body = ApiError),
+    )
+)]
+pub async fn tarifwechsel_angebot(
+    claims: Claims,
+    Extension(enforcer): Extension<Arc<CedarEnforcer>>,
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(vertrag_id): Path<Uuid>,
+    Json(input): Json<pg::AngebotTarifwechselInput>,
+) -> ApiResult<Json<TarifwechselErgebnis>> {
+    authorize(&enforcer, &claims, "tarifwechsel-vertrag", ctx.tenant())?;
+    require_vertrag(&ctx, vertrag_id).await?;
+    let komp = pg::fetch_komponente(&ctx.pool, input.komp_id)
+        .await
+        .map_err(ApiError::Internal)?
+        .filter(|k| k.vertrag_id == vertrag_id)
+        .ok_or(ApiError::NotFound)?;
+    if !matches!(komp.status.as_str(), "AKTIV" | "BESTAETIGT")
+        || input.wirksamkeit < komp.lieferbeginn
+        || komp.lieferende.is_some_and(|ende| input.wirksamkeit > ende)
+    {
+        return Err(
+            ApiError::unprocessable("the component is not supplied on that day")
+                .with_code("supply_not_active"),
+        );
+    }
+    let (angebot, _) = super::bestellungen::productd(&ctx)?
+        .angebot(input.angebot_id)
+        .await
+        .map_err(|e| ApiError::upstream("productd", e))?
+        .ok_or_else(|| {
+            ApiError::unprocessable("productd holds no Endkunden-Angebot with this id")
+                .with_code("angebot_unbekannt")
+        })?;
+    crate::endkunden_angebot::pruefe_wechsel(
+        &angebot,
+        crate::endkunden_angebot::Wechsel {
+            lf_mp_id: &ctx.cfg.lf_mp_id,
+            sparte: &komp.sparte,
+            malo_id: komp.malo_id.as_deref(),
+            wirksamkeit: input.wirksamkeit,
+        },
+        time::OffsetDateTime::now_utc(),
+    )
+    .map_err(|(code, message)| ApiError::unprocessable(message).with_code(code))?;
+    wechsle(
+        &ctx,
+        claims.sub(),
+        vertrag_id,
+        pg::TarifwechselInput {
+            komp_id: input.komp_id,
+            new_product_code: angebot.product_code,
+            wirksamkeit: input.wirksamkeit,
+            initiator: pg::produkte::Initiator::Kunde,
+            grund: input.grund,
+            override_preisgarantie: false,
+            preise: Vec::new(),
+        },
+    )
+    .await
+}
+
+/// Write one product change and announce it. The caller is authorised.
+async fn wechsle(
+    ctx: &Ctx,
+    actor: &str,
+    vertrag_id: Uuid,
+    input: pg::TarifwechselInput,
+) -> ApiResult<Json<TarifwechselErgebnis>> {
+    let vertrag = require_vertrag(ctx, vertrag_id).await?;
+    let kunde = require_kunde(ctx, vertrag.customer_id).await?;
     let komp = pg::fetch_komponente(&ctx.pool, input.komp_id)
         .await
         .map_err(ApiError::Internal)?
@@ -1315,7 +1423,7 @@ pub async fn tarifwechsel(
     {
         tracing::warn!(
             %vertrag_id, komp_id = %input.komp_id, wirksamkeit = %input.wirksamkeit,
-            operator = %claims.sub(),
+            operator = %actor,
             "vertragd: Preisgarantie OVERRIDE — price lock bypassed by operator"
         );
         sqlx::query(
@@ -1331,7 +1439,7 @@ pub async fn tarifwechsel(
         .bind(input.wirksamkeit)
         .bind(bisheriges_produkt.as_deref().unwrap_or(""))
         .bind(&input.new_product_code)
-        .bind(claims.sub())
+        .bind(actor)
         .bind(&input.grund)
         .execute(&mut *tx)
         .await
@@ -1396,16 +1504,15 @@ pub async fn tarifwechsel(
         .map_err(|e| ApiError::Internal(e.into()))?;
     tx.commit().await.map_err(anyhow_from)?;
 
-    ok(serde_json::json!({
-        "vertrag_id": vertrag_id,
-        "komp_id": input.komp_id,
-        "new_product_code": input.new_product_code,
-        "wirksamkeit": input.wirksamkeit.to_string(),
-        "wirksam_ab": input.wirksamkeit.to_string(),
-        "rueckwirkend": !is_future,
-        "initiator": input.initiator,
-        "preisanpassungsanzeige_erforderlich": anzeigepflichtig,
-        "ankuendigungsfrist": if anzeigepflichtig { Some(regime) } else { None },
+    Ok(Json(TarifwechselErgebnis {
+        vertrag_id,
+        komp_id: input.komp_id,
+        new_product_code: input.new_product_code,
+        wirksamkeit: input.wirksamkeit.to_string(),
+        rueckwirkend: !is_future,
+        initiator: input.initiator,
+        preisanpassungsanzeige_erforderlich: anzeigepflichtig,
+        ankuendigungsfrist: anzeigepflichtig.then_some(regime),
     }))
 }
 

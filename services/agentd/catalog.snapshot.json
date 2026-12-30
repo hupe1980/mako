@@ -727,11 +727,9 @@
       "titel": "Produktkatalog",
       "zweck": "Prüft den Produktkatalog auf fehlende Börsenpreise und eine veraltete Stromkennzeichnung.",
       "version": "2.0.0",
-      "digest": "58f57bcea0036b209f274ed27e445d53413eff4df2595e511b1beda3b4b179a5",
+      "digest": "5794d9b3b3a1f65b2251f1d72e7c6cae1addb465f33b5491e4b1e7803dc8c1a8",
       "ausloeser": [
-        "de.mako.tarif.product.updated",
-        "de.mako.tarif.angebot.abgelaufen",
-        "de.mako.tarif.epex.missing"
+        "de.mako.tarif.product.updated"
       ],
       "modell": "anthropic/claude-sonnet-5",
       "liest": [
@@ -750,10 +748,6 @@
         {
           "werkzeug": "productd/check_41a_epex_status",
           "wozu": "Day-ahead price coverage for a dynamic § 41a product."
-        },
-        {
-          "werkzeug": "productd/get_angebot",
-          "wozu": "The expired quotation and its customer, for the ERP follow-up."
         },
         {
           "werkzeug": "productd/get_comparison_feed",
@@ -813,9 +807,9 @@
     {
       "name": "sperrd-agent",
       "titel": "Sperraufträge",
-      "zweck": "Verfolgt Sperr- und Entsperraufträge und meldet, was über dem gewünschten Termin liegt.",
+      "zweck": "Verfolgt Sperr- und Entsperraufträge und meldet offene Antworten und überschrittene Termine.",
       "version": "2.0.0",
-      "digest": "03acbb1e1da82472f16b04b80d2f843d97197072ea8fb81428533236b99d454a",
+      "digest": "47936e502a28e5dea0c031a62e60f8c34e63198b77766efe35c653aaf55da0db",
       "ausloeser": [
         "de.mako.accounting.sperrauftrag",
         "de.mako.sperr.*",
@@ -841,7 +835,7 @@
         },
         {
           "werkzeug": "makod/get_process",
-          "wozu": "Whether a `gpke-sperrung` process reached ValidationPassed for the MaLo."
+          "wozu": "Whether a confirmed `gpke-sperrung` or `geli-gas-sperrung-nb` process exists for the MaLo."
         }
       ],
       "nur_lesend": true,
@@ -967,7 +961,7 @@
       "titel": "Bilanzierung (MaBiS)",
       "zweck": "Überwacht die Summenzeitreihen und ihre Clearingfenster und erklärt fehlgeschlagene Lieferungen.",
       "version": "3.0.0",
-      "digest": "3776ab536f730888d7cc6608dd622ae54763fbba09f93609ee1432b68690b3dc",
+      "digest": "ea6b0b3521e228d118d702a689775b4d872a63ccff58a2a93a3f38d43e6b46f0",
       "ausloeser": [
         "de.mako.mabis.submission.failed",
         "de.mako.mabis.korrekturbedarf.opened",
@@ -985,7 +979,7 @@
         },
         {
           "werkzeug": "netzbilanzd/list_korrekturbedarf",
-          "wozu": "Every open Kap. 9.8.1 correction obligation."
+          "wozu": "Every open Kap. 10.10 correction obligation."
         },
         {
           "werkzeug": "netzbilanzd/list_failed_submissions",

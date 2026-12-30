@@ -372,7 +372,7 @@ impl MakodClient {
             if !adopt_existing_process {
                 return Err(MdmError::MakodConflict {
                     kind: body["code"].as_str().unwrap_or("unknown").to_owned(),
-                    detail: body["message"]
+                    detail: body["detail"]
                         .as_str()
                         .unwrap_or("command refused")
                         .to_owned(),
@@ -402,6 +402,11 @@ impl MakodClient {
                 });
             }
             warn!(status, %body, "makod POST /api/v1/commands failed");
+            if status == 422
+                && let Some(refused) = classify_refusal(&body)
+            {
+                return Err(refused);
+            }
             Err(MdmError::MakodSync(format!(
                 "POST /api/v1/commands returned HTTP {status}: {body}"
             )))
@@ -612,9 +617,19 @@ fn classify_conflict(
     }
 }
 
+/// makod's `422` as the caller's error, or `None` for a body that names no
+/// code — a proxy's page, which says nothing about the command.
+fn classify_refusal(body: &str) -> Option<MdmError> {
+    let body: serde_json::Value = serde_json::from_str(body).ok()?;
+    Some(MdmError::MakodRefused {
+        code: body["code"].as_str()?.to_owned(),
+        detail: body["detail"].as_str().unwrap_or("(no detail)").to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod conflict_tests {
-    use super::{MdmError, classify_conflict};
+    use super::{MdmError, classify_conflict, classify_refusal};
     use serde_json::json;
 
     /// The at-least-once redelivery case: the command took effect on the first
@@ -716,6 +731,23 @@ mod conflict_tests {
         };
         assert_eq!(err.status_u16(), 409);
         assert_eq!(err.error_code(), "makod_conflict");
+    }
+
+    /// A 422 names what the caller can correct; a body without a code is a
+    /// gateway failure and stays one.
+    #[test]
+    fn a_422_carries_makods_code_and_words() {
+        let err = classify_refusal(r#"{"code":"invalid_payload","detail":"A05 needs a reason"}"#)
+            .expect("a coded refusal");
+        assert_eq!(err.status_u16(), 422);
+        assert!(
+            matches!(err, MdmError::MakodRefused { ref code, ref detail }
+                     if code == "invalid_payload" && detail == "A05 needs a reason"),
+            "unexpected: {err:?}"
+        );
+        for proxy in ["<html>", "{}"] {
+            assert!(classify_refusal(proxy).is_none());
+        }
     }
 }
 

@@ -18,7 +18,7 @@
 //! Domain events must implement [`serde::Serialize`] and
 //! [`serde::de::DeserializeOwned`] so the engine can persist them as JSON
 //! inside [`EventEnvelope::payload`]. The [`EventPayload`] trait adds a
-//! stable `event_type` discriminant for projection routing.
+//! stable `event_type` discriminant for event routing.
 //!
 //! # Write path
 //!
@@ -230,7 +230,7 @@ fn readers<E: EventPayload>(name: &str) -> impl Iterator<Item = &'static EventUp
 ///
 /// Implementors must be JSON-serializable and carry a stable `event_type`
 /// string that the engine stores in [`EventEnvelope::event_type`] for
-/// projection routing and observability.
+/// event routing and observability.
 ///
 /// # Example
 ///
@@ -411,8 +411,8 @@ pub trait Workflow: Send + Sync + 'static {
     ///
     /// The engine stores this value in every [`Snapshot`] taken via
     /// [`Process::take_snapshot`]. Increment it when the serialized state
-    /// layout changes in a backward-incompatible way, and add a migration
-    /// arm to your snapshot loader.
+    /// layout changes in a backward-incompatible way: a snapshot stamped with
+    /// another version is ignored and the stream replayed from its events.
     ///
     /// Defaults to `1`.
     ///

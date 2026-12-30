@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/api/v1/disputes": {
@@ -1348,7 +1348,7 @@
               "string",
               "null"
             ],
-            "description": "The last attempt's failure."
+            "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
           },
           "last_status": {
             "type": [
@@ -1386,6 +1386,19 @@
             "description": "`pending`, `delivered` or `dead_lettered`."
           }
         }
+      },
+      "DeliveryError": {
+        "type": "string",
+        "description": "Why an attempt did not deliver, as the endpoint's owner sees it.\n\nA code and never the client's error text: that names what a host name\nresolves to inside the deployment's network, and an endpoint's owner may be\na sales partner. The text is logged.",
+        "enum": [
+          "endpoint_not_allowed",
+          "connect_failed",
+          "timeout",
+          "request_failed",
+          "http_status",
+          "endpoint_gone",
+          "internal"
+        ]
       },
       "DeliveryFilter": {
         "type": "string",
@@ -1659,7 +1672,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The last attempt's failure."
+                  "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
                 },
                 "last_status": {
                   "type": [
@@ -2023,11 +2036,15 @@
             "description": "Whether the endpoint answered 2xx."
           },
           "error": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why it was not delivered."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryError",
+                "description": "Why it was not delivered."
+              }
+            ]
           },
           "latency_ms": {
             "type": [
@@ -2067,8 +2084,20 @@
           }
         }
       }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An access token of the issuer named in `[oidc]`, sent as `Authorization: Bearer <token>`. Its roles decide what it reaches."
+      }
     }
   },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
     {
       "name": "receipts",

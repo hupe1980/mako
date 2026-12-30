@@ -670,7 +670,7 @@ impl BdewAs4IngestHandler {
                         "AS4 ingest: Phase 2 command dispatched",
                     );
                 }
-                Err(e) if e.is_transient() => return Err(e.into()),
+                Err(e) if e.is_transient() || e.is_version_conflict() => return Err(e.into()),
                 Err(e) => {
                     crate::edifact_api::dead_letter_dispatch_failure(
                         self.ingest.dl_sink.as_ref(),
@@ -817,7 +817,9 @@ static AS4_SENDER_RATE_LIMITER: std::sync::LazyLock<
 fn extract_sender_mp_id(body: &[u8]) -> Option<String> {
     // The ebMS header sits early in the envelope; 16 KiB is generous.
     let window = &body[..body.len().min(16 * 1024)];
-    let text = std::str::from_utf8(window).ok()?;
+    // A compressed attachment starts inside the window of a small message: the
+    // header is the text before its first binary byte.
+    let text = window.utf8_chunks().next()?.valid();
     let from_idx = text.find(":From>").or_else(|| text.find(":From "))?;
     let after_from = &text[from_idx..];
     let pid_open = after_from.find(":PartyId")?;
@@ -985,6 +987,18 @@ mod sender_extract_tests {
             <eb:To><eb:PartyId>9900001000002</eb:PartyId></eb:To>
             </eb:PartyInfo></eb:UserMessage></eb:Messaging></S12:Header></S12:Envelope>"#;
         assert_eq!(extract_sender_mp_id(soap).as_deref(), Some("9900001000001"));
+    }
+
+    /// The per-sender limit holds for a message whose compressed attachment
+    /// starts within the scanned bytes.
+    #[test]
+    fn reads_the_sender_before_a_binary_attachment() {
+        let mut body = br#"<eb:From><eb:PartyId>9900001000001</eb:PartyId></eb:From>"#.to_vec();
+        body.extend_from_slice(&[0x1F, 0x8B, 0x08, 0x00, 0xFF]);
+        assert_eq!(
+            extract_sender_mp_id(&body).as_deref(),
+            Some("9900001000001")
+        );
     }
 
     /// Garbage values must not become limiter keys — an attacker could

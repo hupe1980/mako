@@ -33,7 +33,9 @@ CREATE TABLE approval_queue (
     pid         INTEGER     NOT NULL,
     request_document TEXT CHECK (btrim(request_document) <> '' AND length(request_document) <= 35),
     malo_id     TEXT,
-    reason      TEXT        NOT NULL,
+    -- Why a person decides: `{"code": …, "params": {…}, "finding": …}`. The
+    -- code is `ApprovalReasonCode`; the sentence is the reader's catalogue.
+    grund       JSONB       NOT NULL CHECK (jsonb_typeof(grund -> 'code') = 'string'),
     status      TEXT        NOT NULL CHECK (status IN ('Pending','Approved','Rejected','Expired')),
     -- makod command dispatched on operator approve/reject, resolved from the
     -- trigger PID at enqueue time. NULL means this decision carries no market
@@ -107,7 +109,7 @@ COMMENT ON TABLE approval_queue IS
 
 CREATE UNIQUE INDEX aq_decision ON approval_queue
     (tenant, process_id, (COALESCE(pid::text || ':' || request_document, '')));
-CREATE INDEX aq_tenant_status ON approval_queue (tenant, status, expires_at);
+CREATE INDEX aq_tenant_status ON approval_queue (tenant, status, expires_at, id);
 CREATE INDEX aq_due_dispatch ON approval_queue (tenant, dispatch_due_at, id) WHERE dispatch_due_at IS NOT NULL;
 CREATE INDEX aq_process_id    ON approval_queue (process_id);
 
@@ -525,7 +527,8 @@ CREATE INDEX pp_affiliate    ON process_projections (tenant, initiator_is_affili
 -- (BK6-24-174) states all three:
 --
 --   1. The **ORDRSP** answering the order: „spätester ÜT ist der 1. WT nach dem
---      ÜT" (Prozessschritt 2). Tracked by makod from `mako_fristen::antwort`.
+--      ÜT" (Prozessschritt 2) → `antwort_faellig_at`, from
+--      `mako_fristen::antwort`; makod escalates the lapse.
 --   2. The **physical act**: „Die Sperrung der Marktlokation ist durch den NB
 --      spätestens innerhalb von 6 WT nach dem frühestmöglichen Sperrtermin
 --      durchzuführen" (Prozessschritt 1 Hinweis) → `ausfuehrung_faellig_am`.
@@ -543,6 +546,10 @@ CREATE TABLE sperr_orders (
     -- Ordering counterparty: the LF that sent the ORDERS (SG2 NAD+MS).
     lf_mp_id            TEXT        NOT NULL,
 
+    -- Picks the Entscheidungsbäume the order is answered from, and the makod
+    -- process it runs in: GPKE Teil 2 Kap. 3.5 or AWH Sperrprozesse Gas.
+    sparte              TEXT        NOT NULL
+                        CHECK (sparte IN ('STROM', 'GAS')),
     -- BGM 1001: Z51 Sperrung | Z52 Entsperrung.
     order_type          TEXT        NOT NULL
                         CHECK (order_type IN ('sperrung', 'entsperrung')),
@@ -554,6 +561,10 @@ CREATE TABLE sperr_orders (
     -- therefore no IFTSTA to send.
     pruefidentifikator  INTEGER     CHECK (pruefidentifikator IN (17115, 17117)),
     process_id          TEXT,
+    -- DTM+137, when the LF issued the order. makod refuses an execution before
+    -- it (IFTSTA AHB 2.1 Kap. 7.2: the act follows the order it carries out),
+    -- so a report naming one is refused before it is committed.
+    beauftragt_at       TIMESTAMPTZ,
 
     -- ── When it may be carried out (ORDERS AHB, conditions [55]/[56]) ────────
     -- DTM+203 Ausführungsdatum — a fixed date the LF requires (hint [533]: a
@@ -563,6 +574,10 @@ CREATE TABLE sperr_orders (
     ausfuehrung_am      DATE,
     fruehestens_am      DATE,
     CHECK (ausfuehrung_am IS NULL OR fruehestens_am IS NULL),
+    -- The instant DTM+203 names. The date alone sends the technician on the
+    -- right day and to nobody: a Gerichtsvollzieher waits at an hour.
+    ausfuehrung_um      TIMESTAMPTZ,
+    CHECK (ausfuehrung_um IS NULL OR ausfuehrung_am IS NOT NULL),
 
     -- IMD 7081 on the Entsperrauftrag (Muss): Z53 innerhalb der Arbeitszeit,
     -- Z54 auch außerhalb. § 41f Abs. 7 EnWG makes restoration *unverzüglich*,
@@ -609,19 +624,40 @@ CREATE TABLE sperr_orders (
     -- (the Festlegung's example is a Gerichtsvollzieher) and so leaves the NB
     -- no room to reschedule.
     --
-    -- Recorded, never enforced: Prozessschritt 2 lists what the NB checks
-    -- before it answers, and the Vorlauffrist is not among them. Refusing on a
-    -- ground the Festlegung does not publish is the § 20 EnWG-unsafe
-    -- direction, so a short lead surfaces to the operator instead. NULL when
-    -- the order names no Sperrtermin at all.
+    -- Recorded, not decided: the tree refuses a short lead with A06
+    -- (termingebunden) or A07 (E_0470 / E_1000 Prüfschritte 100, 110), after
+    -- Prüfschritte only the operator can answer. The queue proposes the code
+    -- and a person sends the answer. NULL when the order names no Sperrtermin.
     vorlauffrist_eingehalten BOOLEAN,
     -- The latest ÜT the order could have carried, so the operator sees by how
     -- much rather than only that.
     vorlauffrist_spaetester_ut DATE,
 
+    -- ── The answer to the order (ORDRSP 19116 / 19117) ───────────────────────
+    -- makod owns the answer; these columns follow its notices, so an answer
+    -- given at makod directly reads the same here. An order that came from the
+    -- market is no field work until `angenommen`. All NULL for an
+    -- operator-created order, which nobody waits on.
+    antwort_faellig_at  TIMESTAMPTZ,
+    antwortcode         TEXT,
+    angenommen          BOOLEAN,
+    beantwortet_at      TIMESTAMPTZ,
+    CHECK ((angenommen IS NULL) = (beantwortet_at IS NULL)),
+
+    -- ── The LF's Stornierung (ORDCHG 39000, answered by ORDRSP 19128 / 19129) ─
+    -- The latest one: a refused Stornierung leaves room for another. While it
+    -- is unanswered the order is held back from the field.
+    storno_eingegangen_at TIMESTAMPTZ,
+    storno_faellig_at   TIMESTAMPTZ,
+    storno_code         TEXT,
+    storno_beantwortet_at TIMESTAMPTZ,
+    CHECK (storno_beantwortet_at IS NULL OR storno_eingegangen_at IS NOT NULL),
+
     -- ── Execution ────────────────────────────────────────────────────────────
+    -- `rejected`: the NB refused the order, so it was never field work.
     status              TEXT        NOT NULL DEFAULT 'pending'
-                        CHECK (status IN ('pending', 'executed', 'failed', 'cancelled')),
+                        CHECK (status IN ('pending', 'rejected', 'executed', 'failed', 'cancelled')),
+    CHECK (status <> 'rejected' OR angenommen = false),
     -- GPKE Teil 2 ch. 3.5.1.2 step 5 (p. 107) and ch. 3.5.2.2 step 4 (p. 111).
     sperrversuche       INTEGER     NOT NULL DEFAULT 0
                         CHECK (sperrversuche >= 0 AND (order_type = 'entsperrung' OR sperrversuche <= 2)),
@@ -702,9 +738,85 @@ CREATE INDEX so_vorlauf_verletzt ON sperr_orders (tenant, created_at DESC)
 CREATE INDEX so_pending_frist ON sperr_orders (tenant, ausfuehrung_faellig_am)
     WHERE status = 'pending' AND ausfuehrung_faellig_am IS NOT NULL
       AND ausfuehrung_eskaliert_at IS NULL;
+-- Orders whose answer the LF still waits for, by Frist.
+CREATE INDEX so_antwort_offen ON sperr_orders (tenant, antwort_faellig_at)
+    WHERE status = 'pending' AND process_id IS NOT NULL AND beantwortet_at IS NULL;
 -- Terminal orders still owing their IFTSTA, by Frist — the escalation sweep.
 CREATE INDEX so_iftsta_open   ON sperr_orders (tenant, iftsta_faellig_am)
     WHERE status IN ('executed', 'failed') AND iftsta_dispatched_at IS NULL;
+
+-- ── Feldaufträge ─────────────────────────────────────────────────────────────
+-- One row per piece of work that needs a person on site (`crate::feld`). A
+-- workforce tool, an ERP or a person in the Desk works it; the tool's own data
+-- (staff, routes) stays there.
+CREATE TABLE feldauftraege (
+    id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant              TEXT        NOT NULL,
+    art                 TEXT        NOT NULL
+                        CHECK (art IN ('zaehlereinbau', 'zaehlerwechsel', 'imsys_einbau',
+                                       'inbetriebsetzung', 'technikaenderung')),
+    -- Whose work it is: only callers of this Marktrolle see the order.
+    rolle               TEXT        NOT NULL CHECK (rolle IN ('NB', 'MSB')),
+    sparte              TEXT        NOT NULL CHECK (sparte IN ('STROM', 'GAS')),
+    status              TEXT        NOT NULL
+                        CHECK (status IN ('angelegt', 'vergeben', 'terminiert',
+                                          'erledigt', 'gescheitert', 'storniert')),
+
+    malo_id             TEXT,
+    melo_id             TEXT,
+    geraetenummer       TEXT,
+    strasse             TEXT,
+    plz                 TEXT,
+    ort                 TEXT,
+    -- ISO 3166-2:DE without the prefix: it decides the holidays of the visit.
+    bundesland          TEXT        CHECK (bundesland ~ '^[A-Z]{2}$'),
+    zugang              TEXT,
+
+    fruehestens_am      DATE,
+    spaetestens_am      DATE,
+    CHECK (spaetestens_am >= fruehestens_am),
+    -- What sets the window: a message, a contract, a statute.
+    fenster_quelle      TEXT,
+
+    beschreibung        TEXT,
+    -- `PIA+5` Produkt-Codes of a market order.
+    produkte            TEXT[]      NOT NULL DEFAULT '{}',
+    external_ref        TEXT,
+    termin_von          TIMESTAMPTZ,
+    termin_bis          TIMESTAMPTZ,
+    CHECK ((termin_von IS NULL) = (termin_bis IS NULL)),
+
+    -- The makod process of a market order, whose ordering party waits for the
+    -- outcome. All NULL for an order opened by hand.
+    process_id          UUID,
+    partner_mp_id       TEXT,
+    auftragsreferenz    TEXT,
+    CHECK ((process_id IS NULL) = (partner_mp_id IS NULL)
+           AND (process_id IS NULL) = (auftragsreferenz IS NULL)),
+
+    -- The posted result, checked against the schema of `art`. NULL on an order
+    -- closed at makod directly.
+    ergebnis            JSONB,
+    besuch_am           DATE,
+    gemeldet_at         TIMESTAMPTZ,
+    storno_grund        TEXT,
+    -- A result for an order withdrawn before it came in: kept, never applied.
+    ergebnis_nach_storno JSONB,
+    abgeschlossen_at    TIMESTAMPTZ,
+    CHECK ((abgeschlossen_at IS NULL) = (status IN ('angelegt', 'vergeben', 'terminiert'))),
+    CHECK (ergebnis IS NULL OR status IN ('erledigt', 'gescheitert')),
+    CHECK ((storno_grund IS NULL) = (status <> 'storniert')),
+    CHECK (ergebnis_nach_storno IS NULL OR status = 'storniert'),
+
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- One visit per market process, whatever the fan-out redelivers.
+    UNIQUE (tenant, process_id)
+);
+CREATE UNIQUE INDEX feldauftraege_external_ref ON feldauftraege (tenant, external_ref)
+    WHERE external_ref IS NOT NULL;
+CREATE INDEX feldauftraege_offen ON feldauftraege (tenant, spaetestens_am)
+    WHERE abgeschlossen_at IS NULL;
 
 -- ── Klärfälle ────────────────────────────────────────────────────────────────
 -- One case per message mako could not bring to its end (`crate::klaerfall`).

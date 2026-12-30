@@ -2920,7 +2920,8 @@ pub struct RegionalnachweisRequest {
     pub nachweis_ref: String,
     /// First day the Nachweis covers (ISO 8601).
     pub effective_from: String,
-    /// Last day it covers; open-ended when absent.
+    /// Last day it covers, at most 2026-12-31 (§ 101 Abs. 1 Satz 1 EEG 2027);
+    /// absent, it covers until then.
     pub effective_until: Option<String>,
 }
 

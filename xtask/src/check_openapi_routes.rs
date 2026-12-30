@@ -14,6 +14,13 @@
 //! never claims a route the tree no longer has. It is empty when every service
 //! mounts its `/api/v1` routes through `OpenApiRouter`.
 //!
+//! A component's name is its Rust type's, whatever module it lies in, and the
+//! document keeps the last of two types that share one — so every operation of
+//! the other describes a body it never answers. Two `ToSchema` types of one
+//! service therefore carry different names. A type a macro names is refused
+//! too: this check cannot see it, and utoipa cannot read a `rename_all` that
+//! arrives as a macro fragment, so the document would list the Rust names.
+//!
 //! Scanned: the production text (`#[cfg(test)]` items and comments blanked)
 //! of `services/*/src/**/*.rs`, for `.route(` followed by a string literal
 //! starting `"/api/v1`.
@@ -28,6 +35,9 @@ const SEED: &[(&str, usize)] = &[("outputd", 15)];
 /// below it the pattern has stopped matching.
 const MIN_ROUTES: usize = 100;
 
+/// The lowest number of `ToSchema` types a healthy scan finds.
+const MIN_COMPONENTS: usize = 200;
+
 /// How many bare `/api/v1` routes `src` mounts.
 pub fn bare_routes(src: &str) -> usize {
     let text = crate::check_error_tuples::production_text(src);
@@ -40,6 +50,78 @@ pub fn bare_routes(src: &str) -> usize {
         }
     }
     n
+}
+
+/// The component names `src` derives; `None` for one a macro supplies.
+pub fn component_names(src: &str) -> Vec<Option<String>> {
+    let text = crate::check_error_tuples::production_text(src);
+    let mut out = Vec::new();
+    let mut attributes = String::new();
+    for line in text.lines() {
+        let code = line.trim_start();
+        let item = code
+            .split_once(' ')
+            .filter(|(vis, _)| vis.starts_with("pub"))
+            .map_or(code, |(_, rest)| rest);
+        let name = item
+            .strip_prefix("struct ")
+            .or_else(|| item.strip_prefix("enum "));
+        if let Some(name) = name {
+            if attributes.contains("ToSchema") {
+                let renamed = attributes.split_once("schema(as = ").map(|(_, r)| r);
+                let name: String = renamed
+                    .unwrap_or(name)
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '$'))
+                    .collect();
+                out.push((!name.starts_with('$')).then_some(name));
+            }
+            attributes.clear();
+        } else if code.is_empty() || code.starts_with('}') || code.contains("fn ") {
+            attributes.clear();
+        } else {
+            attributes.push_str(line);
+        }
+    }
+    out
+}
+
+/// Component names a service's document cannot hold, and how many it read.
+fn component_findings(root: &Path) -> (Vec<String>, usize) {
+    let mut out = Vec::new();
+    let mut read = 0;
+    let services = std::fs::read_dir(root.join("services"));
+    for dir in services.into_iter().flatten().flatten() {
+        let mut files = Vec::new();
+        crate::check_workflow_purity::walk_rs(&dir.path().join("src"), &mut files);
+        files.sort();
+        let mut held: BTreeMap<String, String> = BTreeMap::new();
+        for file in files {
+            let shown = file
+                .strip_prefix(root)
+                .unwrap_or(&file)
+                .display()
+                .to_string();
+            let src = std::fs::read_to_string(&file).unwrap_or_default();
+            for name in component_names(&src) {
+                read += 1;
+                let Some(name) = name else {
+                    out.push(format!(
+                        "{shown}: a macro names a `ToSchema` type — write the type out, so its \
+                         name and its `rename_all` reach the OpenAPI document"
+                    ));
+                    continue;
+                };
+                if let Some(first) = held.insert(name.clone(), shown.clone()) {
+                    out.push(format!(
+                        "{shown}: `{name}` is also a component of {first} — the document keeps \
+                         one of the two; rename one"
+                    ));
+                }
+            }
+        }
+    }
+    (out, read)
 }
 
 /// Bare routes per service under `root/services`.
@@ -104,11 +186,20 @@ pub fn run(root: &Path) -> bool {
         );
         return false;
     }
-    let out = findings(&found, SEED);
+    let (components, read) = component_findings(root);
+    if read < MIN_COMPONENTS {
+        eprintln!(
+            "check-openapi-routes: read {read} `ToSchema` type(s), at least {MIN_COMPONENTS} \
+             expected — the pattern has stopped matching"
+        );
+        return false;
+    }
+    let mut out = findings(&found, SEED);
+    out.extend(components);
     if out.is_empty() {
         println!(
             "check-openapi-routes: {total} bare /api/v1 route(s) in {} service(s), none beyond \
-             the ratchet",
+             the ratchet; {read} component name(s), each its service's own",
             found.len()
         );
         return true;
@@ -167,6 +258,48 @@ mod tests {
         );
         let lowered = findings(&BTreeMap::from([("vertragd".to_owned(), 1)]), &seed);
         assert!(lowered[0].contains("lower its entry"), "{lowered:?}");
+    }
+
+    #[test]
+    fn a_component_is_read_with_its_name_and_a_macros_is_not() {
+        let src = r#"
+/// One.
+#[derive(Debug, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Schritt { A }
+
+#[derive(
+    Debug, utoipa::ToSchema,
+)]
+#[schema(as = feld::Status)]
+pub(crate) struct Status {
+    pub a: String,
+}
+
+#[derive(Debug)]
+struct Plain;
+
+macro_rules! wort { ($name:ident) => {
+    #[derive(ToSchema)]
+    pub enum $name { A }
+} }
+"#;
+        assert_eq!(
+            component_names(src),
+            [
+                Some("Schritt".to_owned()),
+                Some("feld::Status".to_owned()),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn no_service_names_two_components_alike() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+        let (out, read) = component_findings(root);
+        assert!(out.is_empty(), "{out:#?}");
+        assert!(read >= MIN_COMPONENTS, "{read}");
     }
 
     /// Today's tree matches the ratchet exactly.

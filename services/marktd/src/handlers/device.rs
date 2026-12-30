@@ -474,7 +474,7 @@ pub async fn put_konfigurationsprodukte(
 ///
 /// This is an atomic read-modify-write: the current list is fetched, the
 /// matching entry removed, and the result written back via
-/// `replace_sr_konfigurationsprodukte`.
+/// `replace_sr_konfigurationsprodukte_tx`.
 ///
 /// Returns `204 No Content` on success (even when the `produktcode` was not
 /// in the list — idempotent), `404` when the SR is unknown.

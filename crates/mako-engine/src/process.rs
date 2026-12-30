@@ -106,6 +106,15 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
         }
     }
 
+    /// The process under `process_id` instead of a fresh one — for a caller that
+    /// must find the same stream when it repeats its request.
+    #[must_use]
+    pub fn with_process_id(mut self, process_id: ProcessId) -> Self {
+        self.stream_id = StreamId::for_process(self.tenant_id, &process_id);
+        self.process_id = process_id;
+        self
+    }
+
     /// The process acting in `rolle` — recorded on its identity, which the
     /// spawn writes with its first events.
     #[must_use]
@@ -264,10 +273,7 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
     ///
     /// - Inspect process status in tests without dispatching a command.
     /// - Build a diagnostic snapshot for observability or health checks.
-    /// - Implement query-side read models that need the full typed state.
-    ///
-    /// For production read models, prefer a [`Projection`] that is updated
-    /// incrementally rather than replaying the full stream on every query.
+    /// - Answer a query that needs the full typed state.
     ///
     /// To accelerate replay for long-lived streams, use
     /// [`Process::state_with_snapshot`] instead.
@@ -276,9 +282,7 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
     ///
     /// - [`EngineError::Store`] on storage failures.
     /// - [`EngineError::Deserialization`] when a stored event cannot be decoded
-    ///   into `W::Event` (schema migration required).
-    ///
-    /// [`Projection`]: crate::projection::Projection
+    ///   into `W::Event`.
     #[cfg_attr(
         feature = "tracing",
         tracing::instrument(skip(self), fields(

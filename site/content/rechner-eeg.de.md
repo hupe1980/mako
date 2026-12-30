@@ -8,7 +8,7 @@ path = "de/rechner/eeg"
 tool = "eeg"
 family = "rechner"
 translated_from = "content/rechner-eeg.md"
-source_sha256 = "bcbeff7f7071dc8f045314d5b46fa70a64e6f744f8c49ef70e27fba453110a23"
+source_sha256 = "963ab33ff5ad06905ee6f556dbd7de4864ac22c0c7f6ca5b5c3cde3faf5846d4"
 
 [extra.ui]
 privacy = "Läuft in deinem Browser · nichts verlässt diesen Tab"

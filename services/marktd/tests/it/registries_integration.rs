@@ -462,30 +462,37 @@ async fn netzzugang_upsert_by_id_increments_version() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn netzzugang_set_status_guards_the_version() {
     let (pool, _pg) = crate::test_pool().await;
-    let repo = PgNetzzugangRepository::new(pool);
+    let repo = PgNetzzugangRepository::new(pool.clone());
+    let mut conn = pool.acquire().await.unwrap();
 
     let (id, _) = repo.upsert(&antrag()).await.unwrap(); // version 1
 
-    let err = repo
-        .set_status(TENANT, id, NetzzugangStatus::Uebermittelt, None, Some(99))
-        .await
-        .unwrap_err();
+    let err = PgNetzzugangRepository::set_status_tx(
+        &mut conn,
+        TENANT,
+        id,
+        NetzzugangStatus::Uebermittelt,
+        None,
+        Some(99),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(err, MdmError::VersionConflict { .. }),
         "expected VersionConflict, got {err:?}"
     );
 
-    let rec = repo
-        .set_status(
-            TENANT,
-            id,
-            NetzzugangStatus::Uebermittelt,
-            Some("PLT-42".to_owned()),
-            Some(1),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let rec = PgNetzzugangRepository::set_status_tx(
+        &mut conn,
+        TENANT,
+        id,
+        NetzzugangStatus::Uebermittelt,
+        Some("PLT-42".to_owned()),
+        Some(1),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(rec.version, 2);
     assert_eq!(rec.antrag.status, NetzzugangStatus::Uebermittelt);
     assert_eq!(rec.antrag.platform_ref.as_deref(), Some("PLT-42"));
@@ -495,16 +502,23 @@ async fn netzzugang_set_status_guards_the_version() {
     );
 
     // No expected version → unconditional last-writer-wins, still versioned.
-    let rec = repo
-        .set_status(TENANT, id, NetzzugangStatus::Bestaetigt, None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let rec = PgNetzzugangRepository::set_status_tx(
+        &mut conn,
+        TENANT,
+        id,
+        NetzzugangStatus::Bestaetigt,
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(rec.version, 3);
 
     // Unknown id stays a 404, not a conflict.
     assert!(
-        repo.set_status(
+        PgNetzzugangRepository::set_status_tx(
+            &mut conn,
             TENANT,
             Uuid::new_v4(),
             NetzzugangStatus::Bestaetigt,
@@ -517,10 +531,17 @@ async fn netzzugang_set_status_guards_the_version() {
     );
     // Tenant isolation.
     assert!(
-        repo.set_status("9900000000000", id, NetzzugangStatus::Abgelehnt, None, None)
-            .await
-            .unwrap()
-            .is_none()
+        PgNetzzugangRepository::set_status_tx(
+            &mut conn,
+            "9900000000000",
+            id,
+            NetzzugangStatus::Abgelehnt,
+            None,
+            None
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
 }
 

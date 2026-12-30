@@ -66,6 +66,10 @@ Commands:
   check-business-dates   Refuse a business date read in UTC rather than in Europe/Berlin
   check-openapi-routes   Refuse a bare `.route(/api/v1…)` beyond the per-service ratchet — an
                         /api/v1 route is mounted through `OpenApiRouter` with its document entry
+                        — and two components of one service that share a name
+  check-openapi-quality  Refuse more untyped 2xx answers or undescribed operations than
+                        xtask/openapi-ceilings.json allows a service (--bless: write the
+                        lower numbers after a fix, never a higher one)
   api-catalog            Publish every committed services/<svc>/openapi.json under site/static/api/
                         and generate the reference page linking each (--check: refuse a stale one)
   event-catalog          Generate the event catalog page and the per-type JSON Schemas from
@@ -101,7 +105,8 @@ Commands:
                         key and Postgres does not supply it
   check-cedar-roles      Refuse a Cedar role literal no token can carry — `contains` is an
                         exact match on `mako_roles`, so a misspelled role is a disjunct
-                        that is false for every caller and shows up only as a 403
+                        that is false for every caller and shows up only as a 403 — and a
+                        policy that admits a token carrying no role
   check-citations        Refuse a Festlegung cited in a form it does not publish
   check-controls-consulted  Every declared control — Frist constants, Meldepflicht rows,
                         credential fields, role columns, feature-gated security modules —
@@ -123,9 +128,6 @@ Commands:
                         Prüfidentifikator inventory (no source documents needed)
   import-pid-overview    Extract that inventory from the binding Anwendungsübersicht PDF
                         (--oracle <.xlsx>: report where the informational workbook differs)
-  lead-time              Days from each release's publikationsdatum to the first commit of its
-                        profile and on to valid_from, for profiles added after the cut
-                        (--cut <rev>; default: the commit that added this command)
   check-action-pins      Every `uses:` pinned to a commit SHA with its tag in a comment, every
                         Dockerfile `FROM` to a digest, every workflow defaulting to `contents: read`,
                         every pip install hash-pinned and every npm install an `npm ci`
@@ -174,8 +176,6 @@ Commands:
   check-process-verdict  Refuse a decision on `de.mako.engine.process.completed` that reads neither
                         `data.accepted`/`data.outcome` nor the response PID, and an agent
                         trigger on it that does not point at the verdict
-  dep-age             Report each direct dependency's pin against crates.io (network; a
-                        report, never a failure; --recorded <file> reads a saved response)
   import-profiles     Regenerate the profiles from the mirrored BDEW documents
                       --from-docx --profile DIR --mig-docx FILE --ahb-docx FILE --output SCRATCH
                       Independent Word reading and JSON diff; output must be outside the workspace
@@ -232,6 +232,7 @@ mod check_malo_ids;
 mod check_market_references;
 mod check_mcp_surface;
 mod check_occupancy;
+mod check_openapi_quality;
 mod check_openapi_routes;
 mod check_oracle;
 mod check_outbox_notify;
@@ -264,14 +265,12 @@ mod check_workflow_purity;
 mod deadline_readers;
 #[cfg(test)]
 mod demo_configs;
-mod dep_age;
 mod docx_profiles;
 mod erstlauf;
 mod event_catalog;
 mod evidence_pack;
 mod import_profiles;
 mod index_sources;
-mod lead_time;
 mod pid_overview;
 mod policy_inventory;
 mod profile_diff;
@@ -362,26 +361,19 @@ fn main() {
         }
         Some("check-pid-coverage") => check_pid_coverage(),
         Some("import-pid-overview") => import_pid_overview(),
-        Some("lead-time") => {
-            let (root, _) = workspace_info();
-            let args: Vec<String> = std::env::args().skip(2).collect();
-            if !lead_time::run(std::path::Path::new(&root), &args) {
-                std::process::exit(1);
-            }
-        }
-        Some("dep-age") => {
-            let (root, _) = workspace_info();
-            let args: Vec<String> = std::env::args().skip(2).collect();
-            if !dep_age::run(std::path::Path::new(&root), &args) {
-                std::process::exit(1);
-            }
-        }
         Some("check-action-pins") => root_task(check_action_pins::run),
         Some("check-ci-guards") => root_task(check_ci_guards::run),
         Some("check-vex") => root_task(check_vex::run),
         Some("evidence-pack") => evidence_pack(),
         Some("check-wire-timestamps") => check_wire_timestamps(),
         Some("check-outbox-notify") => check_outbox_notify(),
+        Some("check-openapi-quality") => {
+            let bless = std::env::args().skip(2).any(|a| a == "--bless");
+            let (workspace_root, _) = workspace_info();
+            if !check_openapi_quality::run(std::path::Path::new(&workspace_root), bless) {
+                std::process::exit(1);
+            }
+        }
         Some("check-openapi-routes") => root_task(check_openapi_routes::run),
         Some("api-catalog") => {
             let (root, _) = workspace_info();

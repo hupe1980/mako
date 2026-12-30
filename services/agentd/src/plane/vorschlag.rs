@@ -150,7 +150,10 @@ pub fn eintraege(art: Art, output: &Value) -> (Vec<String>, bool) {
                 .collect()
         })
         .unwrap_or_default();
-    (ids, output["saturated"].as_bool().unwrap_or(false))
+    (
+        ids,
+        output["saturated"].as_bool().unwrap_or(false) || output["weiter"].is_string(),
+    )
 }
 
 /// One tick over one kind: admit a proposal run for every open entry that has
@@ -265,14 +268,20 @@ mod tests {
     fn the_entry_ids_are_read_off_each_kinds_listing() {
         let out = serde_json::json!({
             "freigaben": [{ "id": "a" }, { "id": "" }, { "id": "b" }, {}],
-            "count": 4,
-            "saturated": true,
+            "gesamt": 9,
+            "weiter": "b",
         });
         assert_eq!(
             eintraege(Art::Freigabe, &out),
             (vec!["a".to_owned(), "b".to_owned()], true)
         );
         assert_eq!(eintraege(Art::Disput, &out), (vec![], true));
+        let last_page =
+            serde_json::json!({ "freigaben": [{ "id": "a" }], "gesamt": 1, "weiter": null });
+        assert_eq!(
+            eintraege(Art::Freigabe, &last_page),
+            (vec!["a".to_owned()], false)
+        );
         let disputes = serde_json::json!({ "disputes": [{ "id": "d1" }], "saturated": false });
         assert_eq!(
             eintraege(Art::Disput, &disputes),

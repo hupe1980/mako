@@ -137,8 +137,6 @@ pub enum MakoAction {
     UseWebdienste,
     /// Read process state (MCP `get_process` / `list_active_processes`).
     ReadProcess,
-    /// Trigger a process migration — `POST /admin/migrations`.
-    AdminMigrations,
     /// Read the configuration findings — `GET /admin/einrichtung`,
     /// `GET /admin/einrichtung/deployment`, `GET /api/v1/policy`.
     AdminEinrichtung,
@@ -169,7 +167,6 @@ impl MakoAction {
             Self::ReadRechnung => "ReadRechnung",
             Self::UseWebdienste => "UseWebdienste",
             Self::ReadProcess => "ReadProcess",
-            Self::AdminMigrations => "AdminMigrations",
             Self::AdminEinrichtung => "AdminEinrichtung",
             Self::ReadMarketMessage => "ReadMarketMessage",
             Self::ManageDevClock => "ManageDevClock",
@@ -243,12 +240,6 @@ pub struct ProcessResource<'a> {
 
 /// Resource descriptor for Rechnung read checks.
 pub struct RechnungResource<'a> {
-    /// Operator tenant (`[deployment] tenant`).
-    pub tenant: &'a str,
-}
-
-/// Resource descriptor for migration-trigger checks.
-pub struct MigrationResource<'a> {
     /// Operator tenant (`[deployment] tenant`).
     pub tenant: &'a str,
 }
@@ -718,37 +709,6 @@ impl CedarAuthorizer {
         )
     }
 
-    /// Evaluate authorization for triggering a process migration — a mutation
-    /// over every in-flight process, so authentication alone is not enough.
-    pub fn authorize_migrations(
-        &self,
-        identity: &CallerIdentity,
-        res: &MigrationResource<'_>,
-    ) -> bool {
-        let resource_uid = entity_uid("MaKo::MigrationEndpoint", res.tenant);
-        let resource = match Entity::new(
-            resource_uid.clone(),
-            std::collections::HashMap::from([("tenant".to_owned(), cedar_str(res.tenant))]),
-            std::collections::HashSet::new(),
-        ) {
-            Ok(e) => e,
-            Err(e) => {
-                tracing::error!(
-                    principal = %identity.name,
-                    "cedar: failed to build MigrationEndpoint entity: {e}"
-                );
-                return false;
-            }
-        };
-        self.eval(
-            identity,
-            MakoAction::AdminMigrations,
-            resource_uid,
-            vec![principal_entity(identity), resource],
-            serde_json::json!({ "tenant": res.tenant }),
-        )
-    }
-
     /// Evaluate authorization for reading a candidate Formatversion's impact
     /// report of `tenant` — it lists the operator's own exchanged messages.
     pub fn authorize_format_impact(&self, identity: &CallerIdentity, tenant: &str) -> bool {
@@ -942,6 +902,38 @@ mod tests {
             assert!(auth.authorize_format_impact(&id(name), "stadtwerke-musterstadt"));
         }
         assert!(!auth.authorize_format_impact(&id("other"), "stadtwerke-musterstadt"));
+    }
+
+    /// The set-up `conservative.cedar` documents — this file, no permit-all —
+    /// denies a principal it does not name.
+    #[test]
+    fn the_shipped_policy_denies_an_unlisted_principal() {
+        let auth = CedarAuthorizer::new(
+            vec![],
+            Some(include_str!("../cedar/conservative.cedar").to_owned()),
+            None,
+            None,
+            DefaultPolicy::Deny,
+        )
+        .expect("the shipped policy loads");
+        let tenant = "stadtwerke-musterstadt";
+        let command = CommandResource {
+            name: "gpke.lieferbeginn.bestaetigen",
+            marktrolle: "NB",
+            pid: 55002,
+            tenant,
+        };
+        assert!(auth.authorize_command(&id("erp-operator"), &command));
+        assert!(!auth.authorize_command(&id("stray"), &command));
+        assert!(!auth.authorize_ingest(&id("stray"), &IngestResource { tenant }));
+        assert!(!auth.authorize_malo(
+            &id("stray"),
+            MakoAction::AdminMaloDelete,
+            &MaloResource {
+                tenant,
+                malo_id: Some("10001234558"),
+            },
+        ));
     }
 
     /// The service granted `ActOnBehalf` relays approvals, and processd

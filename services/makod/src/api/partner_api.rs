@@ -96,7 +96,7 @@ pub(crate) struct ListResponse {
 }
 
 #[derive(Serialize, ToSchema)]
-pub(crate) struct DeleteResponse {
+pub(crate) struct PartnerDeleteResponse {
     #[schema(example = "9904829000001")]
     mp_id: String,
     deleted: bool,
@@ -320,7 +320,7 @@ pub(crate) async fn handle_put(
     tag = "admin",
     params(("mp_id" = String, Path, description = "Marktpartner-ID")),
     responses(
-        (status = 200, description = "Deletion result", body = DeleteResponse),
+        (status = 200, description = "Deletion result", body = PartnerDeleteResponse),
         (status = 401, description = "Missing or invalid bearer token"),
     ),
     security((), ("bearer_token" = []))
@@ -329,7 +329,7 @@ pub(crate) async fn handle_delete(
     headers: HeaderMap,
     State(state): State<Arc<PartnerAdminState>>,
     Path(mp_id_str): Path<String>,
-) -> ApiResult<Json<DeleteResponse>> {
+) -> ApiResult<Json<PartnerDeleteResponse>> {
     let identity = state
         .cedar
         .authenticate(&headers)
@@ -351,7 +351,7 @@ pub(crate) async fn handle_delete(
         .await
         .map_err(internal_error)?;
     info!(%mp_id, tenant = %state.tenant_id, "partner removed via admin API");
-    Ok(Json(DeleteResponse {
+    Ok(Json(PartnerDeleteResponse {
         mp_id: mp_id.to_string(),
         deleted: true,
     }))

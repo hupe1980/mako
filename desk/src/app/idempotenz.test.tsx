@@ -43,7 +43,7 @@ const freigabe = (status: string, decided_by: string | null) => ({
   pid: 55001,
   malo_id: "51238696012",
   marktrolle: "NB",
-  grund: "Anmeldung eines verbundenen Lieferanten",
+  grund: { code: "affiliate_held", params: { supplier: "9900077000006" } },
   art: "gehalten",
   antwort: { code: "E15", ebd: "E_0623", bedeutung: "Zustimmung" },
   codes_freigeben: null,
@@ -79,8 +79,7 @@ function stub(opts: { posts: { url: string; headers: Headers }[]; queueEntry?: u
           result = {
             structuredContent: {
               freigaben: [freigabe("Pending", null)],
-              count: 1,
-              saturated: false,
+              gesamt: 1,
             },
           };
         else if (m.params.name === "get_queue_entry" && opts.queueEntry)

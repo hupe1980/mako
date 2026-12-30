@@ -21,8 +21,7 @@ as `RunOptions::deadlines` / `RunOptions::correlations`; a resume that indexes t
 process under a further key (a Belegnummer) passes it the same way. Never call
 `register_correlated` beside a run — `cargo xtask check-atomic-spawn` refuses it.
 
-A workflow reaches the deadline scheduler and `POST /admin/migrations` through
-its `WorkflowDriver`, registered once in its crate's `EngineModule::drivers()`.
+A workflow reaches the deadline scheduler through its `WorkflowDriver`, registered once in its crate's `EngineModule::drivers()`.
 `orchestrator/deadline_dispatch.rs` builds its name→driver map from
 `production_modules()`; do not add a second name→type table — look the driver up
 by name.

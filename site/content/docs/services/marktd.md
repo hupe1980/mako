@@ -14,7 +14,9 @@ entity state in a MaKo deployment, on port **8180**. It stores:
 - the **VersorgungsStatus** per MaLo with full history and point-in-time reads;
 - MaLo grid topology (`malo_grid`, from the NB's NIS/GIS), NeLos, Tranchen,
   steuerbare and technische Ressourcen, the location graph, ESA consents and
-  §20b EnWG Netzzugang requests.
+  §20b EnWG Netzzugang requests;
+- the Netzbetreiber's [Netzanschlussbegehren](#netzanschluss) and every answer
+  it owes on one.
 
 It also runs the **durable fan-out**: inbound `de.mako.engine.*` events from `makod`
 and its own `de.mako.markt.*` events reach every webhook endpoint whose filter
@@ -148,6 +150,9 @@ jwks_refresh_secs = 300
 [mcp]               # the /mcp surface's own credential layer
 api_key = "env:AGENTD_KEY"   # optional; also named_keys, api_key_roles
 
+[netzanschluss]
+vorwarnung_tage = 14   # announce an owed Netzanschluss answer this many days before it is due
+
 [mmma_import]       # monthly Mehr-/Mindermengenpreis import; off by default
 enabled        = false
 gas_url        = ""   # THE Gas MMMA CSV/JSON; empty skips Gas
@@ -185,13 +190,13 @@ are refused) with these claims:
 ### Cedar policy
 
 `policies/marktd.cedar` is compiled into the binary and has **five `permit`
-statements over 56 actions**, each starting from tenant equality:
+statements over 56 actions**, each starting from tenant equality and at least one role:
 
 | Group | Actions | Extra condition |
 |---|---|---|
 | Tenant-wide reads | every `read-*` action except the ESA pair — `read-policy` (`GET /api/v1/policy`) and `read-config` (`GET /admin/einrichtung`) among them — plus `use-mcp` | none |
 | Ordinary writes | `write-malo`, `write-melo`, `write-nb-contract`, `write-partner`, `write-versorgungsstatus`, `write-device`, `write-sr`, `write-netzzugang`, `write-msb-rv`, `write-melo-msb`, `write-bilanzierung`, `write-mabis-zp`, `write-lokationszuordnung` | none |
-| Grid-operator writes | `write-preisblatt`, `write-nelo`, `write-tranche`, `write-malo-grid`, `write-grundversorger`, `write-energiemix`, `write-mmma-preis`, `write-netznutzungsdaten`, `dispatch-pricat` | `mako_roles` contains `NB` |
+| Grid-operator writes | `write-preisblatt`, `write-nelo`, `write-tranche`, `write-malo-grid`, `write-grundversorger`, `write-energiemix`, `write-mmma-preis`, `write-netznutzungsdaten`, `write-netzanschluss` | `mako_roles` contains `NB` |
 | ESA consent | `read-einwilligung`, `write-einwilligung` | `MSB` **or** `ESA` |
 | Operations | `manage-subscription`, `read-events`, `import-referenzreihen` | `ADMIN` |
 
@@ -286,7 +291,7 @@ is a `422` naming the stage in `code`:
 | `GET` | `/api/v1/malos/{malo_id}` | `read-malo` | Typed `Marktlokation` plus the typed columns |
 | `GET` | `/api/v1/malos/{malo_id}/lastprofil` | `read-malo` | Lastprofil (SLP/TLP) of the MaLo |
 | `GET` | `/api/v1/malos/{malo_id}/bundesland` | `read-malo` | The Land of the MaLo's `lokationsadresse`, from its PLZ over the GeoNames postal code table for Germany (CC BY 4.0, `services/marktd/data/plz_bundesland.tsv`); a missing PLZ, an unknown one or one whose places lie in two Länder is `422` (`KEINE_POSTLEITZAHL`, `PLZ_UNBEKANNT`, `PLZ_MEHRDEUTIG`) |
-| `GET` | `/api/v1/malos` | `read-malo` | List MaLos (records that do not decode are skipped) |
+| `GET` | `/api/v1/malos` | `read-malo` | List MaLos by key, `?limit=` up to 500 a page, `?nach=` the previous `weiter` (`null` on the last page); `undecodable` names records that are no valid `Marktlokation` |
 | `PUT` | `/api/v1/melos/{melo_id}` | `write-melo` | Upsert a Messlokation through the gate |
 | `GET` | `/api/v1/melos/{melo_id}` | `read-melo` | Typed `Messlokation` |
 | `GET` | `/api/v1/melos/{melo_id}/standorteigenschaften` | `read-melo` | BO4E `Standorteigenschaften` |
@@ -305,8 +310,6 @@ is a `422` naming the stage in `code`:
 | `PUT` | `/api/v1/preisblaetter/{nb_mp_id}` | `write-preisblatt` | Upsert a Netznutzung sheet, snapshot it, emit `de.mako.markt.pricat.published` |
 | `GET` | `/api/v1/preisblaetter/{nb_mp_id}` | `read-preisblatt` | Sheet valid on `?date=` |
 | `GET` | `/api/v1/pricat/{nb_mp_id}/history` | `read-pricat` | PRICAT versions, newest first |
-| `GET` | `/api/v1/pricat/{nb_mp_id}/dispatch-log/{version_id}` | `read-pricat` | Dispatch audit log of a version |
-| `POST` | `/api/v1/pricat/{nb_mp_id}/dispatch` | `dispatch-pricat` | Re-queue the latest PRICAT to all active LF |
 | `GET` | `/api/v1/versorgung/{malo_id}` | `read-versorgungsstatus` | Current state; `?at=YYYY-MM-DD` for point-in-time |
 | `GET` | `/api/v1/versorgung/{malo_id}/history` | `read-versorgungsstatus` | Change history, newest first, paged |
 | `PUT` | `/api/v1/versorgung/{malo_id}` | `write-versorgungsstatus` | ERP override (`If-Match` for OCC) |
@@ -321,18 +324,22 @@ is a `422` naming the stage in `code`:
 | `GET` | `/api/v1/esa/messprodukte/{msb_mp_id}/{messprodukt}?at=` | `read-einwilligung` | Served on `at`, in which mode — see [notes](#notes-on-the-endpoints) |
 | `GET` | `/api/v1/esa/subscriptions/{bestellung_ref}` | `read-einwilligung` | Messprodukt behind an ORDERS 17007 Belegnummer, for edmd's Typ-2 surveillance; `404` → configured threshold |
 | `GET` | `/api/v1/esa/consent-check` | `read-einwilligung` | `?esa_mp_id=&msb_mp_id=&location_id=&perspective=` → `{allowed, code, reason}`; `msb_inbound` (default, lenient) or `esa_outbound` (strict) |
-| `GET` | `/api/v1/mabis-zp` | `read-mabis-zp` | Every Bilanzierungsgebiet → MaBiS-Zählpunkt |
-| `GET` | `/api/v1/bilanzierungsgebiete/{eic}/mabis-zp` | `read-mabis-zp` | MaBiS-Zählpunkt (`LOC+172`); `404` makes `netzbilanzd` refuse the MaBiS filing, never fall back to the EIC |
-| `PUT` | `/api/v1/bilanzierungsgebiete/{eic}/mabis-zp` | `write-mabis-zp` | Assign it; `400` for a value equal to the EIC or not 33 characters |
+| `GET` | `/api/v1/mabis-zp?stichtag=` | `read-mabis-zp` | MaBiS-Zählpunkte (`LOC+172`), one per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp; with `stichtag` the ones active on that day. `netzbilanzd` refuses the MaBiS filing for a combination without one |
+| `GET` | `/api/v1/bilanzierungen?von=&bis=&nach=&limit=` | `read-bilanzierung` | Every Strom MaLo's Bilanzierungsgebiet, Bilanzkreis, Zeitreihentyp and Aggregationsverantwortung over the period, in pages; the MaBiS filing sums by them |
+| `PUT` | `/api/v1/bilanzierungsgebiete/{eic}/mabis-zp` | `write-mabis-zp` | Record an activation the BIKO confirmed: `bilanzkreis`, `zeitreihentyp`, `mabis_zp_id`, `aktiviert_ab`; `422` for a value equal to the EIC or not 33 characters |
 | `GET` | `/api/v1/zuordnungsermaechtigungen/{lf_mp_id}` | `read-zuordnungsermaechtigung` | Every Zuordnungsermächtigung (BKV, BK, BG, ZRT, `[valid_from, valid_to)`) naming the LF, from the UTILMD 55071/55072 the event ingest recorded; processd's `E_0622` Prüfschritt 60 reads it. No write route — only the BKV's message sets one |
+| `POST` | `/api/v1/netzanschluss/begehren` | `write-netzanschluss` | Record a Netzanschlussbegehren; `409 begehren_existiert` names the one already under this `referenz` |
+| `GET` | `/api/v1/netzanschluss/begehren` · `/{id}` | `read-netzanschluss` | List (`?offen=true&ab=0`), the most urgent first; one |
+| `POST` | `/api/v1/netzanschluss/begehren/{id}/ereignisse` · `/{id}/antworten` | `write-netzanschluss` | Record what happened; record an answer that was sent |
 | `PUT` | `/api/v1/netzzugang/antraege` | `write-netzzugang` | Upsert a §20b EnWG request; emits `de.mako.markt.netzzugang.antrag.updated` |
 | `GET` | `/api/v1/netzzugang/antraege` · `/{id}` | `read-netzzugang` | List (`?status=&netzanschluss_id=`); one |
 | `PATCH` | `/api/v1/netzzugang/antraege/{id}/status` | `write-netzzugang` | `erfasst → uebermittelt → bestaetigt/abgelehnt`; optional `platform_ref`, `expected_version` (→ `412`) |
 | `PUT` | `/api/v1/msb-rahmenvertraege` | `write-msb-rv` | MSB-Rahmenvertrag NB ↔ MSB, `sparte` `STROM` or `GAS`; idempotent on `(tenant, sparte, nb_mp_id, msb_mp_id, valid_from)`; `version` → `412`; an overlapping window → `422` |
 | `GET` | `/api/v1/msb-rahmenvertraege` · `/{id}` | `read-msb-rv` | List (`?sparte=&nb_mp_id=&msb_mp_id=&status=`); one |
 | `GET` | `/api/v1/msb-rahmenvertraege/check` | `read-msb-rv` | `?sparte=&nb_mp_id=&msb_mp_id=&datum=` → `abgeschlossen`, `befund`, `vertrag`; read by `processd` for the Anmeldung MSB |
-| `GET` | `/api/v1/nelos` · `/{id}` | `read-nelo` | List (`?nb_mp_id=`); one by EIC or BDEW-Codenummer |
-| `PUT` | `/api/v1/nelos/{id}` | `write-nelo` | Upsert through the gate; `sparte` from the payload, `STROM` or `GAS` only |
+| `GET` | `/api/v1/nelos` · `/{id}` | `read-nelo` | List (`?nb_mp_id=`); one by NeLo-ID |
+| `GET` | `/api/v1/nelos/missing` | `read-nelo` | Strom Marktlokationen of `?nb_mp_id=` with no Netzlokation assigned, and the day from which none may be missing: 01.10.2027 (BK6-24-210-1, Tz. 9 c, S. 4) |
+| `PUT` | `/api/v1/nelos/{id}` | `write-nelo` | Upsert through the gate; a NeLo-ID with a wrong check digit is refused (`invalid_nelo_id`); `sparte` from the payload, `STROM` or `GAS` only |
 | `GET` | `/api/v1/tranchen` · `/{id}` | `read-tranche` | List (`?malo_id=`); one |
 | `PUT` | `/api/v1/tranchen/{id}` | `write-tranche` | GPKE Teil 4 „Daten der Tranche" |
 | `GET/PUT` | `/api/v1/malos/{malo_id}/grid` | `read-malo-grid` / `write-malo-grid` | Grid topology from NIS/GIS |
@@ -377,7 +384,6 @@ is a `422` naming the stage in `code`:
 | `GET` | `/api/v1/energiemix/{nb_mp_id}/history` | `read-energiemix` | Every published year |
 | `…` | `/api/v1/webhooks/**` | `manage-subscription` | Webhook endpoints, deliveries, replay — see „Webhooks" |
 | `GET` | `/api/v1/events` | `read-events` | The outbox as a feed, in commit order |
-| `GET` | `/api/v1/correlations` · `/{id}` | `read-correlation` | Process correlations (`?malo_id=`, `?workflow=`); one by `process_id` or `erp_order_id` |
 | `POST` | `[webhook] inbound_path` | — | Signed CloudEvent from makod, logged before fan-out |
 
 **Which balance-group identifier should I send?** Store the Marktlokation first.
@@ -499,27 +505,24 @@ are quantity-tiered (`STAFFELN`, `ZONEN`, …) and pass the BO4E gate only.
 `mako` row for the same NB and `valid_from`; `preisblaetter_messung` and
 `preisblaetter_konzessionsabgabe` carry the same protection.
 
-### PRICAT 27003 dispatch
+### PRICAT 27003 versions
 
 | | `preisblaetter` | `pricat_versions` |
 |---|---|---|
-| Answers | Which sheet is valid on date X? | What did we transmit, to whom, when? |
+| Answers | Which sheet is valid on date X? | Which sheets were published, and when? |
 | Overlap | Forbidden (`EXCLUDE USING gist`) | Allowed |
 | Correction | Replaces the row | Adds a version |
 | Read by | `invoicd`, `netzbilanzd`, `invoic-checker` | Operators, via `/pricat/{nb}/history` |
 
 `pricat_versions.data` is a **snapshot**, so a later correction never rewrites
-what was transmitted. Only the Netznutzung sheet has a PRICAT.
+an earlier version. Only the Netznutzung sheet has a PRICAT.
 
 A `PUT /api/v1/preisblaetter/{nb_mp_id}` writes, in **one transaction**, the
 sheet, a snapshot keyed on `(nb_mp_id, tenant, valid_from)`, and the
 `de.mako.markt.pricat.published` outbox row. Subscribers receive the publication through the outbox.
 
-Registering an LF queues the latest completed sheet for each NB in the tenant
-when the dispatch log has no successful delivery to that LF. The partner, event
-and queue change commit together. To queue a sheet again, call
-`POST /api/v1/pricat/{nb_mp_id}/dispatch`. A `queued` state records the request.
-The dispatch log records delivery outcomes by version and supplier.
+mako does not send the PRICAT 27003 to the Lieferanten: a subscriber to the
+event does.
 
 ### PreisblattMessung
 
@@ -920,9 +923,9 @@ before deciding an Anmeldung.
 | `lokationszuordnungen` | Location graph edges, typed `Lokationstyp` (`MALO`/`MELO`/`NELO`/`SR`/`TR`) |
 | `malo_lokationsbuendel_angaben` | The NB's Angaben of a MaLo's Lokationsbündel a Geschäftsdatenanfrage answer carries and no BO4E object holds — ÜNB, technische Einrichtungen, normiertes Profil, NNA-Positionen, OBIS Verwendungszwecke, register Wertegranularität; dated, half-open, non-overlapping |
 | `partners` | Marktpartner |
-| `process_correlation` · `processed_events` | Process tracking per MaLo; inbound idempotency |
+| `processed_events` | Inbound idempotency |
 | `preisblaetter` · `preisblaetter_messung` · `preisblaetter_konzessionsabgabe` · `preisblaetter_dienstleistung` · `preisblaetter_hardware` | Price sheets |
-| `pricat_versions` · `pricat_dispatch_log` | PRICAT snapshots and dispatch attempts |
+| `pricat_versions` | PRICAT snapshots |
 | `nb_energiemix` | §42 EnWG energy mix per NB and year |
 | `mmma_preise_gas` · `mmm_preise_strom` | MMM prices |
 | `referenzwerte` · `referenz_importe` | [Referenzreihen](#referenzreihen) values, bitemporal and append-only; one row per imported document |
@@ -935,6 +938,7 @@ before deciding an Anmeldung.
 | `zaehler` · `geraete` · `zaehler_register` · `zaehler_saisons` | Device registry and TOU definitions |
 | `event_outbox` · `webhook_endpoints` · `webhook_deliveries` | The shared outbox, the webhook endpoints and the per-endpoint delivery log (`mako_service::subscriptions`) |
 | `esa_einwilligungen` · `esa_framework_agreements` · `esa_messprodukt_preise` · `esa_messprodukt_katalog` | ESA consents, agreements, accepted prices, product catalogue |
+| `netzanschlussbegehren` · `netzanschluss_pflichten` | Netzanschlussbegehren and the answers owed on each |
 | `netzzugang_antraege` · `msb_rahmenvertraege` | §20b requests; MSB-Rahmenverträge, both Sparten |
 
 A switch keeps the outgoing LF through the inclusive `zuordnungsende`. Its assignment carries `Abgeloest`, even when the end lies in the future. `Angekuendigt` marks a pending application. The scalar `lf_mp_id` on the supply read names the sole supplier in force on the requested Berlin day.
@@ -995,11 +999,11 @@ at-least-once delivery.
 
 | Phase | CloudEvent | PID | Operation | Effect |
 |---|---|---|---|---|
-| Announce | `process.initiated` | 55001 / 55077 / 44001 | `announce_lf_next` | Adds an `Angekuendigt` assignment (100 % or the Tranche share) with its Zuordnungsbeginn; `lieferstatus` unchanged |
-| Confirm | `process.completed` | 55002 / 55078 / 44002 | `confirm_supply` | Promotes the originating Anmeldung to `Aktiv`. A named Tranche replaces its own running assignment |
-| End | `process.completed` | 55005 / 44005, 55008, 55007 with `ohne_antwort` | `end_supply` | Removes the named running assignment (all when none named); `Unbeliefert` only when none is left. An uncovered interval emits `de.mako.markt.versorgung.gap-detected` |
-| EoG | `process.completed` | 55013 / 44013 | `begin_eog_supply` | `Ersatzversorgung`/`Grundversorgung` (per `eog_art`), `eog_seit` = Zuordnungsbeginn; Bilanzkreis from the payload, else the NB's `default_bilanzkreis`. Emits `de.mako.markt.versorgung.eog-begonnen` |
-| Clear | `process.completed` | 55003 / 55080 / 44003 | `clear_lf_next` | Removes the one announcement identified by the process subject and any supplier named in the refusal |
+| Announce | `process.initiated` | 55001 / 55077 / 44001 | `announce_lf_next_tx` | Adds an `Angekuendigt` assignment (100 % or the Tranche share) with its Zuordnungsbeginn; `lieferstatus` unchanged |
+| Confirm | `process.completed` | 55002 / 55078 / 44002 | `confirm_supply_tx` | Promotes the originating Anmeldung to `Aktiv`. A named Tranche replaces its own running assignment |
+| End | `process.completed` | 55005 / 44005, 55008, 55007 with `ohne_antwort` | `end_supply_tx` | Removes the named running assignment (all when none named); `Unbeliefert` only when none is left. An uncovered interval emits `de.mako.markt.versorgung.gap-detected` |
+| EoG | `process.completed` | 55013 / 44013 | `begin_eog_supply_tx` | `Ersatzversorgung`/`Grundversorgung` (per `eog_art`), `eog_seit` = Zuordnungsbeginn; Bilanzkreis from the payload, else the NB's `default_bilanzkreis`. Emits `de.mako.markt.versorgung.eog-begonnen` |
+| Clear | `process.completed` | 55003 / 55080 / 44003 | `clear_lf_next_tx` | Removes the one announcement identified by the process subject and any supplier named in the refusal |
 | Stammdatenänderung | `process.completed` | GPKE Teil 4 / GeLi Gas | `patch_stammdaten` | See below |
 
 ```
@@ -1426,6 +1430,56 @@ Content-Type: application/json
 
 ---
 
+## Netzanschlussbegehren {#netzanschluss}
+
+A Netzbetreiber owes the Anschlussbegehrende a series of answers, each with its
+own statutory window. marktd keeps the dates those windows run from, states what
+is owed and by when, and announces a lapse before the other side points it out.
+The request itself arrives through your portal, and your answer leaves through
+it: marktd records both and sends neither.
+
+| Answer (`pflicht`) | Applies to | Due | Source |
+|---|---|---|---|
+| `eingangsbestaetigung` | every connection, Eingang from 01.01.2027 | „unverzüglich“ | § 17d Abs. 3 Satz 1 EnWG |
+| `nachforderung` | the same, once documents are found missing | eight weeks after the Eingang | § 17d Abs. 3 Satz 2 EnWG |
+| `statusinformation` | the same | two months after the Eingang, then every three months until the result is sent | § 17d Abs. 1 EnWG |
+| `zeitplan` | EEG and KWK-Anlagen, except the small ones | „unverzüglich“ | § 8 Abs. 5 Satz 1 EEG |
+| `ergebnis` | an Anlage of at most 30 kW in total on a connected Grundstück | one month after the Eingang | § 8 Abs. 7 Satz 4 EEG |
+| `ergebnis` | any other EEG or KWK-Anlage | eight weeks after the required information is complete | § 8 Abs. 6 Satz 1 EEG |
+| `ergebnis` | storage and consumption | no quantified window | § 17 Abs. 1, § 18 Abs. 1 EnWG |
+| `einspeiseort` | EEG and KWK-Anlagen | four weeks after the Verknüpfungspunkt is fixed | § 8b EEG |
+
+Record the Begehren with the facts its class rests on:
+
+```bash
+curl -X POST http://localhost:8180/api/v1/netzanschluss/begehren \
+  -H 'content-type: application/json' -d '{
+    "nb_mp_id": "9900357000004",
+    "referenz": "PORTAL-2027-0001",
+    "eingang_am": "2027-01-04",
+    "anlagenart": "solar",
+    "leistung_gesamt_kw": "9.8",
+    "bestehender_anschluss": true
+  }'
+```
+
+Then report what happens to it on `/{id}/ereignisse` (`unterlagen_fehlen`,
+`informationen_vollstaendig`, `netzdaten_verlangt`,
+`verknuepfungspunkt_festgelegt`, `zurueckgezogen`) and each answer you sent on
+`/{id}/antworten`. A result counts only with every item the statute lists:
+without the Kostenvoranschlag it is a `422 ergebnis_unvollstaendig` naming
+Nr. 4, and the duty stays open.
+
+Each answer reads `offen`, `faellig_bald`, `versaeumt`, `erfuellt` or
+`verspaetet_erfuellt`, computed from the dates on every read. When the result
+for a small Anlage is late, `folgen` names what the Anschlussbegehrende may now
+do: connect without the Netzbetreiber present, and at the existing
+Verknüpfungspunkt (§ 8 Abs. 7 Satz 6 with Abs. 6 Sätze 2 and 3 EEG).
+
+Two limits. An EEG Begehren that arrived before 01.01.2025 is refused, because a
+transitional version of § 8 EEG governs it. A due date on a weekend or holiday
+is shown as it falls; § 193 BGB would allow the next Werktag.
+
 ## Fan-out
 
 Every produced or relayed event is written to `event_outbox` in the
@@ -1496,10 +1550,12 @@ Source: `urn:mako:marktd:tenant:{tenant}`.
 | `de.mako.markt.stammdaten.geaendert` | object id | Stammdatenänderung on another object | ERP |
 | `de.mako.markt.partner.updated` | `mp_id` | Partner `PUT` | `makod`, ERP |
 | `de.mako.markt.nb-contract.updated` | `contract_id` | NB contract `PUT` | ERP |
-| `de.mako.markt.pricat.published` | `nb_mp_id` | Preisblatt `PUT` | `netzbilanzd`, `invoicd`, ERP |
+| `de.mako.markt.pricat.published` | `nb_mp_id` | Preisblatt `PUT` | ERP |
 | `de.mako.markt.sr.konfigurationsprodukt.updated` | `sr_id` | Konfigurationsprodukte replaced | ERP |
 | `de.mako.markt.geraet.konfiguration.updated` | `geraet_id` | Konfigurationen `PUT` (`geraet_id`, `zaehler_id`, `count`) | `agentd`, ERP |
 | `de.mako.markt.msb-rahmenvertrag.updated` | contract id | MSB-Rahmenvertrag upsert (`sparte` in `data`) | ERP |
+| `de.mako.markt.netzanschluss.begehren.updated` | Begehren id | Recorded, moved on or answered (`anlass`) | ERP |
+| `de.mako.markt.netzanschluss.frist.faellig` | Begehren id | An owed answer is close to its due date or past it (`zustand`: `faellig_bald`, `versaeumt`), once each | ERP |
 | `de.mako.markt.netzzugang.antrag.updated` | request id | §20b request upserted or advanced | `makod`, ERP |
 | `de.mako.markt.einwilligung.erteilt` | consent id | Consent granted | `makod`, ERP |
 | `de.mako.markt.einwilligung.widerrufen` | consent id | Revoked, expired or replaced (`grund`); each affected location has its own stop command | ERP |
@@ -1569,7 +1625,7 @@ For seven days, a repeat with identical bytes returns `202` without another noti
 credential layer, `[mcp]` (API key or OIDC), independent of the REST `[oidc]`;
 the principal is then checked against the single Cedar action `use-mcp`.
 
-**Tools (25)**, every one a read:
+**Tools (26)**, every one a read:
 
 | Tool | Description |
 |---|---|
@@ -1579,7 +1635,7 @@ the principal is then checked against the single Cedar action `use-mcp`.
 | `get_partner` / `list_partners` | Marktpartner registry |
 | `partner_namen` | Names of up to 200 Marktpartner by MP-ID in one read, typed (`PartnerNamen`; snapshot `mcp.snapshot.json`) |
 | `get_preisblatt` | Netznutzung sheet for an NB and date |
-| `list_pricat_versions` | PRICAT history; dispatch stays REST-only, because `use-mcp` cannot tell a read from a write |
+| `list_pricat_versions` | PRICAT history |
 | `get_versorgungsstatus` | Supply state now |
 | `get_versorgungsstatus_history` / `get_versorgung_at` | Supply-state history (paged) and point-in-time; shared reads of the REST `GET`s, typed, Cedar `read-versorgungsstatus` |
 | `get_paket_id_at` | Read the Paket-ID assignment or withdrawal for a MaLo at a given instant |
@@ -1587,9 +1643,9 @@ the principal is then checked against the single Cedar action `use-mcp`.
 | `get_rollenzuordnung` | Dated NB/MSB/LF roles |
 | `get_nb_contract` | NB contract for a MaLo |
 | `get_nb_energiemix` | §42 EnWG energy mix |
-| `get_correlation` | Process correlation |
 | `get_technische_ressource` / `get_steuerbare_ressource` | §14a device registry |
 | `list_referenzreihen` / `get_referenzwert` | The [Referenzreihen](#referenzreihen) catalogue; one value as known at `stand`, or `referenzwert_fehlt` |
+| `list_netzanschlussbegehren` / `get_netzanschlussbegehren` | The [Netzanschlussbegehren](#netzanschluss) with the answers owed on each; twins of the REST reads, Cedar `read-netzanschluss` |
 | `list_webhook_endpoints` / `list_webhook_deliveries` | The [webhook](#webhooks) endpoints and one endpoint's deliveries; twins of the REST reads, Cedar `manage-subscription` |
 
 **Prompts (4):** `lookup-malo`, `investigate-supply-gap`,

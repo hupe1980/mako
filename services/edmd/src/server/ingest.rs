@@ -320,10 +320,11 @@ pub(crate) async fn post_direct_reads_inner(
         _ => metering::Sparte::Strom,
     };
 
+    let obis: Option<metering::ObisCode> = req.obis_code.as_deref().and_then(|s| s.parse().ok());
     // Each accepted interval with the value it is stored as — the unit
     // rescaled and gas converted to kWh_Hs — so the scorer and the store see
-    // the same number.
-    let mut accepted: Vec<(&DirectInterval, Decimal)> = Vec::new();
+    // the same number, and whether it was converted.
+    let mut accepted: Vec<(&DirectInterval, Decimal, bool)> = Vec::new();
     let mut rejected_count = 0usize;
     let mut validation_errors: Vec<String> = Vec::new();
 
@@ -362,15 +363,11 @@ pub(crate) async fn post_direct_reads_inner(
             rejected_count += 1;
             continue;
         };
-        if scale.unit() != msparte.measured_unit() && scale.unit() != msparte.billing_unit() {
+        if !crate::domain::register::admits_unit(msparte, obis, scale.unit()) {
             validation_errors.push(format!(
-                "interval from={}: unit {} is not valid for sparte {} — expected {} (as measured) \
-                 or {} (as billed)",
+                "interval from={}: {}",
                 iv.from,
-                scale.unit().as_str(),
-                msparte.as_str(),
-                msparte.measured_unit().as_str(),
-                msparte.billing_unit().as_str()
+                crate::domain::register::unit_refusal(msparte, obis, scale.unit())
             ));
             rejected_count += 1;
             continue;
@@ -411,7 +408,7 @@ pub(crate) async fn post_direct_reads_inner(
             rejected_count += 1;
             continue;
         };
-        accepted.push((iv, stored));
+        accepted.push((iv, stored, converts));
     }
 
     if accepted.is_empty() {
@@ -423,8 +420,8 @@ pub(crate) async fn post_direct_reads_inner(
     }
 
     // ── Quality scoring ─────────────────────────────────────────────────────
-    let period_start = accepted.iter().map(|(iv, _)| iv.from).min().unwrap();
-    let period_end = accepted.iter().map(|(iv, _)| iv.to).max().unwrap();
+    let period_start = accepted.iter().map(|(iv, ..)| iv.from).min().unwrap();
+    let period_end = accepted.iter().map(|(iv, ..)| iv.to).max().unwrap();
 
     // Score the values **as they will be stored**, not as they were submitted:
     // the accept loop rescaled the unit and converted gas to kWh_Hs. Scoring
@@ -441,10 +438,9 @@ pub(crate) async fn post_direct_reads_inner(
             .and_then(quality_flag_from_wire)
             .unwrap_or(QualityFlag::Measured)
     };
-    let obis: Option<metering::ObisCode> = req.obis_code.as_deref().and_then(|s| s.parse().ok());
     let samples: Vec<metering::MeterInterval> = accepted
         .iter()
-        .filter_map(|(iv, stored)| {
+        .filter_map(|(iv, stored, converted)| {
             // `from < to` was checked in the accept loop.
             let interval = metering::MeterInterval::new(
                 as_timestamp(iv.from).ok()?,
@@ -453,9 +449,12 @@ pub(crate) async fn post_direct_reads_inner(
                 quality_flag_of(iv),
             )
             .ok()?;
-            Some(match obis {
-                Some(code) => interval.with_obis(code),
-                None => interval,
+            Some(match (obis, *converted) {
+                (Some(code), true) => {
+                    interval.with_obis(crate::domain::register::converted_code(code))
+                }
+                (Some(code), false) => interval.with_obis(code),
+                (None, _) => interval,
             })
         })
         .collect();
@@ -485,7 +484,10 @@ pub(crate) async fn post_direct_reads_inner(
             quality: iv.quality(),
             pid: 0, // no MSCONS process behind a direct push
             sparte: sparte_enum,
-            obis_code: obis_code.map(str::to_owned),
+            obis_code: iv
+                .obis()
+                .map(|c| c.to_string())
+                .or_else(|| obis_code.map(str::to_owned)),
             tenant: state.tenant.clone(),
             source: ingestion_source,
             push_session: Some(session_id.clone()),
@@ -1128,6 +1130,20 @@ pub async fn post_bulk_reads(
             .with_fields(serde_json::json!({ "expected": EdmSparte::CODES }))
             .into_response();
     };
+    // `quantity_kwh` is a billed quantity; under a gas volume code it would be
+    // read back as m³.
+    let code: Option<metering::ObisCode> = req.obis_code.as_deref().and_then(|s| s.parse().ok());
+    if sparte_enum == EdmSparte::Gas
+        && !crate::domain::register::admits_unit(sparte_enum, code, metering::Unit::KiloWattHour)
+    {
+        return ApiError::unprocessable(crate::domain::register::unit_refusal(
+            sparte_enum,
+            code,
+            metering::Unit::KiloWattHour,
+        ))
+        .with_code("unit_obis_mismatch")
+        .into_response();
+    }
     let sparte = sparte_enum.as_str();
     let ingestion_source = match push_source(req.source.as_deref(), IngestionSource::ApiImport) {
         Ok(source) => source,

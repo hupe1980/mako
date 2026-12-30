@@ -16,7 +16,6 @@
 //!         ├─ handle command (Workflow::handle — pure, deterministic)
 //!         └─ AtomicAppend::append — events, outbox, deadlines, keys in one batch
 //!
-//! EventStore ──► ProjectionRunner ──► Read models
 //! SnapshotStore ──► Process::state_with_snapshot (O(k) replay)
 //! OutboxStore ──► delivery worker ──► AS4 endpoint
 //! DeadlineStore ──► scheduler ──► WorkflowDriver ──► Process::run_timeout
@@ -63,7 +62,6 @@
 //! | [`workflow`] | `Workflow` trait, `EventPayload`, `CommandContext` |
 //! | [`message_adapter`] | `MessageAdapter` trait, `AdapterRegistry`, `FnAdapter` — cross-FV command translation |
 //! | [`process`] | `Process<W,S>` — ergonomic typed process handle |
-//! | [`projection`] | `Projection` trait + `ProjectionRunner` (single-stream and multi-stream) + `GlobalProjectionCheckpoint` |
 //! | [`snapshot`] | `Snapshot`, `SnapshotStore` + `InMemorySnapshotStore` / `NoopSnapshotStore` |
 //! | [`outbox`] | `OutboxMessage`, `OutboxStore` + `InMemoryOutboxStore` / `NoopOutboxStore` |
 //! | [`inbox`] | `InboxStore` trait + `InMemoryInboxStore` for AS4 retry deduplication |
@@ -107,17 +105,16 @@ pub mod lf_vorgang;
 pub mod marktrolle;
 pub mod message_adapter;
 pub mod metrics;
-pub mod migration;
 pub mod outbox;
 pub mod partner;
 pub mod payload;
 pub mod pid_router;
 pub mod process;
 pub mod profile;
-pub mod projection;
 pub mod registry;
 pub mod snapshot;
 pub mod sperrung_lf;
+pub mod sperrung_nb;
 #[cfg(feature = "slatedb")]
 pub mod store_slatedb;
 pub mod trace_ctx;

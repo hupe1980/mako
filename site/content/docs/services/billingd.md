@@ -250,7 +250,7 @@ Emissionsfaktor (kg CO₂/kWh; a Wärmeprodukt's g/kWh is converted), Nr. 4
 Energiegehalt (kWh), Nr. 5 Hinweis auf die Erstattungsansprüche nach § 6
 Abs. 2 / § 8 Abs. 2. The positions move no money.
 
-Nr. 6 concerns the Vermieter's building (§ 43 GEG) and is not emitted.
+Nr. 6 concerns the Vermieter's building (§ 43 Abs. 1 Gebäudemodernisierungsgesetz) and is not emitted.
 
 **The CO2KostAufG price is not the auction price.** § 4 Abs. 1 CO2KostAufG
 fixes the maßgeblicher Preis per year: Nr. 1 the Festpreis to 2025, Nr. 2 the
@@ -271,13 +271,18 @@ invoice whose CO₂ line is priced from a 63 EUR/t point discloses 60 EUR/t and,
 for 1000 kWh_Hs, `0.18139 t CO₂ × 60 EUR/t = 10.88 EUR netto, 12.95 EUR mit
 Umsatzsteuer (19 %)`.
 
-A delivery year without a recorded § 4 price is refused **`RATE_REFUSED`**
-(`satz` `CO2KostAufG`), and so is a period running into a year with another
-§ 4 price (split at 31.12.). The 2027 price is the 65 EUR/t the Umweltbundesamt
-published; a 2028 Gas or Fernwärme invoice with an Emissionsfaktor is refused
-until that year's figure is recorded. productd's
-quotation shows the § 4 figure too, and quotes a year without one with a
-`co2kostaufg_hinweis` instead of refusing.
+**`RATE_REFUSED`** with `satz` `CO2KostAufG` answers:
+
+- a delivery year without a recorded § 4 price. 2027 is the 65 EUR/t the
+  Umweltbundesamt published; 2028 is refused until its figure is recorded,
+- a period running into a year with another § 4 price: split it at 31.12.,
+- a Fernwärme product that states its emissions without the share of its heat from
+  EU ETS 1 plants (`waerme_ets_anteil_pct`), or a year of issue whose auction
+  average is not published. That share is priced by the year the invoice is issued
+  (§ 3 Abs. 4 Nr. 4 b CO2KostAufG).
+
+productd's quotation shows the § 4 figure too, and quotes a year without one with
+a `co2kostaufg_hinweis` instead of refusing.
 
 ### Statutory rates by year
 
@@ -379,7 +384,8 @@ bill).
 |---|---|
 | `kleinunternehmer_19_ustg` → 0 % on a feed-in Gutschrift | § 19 UStG |
 | `stromsteuer_tarif` → Kleinanlage, Befreiung or Ermäßigung | § 9 Abs. 1 / 2 / 3 StromStG, §§ 10, 12b StromStV |
-| `steuerentlastungen` → note, levy billed in full | § 9a/9b/9c StromStG, §§ 53a, 54 EnergieStG |
+| `steuerentlastungen` → note for the year of supply, levy billed in full; § 9c none in 2027 | § 9a/9b/9c StromStG, §§ 53a, 54 EnergieStG |
+| Strom invoice, supply years 2027–2029 → notice of the federal subsidy to the Netzentgelte | § 118 Abs. 5b EnWG |
 | `solar_supply.kind = residential_mieterstrom` price ceiling | § 42a Abs. 4 EnWG |
 | `waerme_co2_kosten_ct_per_kwh` → CO₂ line + § 3 Abs. 1 statement | CO2KostAufG § 3 |
 | `settlement_form` → Endrechnung (BT-113 paid) or Restrechnung | § 14 Abs. 5 Satz 2 UStG; BMF 15.10.2024 Rn. 48 |
@@ -867,7 +873,10 @@ For each contract the sweep walks back from the most recently completed period
 (month, quarter, half-year, or the year before the `vertragsbeginn` anniversary
 for `JAEHRLICH`) until it finds one already billed — a `cancelled` row does not
 count — at most `catch_up_periods` (default 13), billing each through the
-`/calculate` pipeline. `billing_run_log` keeps one row per tenant/LF/month with
+`/calculate` pipeline. Several MaLos are billed at once, half of
+`[database] pool_size` and at most 16; the periods of one MaLo stay in
+chronological order. A period that fails is recorded as unbilled and the sweep
+goes on. `billing_run_log` keeps one row per tenant/LF/month with
 `records_count`, `errors_count` (any error marks the month `failed`) and
 `skipped_count`.
 
@@ -1021,7 +1030,7 @@ public_url = "https://kundenportal.example.de/nachrechnen/"
 |---|---|---|
 | `POST` | `/api/v1/billing/{malo_id}/calculate` | Bill, persist, emit |
 | `POST` | `/api/v1/billing/{malo_id}/preview` | Dry run |
-| `GET` | `/api/v1/billing` | Records (`?malo_id=&lf_mp_id=&outcome=&category=&is_correction=`, filtered in the query) |
+| `GET` | `/api/v1/billing` | Records (`?malo_id=&vertrags_nr=&lf_mp_id=&outcome=&category=&is_correction=`, filtered in the query) |
 | `GET` | `/api/v1/billing/{id}` | One record with its `Rechnung` |
 | `GET` | `/api/v1/billing/{id}/xrechnung` · `/ubl` · `/pdf` | Renderings of the stored model |
 | `POST` | `/api/v1/billing/{id}/versenden` | Issue to the customer via outputd |
@@ -1036,7 +1045,7 @@ public_url = "https://kundenportal.example.de/nachrechnen/"
 | `GET` | `/api/v1/billing/unbilled` | The § 40c watch, earliest `due_on` first (`?open=false` includes settled) |
 | `GET` | `/api/v1/billing/deadline-summary` | Per Lieferant: owed, issued on time, issued late, overdue |
 | `GET` | `/api/v1/billing/{id}/nachrechnung` | The record recomputed, with the seal verdict |
-| `POST` | `/api/v1/billing/nachrechnen` | `{"token"}` → the masked recomputation the public page renders; the token rides in the body, never in a path. Cedar `read-billing-by-token`: portald's service principal alone (`[[oidc.service_keys]] name = "portald"`) |
+| `POST` | `/api/v1/billing/nachrechnen` | `{"token"}` → the masked recomputation the public page renders; the token rides in the body, never in a path. Cedar `read-billing-by-token`: portald's service principal alone (`[[oidc.service_keys]] name = "portald"`, `roles = ["LF"]`) |
 | `POST` | `/api/v1/billing/{id}/verify-token/revoke` | Revoke the verify token |
 | `POST` | `/api/v1/billing/{id}/release` | Release a held record |
 | `POST` | `/api/v1/billing/{id}/reviewed` | Record the review of a REVIEW record; sends nothing |
@@ -1078,6 +1087,7 @@ One envelope, `{ "error": { "code", "message", … } }`:
 | `VALIDATION_BLOCKED` | 422 | The engine refused; the body lists every blocking warning |
 | `SECT41A_NO_LASTGANG` | 422 | Dynamic tariff without interval data |
 | `NO_METER_DATA`, `NO_ACTIVE_PRODUCT` | 422 | edmd / productd has nothing |
+| `METER_INTERVAL_CROSSES_PERIOD` | 422 | A reading interval crosses the edge of the period, or of the part of it a tax or price change separates, such as 1 January 2027. `interval_from` and `interval_to` name it. Store a reading at that date in edmd, or bill each side as its own period with its own `meter` / `gas_meter` |
 | `TARIFSTAFFEL_OHNE_MENGE` | 422 | No Preisstaffel tier selectable (no or too low `jahresverbrauch_kwh`, or kW tiers) |
 | `MODEL_MISSING`, `XRECHNUNG_NOT_CONFORMANT`, `BT24_NOT_AN_INVOICE` | 422 | Stored EN 16931 model absent or inconsistent |
 | `MODEL_NOT_REPRESENTABLE` · `PAPIER_UNZULAESSIG` | 422 | No EN 16931 form; paper admissible · not admissible |

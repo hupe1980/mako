@@ -439,19 +439,25 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
         );
     }
 
+    // What an order of the field owes makod is an outbox command committed with
+    // its outcome; this delivers it.
+    #[cfg(any(
+        feature = "role-nb-strom",
+        feature = "role-nb-gas",
+        feature = "role-msb"
+    ))]
+    tokio::spawn(
+        crate::makod_worker(
+            pool.clone(),
+            cfg.makod_url.clone(),
+            cfg.makod_api_key.clone(),
+        )
+        .run(ctx.shutdown.clone()),
+    );
+
     // ── Sperr-/Entsperrauftrag queue (NB role) ─────────────────────────────
     #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
     let sperr_extensions = {
-        // The IFTSTA 21039 an order owes is an outbox command committed with
-        // its outcome; this delivers it to makod.
-        tokio::spawn(
-            crate::sperr::iftsta_worker(
-                pool.clone(),
-                cfg.makod_url.clone(),
-                cfg.makod_api_key.clone(),
-            )
-            .run(ctx.shutdown.clone()),
-        );
         // A dead-lettered or overdue IFTSTA leaves the Lieferant waiting; this
         // announces it.
         tokio::spawn(crate::sperr::worker::run(
@@ -471,6 +477,7 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
         (
             axum::Extension(crate::sperr::Tenant(cfg.tenant.clone())),
             axum::Extension(crate::sperr::Lesart(cfg.sperr_msb_vorlauf_lesart)),
+            axum::Extension(crate::sperr::Makod(makod.clone())),
         )
     };
 
@@ -661,13 +668,27 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
         .route("/webhook", post(handle_webhook))
         .with_state(state)
         .merge(crate::obs::router(obs_state))
-        .merge(mako_service::openapi::serve(doc.clone()))
+        .merge(mako_service::openapi::serve_with_mcp(
+            doc.clone(),
+            include_str!("../mcp.snapshot.json"),
+        ))
         // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
         // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
         .merge(mako_service::setup::router(ctx.einrichtung.clone()));
+    #[cfg(any(
+        feature = "role-nb-strom",
+        feature = "role-nb-gas",
+        feature = "role-msb"
+    ))]
+    let app = app.layer(axum::Extension(crate::feld::handlers::Tenant(
+        cfg.tenant.clone(),
+    )));
     // The Sperrauftrag routes read the tenant and the Sperrtermin reading.
     #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
-    let app = app.layer(sperr_extensions.0).layer(sperr_extensions.1);
+    let app = app
+        .layer(sperr_extensions.0)
+        .layer(sperr_extensions.1)
+        .layer(sperr_extensions.2);
     let app = app
         .layer(axum::Extension(mako_service::oidc::ExpectedTenant(
             cfg.tenant.clone(),
@@ -988,12 +1009,17 @@ pub(crate) mod rest {
     /// fail identically, and callers such as `vertragd` retry on 5xx, so
     /// reporting it as a gateway failure would earn three pointless retries and
     /// a component parked in `ANGELEGT` with a misleading "processd
-    /// unreachable" trail. Everything else is `makod` failing, a 502 whose
+    /// unreachable" trail. A `MakodRefused` is the caller's to correct, at 422
+    /// with makod's words. Everything else is `makod` failing, a 502 whose
     /// text is logged and not echoed.
-    fn makod_dispatch_error(e: mako_markt::error::MdmError) -> ApiError {
+    pub(crate) fn makod_dispatch_error(e: mako_markt::error::MdmError) -> ApiError {
         match e {
             mako_markt::error::MdmError::MakodConflict { kind, detail } => {
                 ApiError::conflict(format!("makod refused the command ({kind}): {detail}"))
+            }
+            e @ mako_markt::error::MdmError::MakodRefused { .. } => {
+                let code = e.error_code();
+                ApiError::unprocessable(e.to_string()).with_code(code)
             }
             other => ApiError::upstream("makod", anyhow::Error::new(other)),
         }
@@ -1067,10 +1093,10 @@ pub(crate) mod rest {
         get,
         path = "/api/v1/klaerfaelle",
         tag = "klaerfaelle",
-        params(("limit" = Option<u32>, Query, description = "Maximum number of cases (default 200, range 1 to 200)"),("originating_process_id" = Option<String>, Query, description = "Only the original operator-decision case of this process, including after closure")),
+        params(crate::klaerfall::ListKlaerfaelleParams),
         extensions(("x-mcp" = json!({"tool":"list_klaerfaelle","level":"read","manual":true}))),
         responses(
-            (status = 200, description = "Role-visible open cases, or the original case of the requested process", body = serde_json::Value),
+            (status = 200, description = "Role-visible open cases a page at a time (`nach` = the previous page's `weiter`), or the original case of the requested process", body = serde_json::Value),
             (status = 400, description = "Invalid case-list query", body = ApiError),
             (status = 403, description = "Cedar `read-case` refused", body = ApiError),
         ),
@@ -1087,23 +1113,25 @@ pub(crate) mod rest {
     ) -> ApiResult<Json<crate::klaerfall::Klaerfaelle>> {
         authorize(&enforcer, &claims, "read-case", &state.tenant)?;
         let axum::extract::Query(q) = query.map_err(|_| {
-            ApiError::bad_request("invalid limit or originating_process_id")
-                .with_code("invalid_case_filter")
+            ApiError::bad_request("invalid case filter").with_code("invalid_case_filter")
         })?;
         // Kept to the caller's own Marktrollen: an LF reads no case
         // of the NB side.
-        Ok(Json(
-            crate::klaerfall::list(
-                &pool,
-                &state.tenant,
-                &claims.principal().roles,
-                q.originating_process_id,
-                i64::from(q.limit.unwrap_or(200).clamp(1, 200)),
-                time::OffsetDateTime::now_utc(),
-            )
-            .await
-            .map_err(ApiError::internal)?,
-        ))
+        crate::klaerfall::list(
+            &pool,
+            &state.tenant,
+            &claims.principal().roles,
+            &q,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .map(Json)
+        .map_err(|e| match e {
+            crate::klaerfall::ListError::Cursor => {
+                ApiError::bad_request(e.to_string()).with_code("invalid_case_filter")
+            }
+            crate::klaerfall::ListError::Database(e) => ApiError::internal(e),
+        })
     }
 
     /// Reconstruct the NB's reply evidence as it was observable at the requested instant.
@@ -1489,12 +1517,15 @@ pub(crate) mod rest {
             let antwort = serde_json::to_vec(&body.antwort).map_err(ApiError::internal)?;
             decide_queue_entry(
                 state,
+                claims,
                 pool.clone(),
                 &entry.id.to_string(),
-                approve,
-                &by,
-                &antwort,
-                begruendung,
+                Entscheidung {
+                    approve,
+                    decided_by: &by,
+                    body: &antwort,
+                    begruendung,
+                },
             )
             .await?;
             return Ok(Json(visible_case(&pool, &state.tenant, id, claims).await?));
@@ -1570,8 +1601,10 @@ pub(crate) mod rest {
         path = "/api/v1/queue",
         tag = "queue",
         extensions(("x-mcp" = json!({"tool":"list_pending_approvals","level":"read","manual":true}))),
+        params(crate::freigabe::ListQueueParams),
         responses(
-            (status = 200, description = "The approval-queue entries", body = serde_json::Value),
+            (status = 200, description = "One page of the queue, the earliest `expires_at` first; `status` defaults to `Pending`", body = crate::freigabe::Freigaben),
+            (status = 400, description = "`invalid_queue_filter`: a parameter does not parse", body = ApiError),
             (status = 403, description = "Cedar `read-queue` refused", body = ApiError),
         ),
     )]
@@ -1580,16 +1613,22 @@ pub(crate) mod rest {
         Extension(pool): Extension<PgPool>,
         Extension(enforcer): Extension<Arc<CedarEnforcer>>,
         claims: Claims,
-    ) -> ApiResult<Json<serde_json::Value>> {
+        query: Result<
+            axum::extract::Query<crate::freigabe::ListQueueParams>,
+            axum::extract::rejection::QueryRejection,
+        >,
+    ) -> ApiResult<Json<crate::freigabe::Freigaben>> {
+        use crate::freigabe::ListQueueError;
         authorize(&enforcer, &claims, "read-queue", &state.tenant)?;
-        let queue = PgApprovalQueue::new(pool);
-        let entries = queue
-            .list(&state.tenant, None, None, 100)
+        let invalid = |m: String| ApiError::bad_request(m).with_code("invalid_queue_filter");
+        let axum::extract::Query(params) = query.map_err(|e| invalid(e.body_text()))?;
+        crate::freigabe::list_queue(&PgApprovalQueue::new(pool), &state.tenant, &params)
             .await
-            .map_err(ApiError::internal)?;
-        Ok(Json(
-            serde_json::to_value(entries).map_err(ApiError::internal)?,
-        ))
+            .map(Json)
+            .map_err(|e| match e {
+                ListQueueError::Invalid(_) => invalid(e.to_string()),
+                ListQueueError::Database(e) => ApiError::internal(e),
+            })
     }
 
     /// `GET /api/v1/eog?status=…` — EoG gap-closure case log (§36/§38 EnWG).
@@ -1904,6 +1943,15 @@ pub(crate) mod rest {
         Ok(StatusCode::NO_CONTENT)
     }
 
+    /// What a person decided on a queue entry.
+    struct Entscheidung<'a> {
+        approve: bool,
+        decided_by: &'a str,
+        /// The request body: nothing, or an `OperatorAnswer`.
+        body: &'a [u8],
+        begruendung: Option<&'a str>,
+    }
+
     /// Check a pending entry's decision, claim it, dispatch its market command,
     /// release the claim on failure.
     ///
@@ -1923,13 +1971,17 @@ pub(crate) mod rest {
     /// the DB recorded one decision.
     async fn decide_queue_entry(
         state: &ProcessdState,
+        claims: &Claims,
         pool: PgPool,
         id_str: &str,
-        approve: bool,
-        decided_by: &str,
-        body: &[u8],
-        begruendung: Option<&str>,
+        decision: Entscheidung<'_>,
     ) -> ApiResult<StatusCode> {
+        let Entscheidung {
+            approve,
+            decided_by,
+            body,
+            begruendung,
+        } = decision;
         let Ok(id) = id_str.parse::<uuid::Uuid>() else {
             return Err(ApiError::bad_request("the queue entry id is not a UUID"));
         };
@@ -1961,6 +2013,17 @@ pub(crate) mod rest {
             .find_by_id(id, &state.tenant)
             .await
             .map_err(ApiError::internal)?;
+        if let Some(entry) = &found
+            && !crate::klaerfall::darf_senden(
+                &claims.principal().roles,
+                entry.marktrolle.as_deref(),
+            )
+        {
+            return Err(ApiError::forbidden(format!(
+                "this Freigabe is answered as {}; the caller does not hold that role",
+                entry.marktrolle.as_deref().unwrap_or("a market role")
+            )));
+        }
         let Some(entry) = found.filter(|e| e.status == crate::pg::approval::QueueStatus::Pending)
         else {
             let found = queue
@@ -2144,7 +2207,7 @@ pub(crate) mod rest {
         responses(
             (status = 202, description = "Approval persisted, delivery of the confirmation or dependent notice is pending"),
             (status = 204, description = "Claimed and dispatched"),
-            (status = 403, description = "Cedar `decide-queue` refused", body = ApiError),
+            (status = 403, description = "Cedar `decide-queue` refused, or the caller does not hold the Marktrolle the entry is answered as", body = ApiError),
             (status = 404, description = "No such entry", body = ApiError),
             (status = 409, description = "`already_decided`, naming who decided", body = ApiError),
             (status = 415, description = "`json_required`", body = ApiError),
@@ -2171,9 +2234,20 @@ pub(crate) mod rest {
         let scope = format!("queue/{id_str}/approve");
         Ok(
             crate::idempotency::once(&pool, &state.tenant, &headers, &scope, &body, || async {
-                decide_queue_entry(&state, pool.clone(), &id_str, true, &by, &body, None)
-                    .await
-                    .into_response()
+                decide_queue_entry(
+                    &state,
+                    &claims,
+                    pool.clone(),
+                    &id_str,
+                    Entscheidung {
+                        approve: true,
+                        decided_by: &by,
+                        body: &body,
+                        begruendung: None,
+                    },
+                )
+                .await
+                .into_response()
             })
             .await,
         )
@@ -2191,7 +2265,7 @@ pub(crate) mod rest {
         extensions(("x-mcp" = json!({"tool":"reject_queue_entry","level":"act-with-approval"}))),
         responses(
             (status = 204, description = "Claimed and its refusal dispatched"),
-            (status = 403, description = "Cedar `decide-queue` refused", body = ApiError),
+            (status = 403, description = "Cedar `decide-queue` refused, or the caller does not hold the Marktrolle the entry is answered as", body = ApiError),
             (status = 404, description = "No such entry", body = ApiError),
             (status = 409, description = "`already_decided`, naming who decided", body = ApiError),
             (status = 415, description = "`json_required`", body = ApiError),
@@ -2215,9 +2289,20 @@ pub(crate) mod rest {
         let scope = format!("queue/{id_str}/reject");
         Ok(
             crate::idempotency::once(&pool, &state.tenant, &headers, &scope, &body, || async {
-                decide_queue_entry(&state, pool.clone(), &id_str, false, &by, &body, None)
-                    .await
-                    .into_response()
+                decide_queue_entry(
+                    &state,
+                    &claims,
+                    pool.clone(),
+                    &id_str,
+                    Entscheidung {
+                        approve: false,
+                        decided_by: &by,
+                        body: &body,
+                        begruendung: None,
+                    },
+                )
+                .await
+                .into_response()
             })
             .await,
         )
@@ -3224,7 +3309,7 @@ mod unclaimable_tests {
             uuid::Uuid::nil(),
             55_001,
             None,
-            "test".into(),
+            crate::freigabe::ApprovalReasonCode::AcceptHeld.into(),
             time::macros::datetime!(2026-11-05 09:00 UTC),
             "t".into(),
             "test-regel",

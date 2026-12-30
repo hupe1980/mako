@@ -86,6 +86,11 @@ pub enum Cluster {
     /// invalidate the profile it complains about, so
     /// [`AntwortCode::ist_zustimmung`] answers `None` here.
     Reklamation,
+    /// Sperrprozess — the act is done (`E_0472`, `E_0499` and their Gas
+    /// counterparts). It reports an outcome and agrees to nothing.
+    Erfolgreich,
+    /// Sperrprozess — the act could not be carried out.
+    Gescheitert,
 }
 
 impl Cluster {
@@ -101,6 +106,8 @@ impl Cluster {
             Self::AblehnungDerGesamtenListe => "Ablehnung der gesamten Liste",
             Self::KorrekturlisteWegenAblehnung => "Korrekturliste wegen Ablehnung",
             Self::Reklamation => "Reklamation",
+            Self::Erfolgreich => "erfolgreich",
+            Self::Gescheitert => "gescheitert",
         }
     }
 
@@ -129,7 +136,9 @@ impl Cluster {
             | Self::Abweisung
             | Self::AblehnungDerGesamtenListe
             | Self::KorrekturlisteWegenAblehnung
-            | Self::Reklamation => None,
+            | Self::Reklamation
+            | Self::Erfolgreich
+            | Self::Gescheitert => None,
         }
     }
 }
@@ -179,9 +188,12 @@ impl AntwortCode {
             | Cluster::KorrekturlisteWegenAblehnung => Some(false),
             // Off the agreement axis: `E_0595` states whether data follows, and
             // a Profil-Reklamation does not invalidate the profile.
-            Cluster::AenderungDerDaten | Cluster::KeineAenderungDerDaten | Cluster::Reklamation => {
-                None
-            }
+            // A field outcome answers nobody's request.
+            Cluster::AenderungDerDaten
+            | Cluster::KeineAenderungDerDaten
+            | Cluster::Reklamation
+            | Cluster::Erfolgreich
+            | Cluster::Gescheitert => None,
         }
     }
 
@@ -234,7 +246,9 @@ pub fn wire_codeliste(ebd: &str, cluster: Cluster) -> Option<&'static str> {
         | Cluster::Abweisung
         | Cluster::AblehnungDerGesamtenListe
         | Cluster::KorrekturlisteWegenAblehnung
-        | Cluster::Reklamation => None,
+        | Cluster::Reklamation
+        | Cluster::Erfolgreich
+        | Cluster::Gescheitert => None,
     }
 }
 
@@ -1354,16 +1368,93 @@ pub const E_0802_CODES: &[AntwortCode] = &[
 pub const EBD_NETZNUTZUNGSRECHNUNG: &str = "E_0406";
 const E_0406: Option<&'static str> = Some(EBD_NETZNUTZUNGSRECHNUNG);
 
-/// The `E_0406` codes this crate resolves.
+/// Every `E_0406` code, in the document's words (EBD 4.3 Kap. 6.10.1; Hinweise
+/// to the sender left out).
 ///
-/// **Partial by design.** The published tree has 211 Prüfschritte across three
-/// levels (Kopf, Position, Summe) and 124 codes, and its result is a *set* of
-/// (Positionsnummer, code) pairs rather than one code. The entries here are the
-/// ones an arithmetic invoice check can land on without walking the tree:
-/// the Summen- and Positions-level catch-alls, and the Zahlungsziel and sum
-/// checks that have an exact counterpart. Anything else belongs to the full
-/// walk.
+/// The tree has 211 Prüfschritte across three levels (Kopf, Position, Summe),
+/// and its result is a *set* of (Positionsnummer, code) pairs. mako walks none
+/// of it: an arithmetic invoice check lands on the codes `rechnung` names. The
+/// list is complete so that a Netzbetreiber reads why its Rechnung was refused.
 pub const E_0406_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_0406,
+        Ablehnung,
+        "Der LF ist der Marktlokation nicht einen Tag des Abrechnungszeitraumes zugeordnet (Prüfschritt 1)"
+    ),
+    code!(
+        "A02",
+        E_0406,
+        Ablehnung,
+        "Der LF ist dem gesamten Abrechnungszeitraum nicht der Marktlokation zugeordnet (Prüfschritt 4)"
+    ),
+    code!(
+        "A03",
+        E_0406,
+        Ablehnung,
+        "Der Rechnungsempfänger ist nicht Zahler der Rechnung (Prüfschritt 7)"
+    ),
+    code!(
+        "A04",
+        E_0406,
+        Ablehnung,
+        "Der NB ist der Marktlokation nicht einen Tag des Abrechnungszeitraumes zugeordnet (Prüfschritt 10)"
+    ),
+    code!(
+        "A05",
+        E_0406,
+        Ablehnung,
+        "Der NB ist im gesamten Abrechnungszeitraum nicht der Marktlokation zugeordnet (Prüfschritt 13)"
+    ),
+    code!(
+        "AF3",
+        E_0406,
+        Ablehnung,
+        "Im Leistungszeitraum fand ein unterjähriger Netzbetreiberwechsel an der Marktlokation statt und es wurde im Segment Preise des Netzbetreibers (RFF+Z56) nicht der NBA der Marktlokation angegeben (Prüfschritt 18)"
+    ),
+    code!(
+        "AF5",
+        E_0406,
+        Ablehnung,
+        "Im Leistungszeitraum fand ein unterjähriger Netzbetreiberwechsel an der Marktlokation statt und mindestens ein Preis ist nicht mit dem des NBA identisch (Prüfschritt 19)"
+    ),
+    code!(
+        "A07",
+        E_0406,
+        Ablehnung,
+        "Rechnungsdatum liegt in der Zukunft (Prüfschritt 20)"
+    ),
+    code!(
+        "A08",
+        E_0406,
+        Ablehnung,
+        "Obwohl es sich um keine Abschlagsrechnung handelt, ist das Rechnungsdatum < das Ende des Abrechnungszeitraumes (Prüfschritt 23)"
+    ),
+    code!(
+        "AC7",
+        E_0406,
+        Ablehnung,
+        "Die Frist für die Abschlagsrechnung wurde nicht eingehalten (Prüfschritt 24)"
+    ),
+    code!(
+        "AC8",
+        E_0406,
+        Ablehnung,
+        "Die Vorgabe, dass die Zahlung nachschüssig zu leisten ist, wurde nicht eingehalten (Prüfschritt 25)"
+    ),
+    code!(
+        "A09",
+        E_0406,
+        Ablehnung,
+        "Rechnungsnummer wurde bereits verwendet (Prüfschritt 26)"
+    ),
+    code!(
+        "A06",
+        E_0406,
+        Ablehnung,
+        "Rechnung entspricht nicht §14 UStG (Prüfschritt 27)",
+        bemerkung
+    ),
     code!(
         "A10",
         E_0406,
@@ -1377,23 +1468,661 @@ pub const E_0406_CODES: &[AntwortCode] = &[
         "Das Zahlungsziel ist überschritten (Prüfschritt 34)"
     ),
     code!(
-        "A70",
+        "A79",
         E_0406,
         Ablehnung,
-        "Der Rechnungsbetrag entspricht nicht der Summe aller Rechnungspositionen (Prüfschritt 900)"
+        "Das Nachrichtendatum der Sonderrechnung ist ≤ 01.01.2023 00:00 Uhr (Prüfschritt 40)"
     ),
     code!(
-        "A96",
+        "A80",
         E_0406,
         Ablehnung,
-        "Sonstiges — ein zuvor nicht spezifizierter Fehler im Summenteil (Prüfschritt 940)",
+        "Die Art der vorliegenden Abrechnung wurde bereits in einer vorherigen Sonderrechnung korrigiert (Prüfschritt 43)"
+    ),
+    code!(
+        "A95",
+        E_0406,
+        Ablehnung,
+        "Die Sonderrechnung ist aus Sicht des Rechnungsempfängers nicht in Ordnung (Prüfschritt 46)",
         bemerkung
+    ),
+    code!(
+        "A12",
+        E_0406,
+        Ablehnung,
+        "Abrechnungszeitraum wird doppelt abgerechnet (Prüfschritt 49)"
+    ),
+    code!(
+        "AE1",
+        E_0406,
+        Ablehnung,
+        "Abrechnungszeitraum wird doppelt abgerechnet (Prüfschritt 54)"
+    ),
+    code!(
+        "A13",
+        E_0406,
+        Ablehnung,
+        "Dem LF liegt zur Rechnung kein Lieferschein vor (Prüfschritt 55)"
+    ),
+    code!(
+        "A14",
+        E_0406,
+        Ablehnung,
+        "Der Lieferschein zur Rechnung wurde storniert (Prüfschritt 58)"
+    ),
+    code!(
+        "AE0",
+        E_0406,
+        Ablehnung,
+        "Der Netzbetreiber hat die Rechnung übermittelt, bevor die Frist für die Rückmeldung auf den Lieferschein abgelaufen ist (Prüfschritt 62)"
+    ),
+    code!(
+        "A15",
+        E_0406,
+        Ablehnung,
+        "Der Lieferschein zur Rechnung wurde erfolgreich abgelehnt und wurde nicht vom NB widersprochen und entkräftet (Prüfschritt 64)"
+    ),
+    code!(
+        "A16",
+        E_0406,
+        Ablehnung,
+        "Im referenzierten Lieferschein ist nicht der gesamte Abrechnungszeitraum der Rechnung enthalten (Prüfschritt 67)"
+    ),
+    code!(
+        "A17",
+        E_0406,
+        Ablehnung,
+        "Rechnungstyp passt nicht zu der vereinbarten Netznutzungsabrechnungsvariante (Prüfschritt 70)"
+    ),
+    code!(
+        "AF4",
+        E_0406,
+        Ablehnung,
+        "Dem LF liegt kein Preisblatt Netznutzung vor (Prüfschritt 76)"
+    ),
+    code!(
+        "A18",
+        E_0406,
+        Ablehnung,
+        "Dem LF liegt kein Preisblatt Netznutzung vor (Prüfschritt 77)"
+    ),
+    code!(
+        "A19",
+        E_0406,
+        Ablehnung,
+        "Es handelt sich um einen nicht zulässigen Rechnungstyp (Prüfschritt 80)"
+    ),
+    code!(
+        "A90",
+        E_0406,
+        Ablehnung,
+        "Sonstiger Fehler in den Kopfdaten (Prüfschritt 82)",
+        bemerkung
+    ),
+    code!(
+        "A20",
+        E_0406,
+        Ablehnung,
+        "Die Aufteilung der Position in < und ≥ 01.01.2023 00:00 Uhr ist nicht erfolgt (Prüfschritt 115)"
+    ),
+    code!(
+        "A22",
+        E_0406,
+        Ablehnung,
+        "Für den Positionszeitraum und dem Rechnungstyp ist keine Artikelnummer erlaubt (Prüfschritt 120)"
+    ),
+    code!(
+        "A23",
+        E_0406,
+        Ablehnung,
+        "Ein Rechenfehler liegt vor (Prüfschritt 125)"
+    ),
+    code!(
+        "A24",
+        E_0406,
+        Ablehnung,
+        "Der auf der Position enthaltene Umsatzsteuersatz ist nicht korrekt (Prüfschritt 130)"
+    ),
+    code!(
+        "A25",
+        E_0406,
+        Ablehnung,
+        "Das Enddatum dieser Position > das Enddatum des Abrechnungszeitraums (Prüfschritt 135)"
+    ),
+    code!(
+        "A26",
+        E_0406,
+        Ablehnung,
+        "Die Abschlagshöhe ist nicht plausibel (Prüfschritt 200)"
+    ),
+    code!(
+        "A81",
+        E_0406,
+        Ablehnung,
+        "Das Beginndatum des Positionszeitraums < das Beginndatum des Abrechnungszeitraums (Prüfschritt 205)"
+    ),
+    code!(
+        "A27",
+        E_0406,
+        Ablehnung,
+        "Abrechnungszeitraum wird doppelt abgerechnet (Prüfschritt 210)"
+    ),
+    code!(
+        "A82",
+        E_0406,
+        Ablehnung,
+        "Zu große Überlappung von Abschlagszeitraum (Prüfschritt 215)"
+    ),
+    code!(
+        "A28",
+        E_0406,
+        Ablehnung,
+        "Die in dieser Position verwendete Artikelnummer ist nicht gültig (Prüfschritt 220)"
     ),
     code!(
         "A99",
         E_0406,
         Ablehnung,
-        "Sonstiges — ein zuvor nicht spezifizierter Fehler in der Rechnungsposition",
+        "Sonstiger Fehler auf Positionsebene (Prüfschritte 225, 395, 595, 795)",
+        bemerkung
+    ),
+    code!(
+        "A83",
+        E_0406,
+        Ablehnung,
+        "Das Beginndatum des Positionszeitraums < das Beginndatum des Abrechnungszeitraums (Prüfschritt 300)"
+    ),
+    code!(
+        "A84",
+        E_0406,
+        Ablehnung,
+        "Die in der angegebenen Position verwendete Artikel-ID hätte nicht für den gesamten Positionszeitraum aufgeführt werden dürfen (Prüfschritt 305)"
+    ),
+    code!(
+        "A85",
+        E_0406,
+        Ablehnung,
+        "Das Stammdatum der Position ist aus Sicht des LF falsch (Prüfschritt 315)"
+    ),
+    code!(
+        "A31",
+        E_0406,
+        Ablehnung,
+        "Diese Artikel-ID ist für diesen Rechnungstyp in dem besagtem Positionszeitraum nicht zulässig (Prüfschritt 320)"
+    ),
+    code!(
+        "A32",
+        E_0406,
+        Ablehnung,
+        "Zu- oder Abschlag wurden nicht, wie in den Stammdaten ausgetauscht, berücksichtigt (Prüfschritt 325)"
+    ),
+    code!(
+        "AE2",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung ab, da die Summe der Mengen nicht zum Lieferschein passt (Prüfschritt 328)"
+    ),
+    code!(
+        "A33",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung mit dem Verweis auf die Position ab, welche nicht zu den Mengen auf dem übermittelten Lieferschein übereinstimmen (Prüfschritt 330)"
+    ),
+    code!(
+        "A34",
+        E_0406,
+        Ablehnung,
+        "Es fehlt/fehlen die Energiemenge(n) und wurde(n) bereits per ORDERS reklamiert (Prüfschritt 335)"
+    ),
+    code!(
+        "A39",
+        E_0406,
+        Ablehnung,
+        "Es fehlen Werte vom MSB bzw. es wurden fehlerhafte Werte vom MSB gesendet und diese wurden bereits per ORDERS reklamiert (Prüfschritt 340)"
+    ),
+    code!(
+        "A35",
+        E_0406,
+        Ablehnung,
+        "Der Preis für den Artikel ist falsch (Prüfschritt 350)"
+    ),
+    code!(
+        "A36",
+        E_0406,
+        Ablehnung,
+        "Der Preis für den Artikel ist falsch (Prüfschritt 360)"
+    ),
+    code!(
+        "A37",
+        E_0406,
+        Ablehnung,
+        "Der Preis wurde nicht angeben (weder im Preisblatt noch über Stammdaten) und ist auch nicht über „gesetzliche Vorgaben“ bekannt (Prüfschritt 365)"
+    ),
+    code!(
+        "A38",
+        E_0406,
+        Ablehnung,
+        "Der NB hat den falschen Preis für die gesetzliche festgelegte Umlage bzw. Abgabe benutzt (Prüfschritt 370)"
+    ),
+    code!(
+        "A46",
+        E_0406,
+        Ablehnung,
+        "Die in der angegebenen Position verwendete Artikel-ID hätte nicht für den gesamten Positionszeitraum aufgeführt werden dürfen (Prüfschritt 405)"
+    ),
+    code!(
+        "AC9",
+        E_0406,
+        Ablehnung,
+        "Es wird die Sondervertragskunden-Konzessionsabgabe abgerechnet, obwohl keine Abrechnung der Konzessionsabgabe über den Stammdatenaustausch vereinbart wurde (Prüfschritt 410)"
+    ),
+    code!(
+        "A43",
+        E_0406,
+        Ablehnung,
+        "Diese Artikel-ID ist für diesen Rechnungstyp in dem besagten Positionszeitraum nicht zulässig (Prüfschritt 415)"
+    ),
+    code!(
+        "A42",
+        E_0406,
+        Ablehnung,
+        "Diese Artikel-ID ist für diesen Rechnungstyp in dem besagtem Positionszeitraum nicht zulässig (Prüfschritt 420)"
+    ),
+    code!(
+        "A44",
+        E_0406,
+        Ablehnung,
+        "Zu- oder Abschlag wurden nicht, wie in den Stammdaten ausgetauscht, berücksichtigt (Prüfschritt 425)"
+    ),
+    code!(
+        "A87",
+        E_0406,
+        Ablehnung,
+        "Die Ermittlung der Resultierenden mit dieser Artikel-ID ist gescheitert (Prüfschritt 440)"
+    ),
+    code!(
+        "A88",
+        E_0406,
+        Ablehnung,
+        "Die Resultierende ist < 01.01.2023 00:00 Uhr (Prüfschritt 445)"
+    ),
+    code!(
+        "A89",
+        E_0406,
+        Ablehnung,
+        "Die Resultierende passt nicht zur korrespondierenden Resultierenden (Prüfschritt 460)"
+    ),
+    code!(
+        "AA1",
+        E_0406,
+        Ablehnung,
+        "Es wurden nicht alle Positionen vorangegangener MVR Rechnungen zurückgenommen (Prüfschritt 465)"
+    ),
+    code!(
+        "AE3",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung ab, da die Summe der Mengen nicht zum Lieferschein passt (Prüfschritt 473)"
+    ),
+    code!(
+        "A45",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung mit dem Verweis auf die Position ab, welche nicht zu den Mengen auf dem übermittelten Lieferschein übereinstimmen (Prüfschritt 475)"
+    ),
+    code!(
+        "AA2",
+        E_0406,
+        Ablehnung,
+        "Es fehlen Werte vom MSB bzw. es wurden fehlerhafte Werte vom MSB gesendet und diese wurden bereits per ORDERS reklamiert (Prüfschritt 485)"
+    ),
+    code!(
+        "AA3",
+        E_0406,
+        Ablehnung,
+        "Aufgrund des unterjährigen Lieferantenwechsels fehlt das Leistungsmaximum und die Energiemenge für den Zeitraum des Jahres vor dem Lieferantenwechsel, die der NB hätte senden müssen (Prüfschritt 490)"
+    ),
+    code!(
+        "AA8",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung mit dem Verweis auf die Position ab, welche nicht mit dem Leistungsmaximum des Lieferscheins übereinstimmt (Prüfschritt 494)"
+    ),
+    code!(
+        "A47",
+        E_0406,
+        Ablehnung,
+        "Der Preis für den Artikel ist falsch (Prüfschritt 500)"
+    ),
+    code!(
+        "A48",
+        E_0406,
+        Ablehnung,
+        "Der Preis für den Artikel ist falsch (Prüfschritt 510)"
+    ),
+    code!(
+        "A60",
+        E_0406,
+        Ablehnung,
+        "Der Preis wurde nicht angeben (weder im Preisblatt noch über Stammdaten) und ist auch nicht über „gesetzliche Vorgaben“ bekannt (Prüfschritt 515)"
+    ),
+    code!(
+        "A50",
+        E_0406,
+        Ablehnung,
+        "Der NB hat den falschen Preis für die gesetzliche festgelegte Umlage bzw. Abgabe benutzt (Prüfschritt 525)"
+    ),
+    code!(
+        "A51",
+        E_0406,
+        Ablehnung,
+        "Abrechnungszeitraum der Resultierenden wird doppelt abgerechnet (Prüfschritt 530)"
+    ),
+    code!(
+        "AA4",
+        E_0406,
+        Ablehnung,
+        "Es fand im Zeitraum der Resultierenden ein Anschlussnutzerwechsel statt (Prüfschritt 535)"
+    ),
+    code!(
+        "AA6",
+        E_0406,
+        Ablehnung,
+        "Die abzurechnende Leistung wurde bereits in einer vorangegangenen MVR abgerechnet (Prüfschritt 555)"
+    ),
+    code!(
+        "AD0",
+        E_0406,
+        Ablehnung,
+        "In derselben Rechnung wird die Konzessionsabgabe einmal für Tarifkunden und für Sondervertragskunden berechnet (Prüfschritt 561)"
+    ),
+    code!(
+        "AA7",
+        E_0406,
+        Ablehnung,
+        "Die Konzessionsabgabe für Tarifkunden wurde bereits in einer vorangegangenen MVR abgerechnet und wurde nicht zurückgenommen (Prüfschritt 565)"
+    ),
+    code!(
+        "A77",
+        E_0406,
+        Ablehnung,
+        "Die in der angegebenen Position verwendete Artikel-ID hätte nicht für den gesamten Positionszeitraum aufgeführt werden dürfen (Prüfschritt 607)"
+    ),
+    code!(
+        "AD1",
+        E_0406,
+        Ablehnung,
+        "Es wird die Sondervertragskunden-Konzessionsabgabe abgerechnet, obwohl keine Abrechnung der Konzessionsabgabe über den Stammdatenaustausch vereinbart wurde (Prüfschritt 610)"
+    ),
+    code!(
+        "A53",
+        E_0406,
+        Ablehnung,
+        "Diese Artikel-ID ist für diesen Rechnungstyp nicht zulässig (Prüfschritt 615)"
+    ),
+    code!(
+        "A54",
+        E_0406,
+        Ablehnung,
+        "Diese Artikel-ID ist für diesen Rechnungstyp in dem besagtem Positionszeitraum nicht zulässig (Prüfschritt 620)"
+    ),
+    code!(
+        "A55",
+        E_0406,
+        Ablehnung,
+        "Zu- oder Abschlag wurden nicht, wie in den Stammdaten ausgetauscht, berücksichtigt (Prüfschritt 625)"
+    ),
+    code!(
+        "AA9",
+        E_0406,
+        Ablehnung,
+        "Die Ermittlung der Resultierenden mit dieser Artikel-ID ist gescheitert (Prüfschritt 640)"
+    ),
+    code!(
+        "AB1",
+        E_0406,
+        Ablehnung,
+        "Die Resultierende < 01.01.2023 00:00 Uhr (Prüfschritt 645)"
+    ),
+    code!(
+        "AE4",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung ab, da die Summe der Mengen nicht zum Lieferschein passt (Prüfschritt 653)"
+    ),
+    code!(
+        "A56",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung mit dem Verweis auf die Position ab, welche nicht zu den Mengen auf dem übermittelten Lieferschein übereinstimmen (Prüfschritt 660)"
+    ),
+    code!(
+        "AB2",
+        E_0406,
+        Ablehnung,
+        "Es fehlen Werte vom MSB bzw. es wurden fehlerhafte Werte vom MSB gesendet und diese wurden bereits per ORDERS reklamiert (Prüfschritt 670)"
+    ),
+    code!(
+        "AB3",
+        E_0406,
+        Ablehnung,
+        "Aufgrund des unterjährigen Lieferantenwechsels fehlt das Leistungsmaximum und die Energiemenge für den Zeitraum des Jahres vor dem Lieferantenwechsel, die der NB hätte senden müssen (Prüfschritt 675)"
+    ),
+    code!(
+        "AC6",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung mit dem Verweis auf die Position ab, welche nicht mit dem Leistungsmaximum des Lieferscheins übereinstimmt (Prüfschritt 677)"
+    ),
+    code!(
+        "A58",
+        E_0406,
+        Ablehnung,
+        "Der Preis für den Artikel ist falsch (Prüfschritt 685)"
+    ),
+    code!(
+        "A59",
+        E_0406,
+        Ablehnung,
+        "Der Preis für den Artikel ist falsch (Prüfschritt 695)"
+    ),
+    code!(
+        "AC2",
+        E_0406,
+        Ablehnung,
+        "Der Preis wurde nicht angeben (weder im Preisblatt noch über Stammdaten) und ist auch nicht über „gesetzliche Vorgaben“ bekannt (Prüfschritt 700)"
+    ),
+    code!(
+        "A61",
+        E_0406,
+        Ablehnung,
+        "Der NB hat den falschen Preis für die gesetzliche festgelegte Umlage bzw. Abgabe benutzt (Prüfschritt 710)"
+    ),
+    code!(
+        "A62",
+        E_0406,
+        Ablehnung,
+        "Abrechnungszeitraum der Resultierenden wird doppelt abgerechnet (Prüfschritt 715)"
+    ),
+    code!(
+        "AB4",
+        E_0406,
+        Ablehnung,
+        "Es fand im Zeitraum der Resultierenden ein Anschlussnutzerwechsel statt (Prüfschritt 720)"
+    ),
+    code!(
+        "AB5",
+        E_0406,
+        Ablehnung,
+        "Falsche Artikel-ID verwendet (Prüfschritt 740)"
+    ),
+    code!(
+        "AB7",
+        E_0406,
+        Ablehnung,
+        "Falsche Artikel-ID verwendet (Prüfschritt 760)"
+    ),
+    code!(
+        "A63",
+        E_0406,
+        Ablehnung,
+        "Es liegt eine der beiden Fehlersituationen vor: 1) Es werden zu wenige bzw. zu viele Positionen aus den vorangegangenen MVR zurückgenommen. 2) Es wurde die Artikel-ID für die falschen Benutzungsstunden abgerechnet (Prüfschritt 765)"
+    ),
+    code!(
+        "AB8",
+        E_0406,
+        Ablehnung,
+        "Die abzurechnende Leistung wurde bereits in einer vorangegangenen MVR abgerechnet (Prüfschritt 772)"
+    ),
+    code!(
+        "AD6",
+        E_0406,
+        Ablehnung,
+        "Die Konzessionsabgabe wurde bereits in einer vorangegangenen MVR abgerechnet (Prüfschritt 780)"
+    ),
+    code!(
+        "AD5",
+        E_0406,
+        Ablehnung,
+        "Mit den Rücknahmepositionen werden nicht alle bereits bezahlten Konzessionsbeträge vollständig zurückgenommen (Prüfschritt 783)"
+    ),
+    code!(
+        "AD3",
+        E_0406,
+        Ablehnung,
+        "Es wird die falsche Konzessionsabgabe für das Kalenderjahr abgerechnet (Prüfschritt 785)"
+    ),
+    code!(
+        "AD7",
+        E_0406,
+        Ablehnung,
+        "Die Konzessionsabgabe wird falsch abgerechnet (Prüfschritt 786)"
+    ),
+    code!(
+        "AD8",
+        E_0406,
+        Ablehnung,
+        "Konzessionsabgabe wird doppelt abgerechnet (Prüfschritt 787)"
+    ),
+    code!(
+        "AE5",
+        E_0406,
+        Ablehnung,
+        "Der LF lehnt die Rechnung ab, da die Summe der Mengen nicht zum Lieferschein passt (Prüfschritt 790)"
+    ),
+    code!(
+        "AD4",
+        E_0406,
+        Ablehnung,
+        "Die Energiemenge der Resultierenden passt nicht zum Lieferschein (Prüfschritt 793)"
+    ),
+    code!(
+        "AD9",
+        E_0406,
+        Ablehnung,
+        "Die saldierte Energiemenge der Resultierenden passen nicht zum Lieferschein (Prüfschritt 794)"
+    ),
+    code!(
+        "A78",
+        E_0406,
+        Ablehnung,
+        "Erwartete Artikel-ID in der Rechnung nicht vorhanden (Prüfschritt 805)"
+    ),
+    code!(
+        "AD2",
+        E_0406,
+        Ablehnung,
+        "Die Netzentgelte unter Berücksichtigung der pauschalen Netzentgeltreduzierung nach §14a EnWG sind nicht richtig berechnet (Prüfschritt 810)"
+    ),
+    code!(
+        "A66",
+        E_0406,
+        Ablehnung,
+        "Genannte Besteuerungsgrundlage passt nicht zu der Summe der Einzelpositionen des Steuersatzes (Prüfschritt 815)"
+    ),
+    code!(
+        "AC3",
+        E_0406,
+        Ablehnung,
+        "Die Summe der vorausbezahlten Beträge mit diesem Steuersatz entspricht nicht dem in dieser Rechnung angegebenen vorausbezahlten Betrag mit diesem Steuersatz (Prüfschritt 817)"
+    ),
+    code!(
+        "AC4",
+        E_0406,
+        Ablehnung,
+        "Summe der Steuern der Rechnung entspricht nicht der Summe der Steuern der vorausbezahlten Rechnungen (Prüfschritt 818)"
+    ),
+    code!(
+        "A67",
+        E_0406,
+        Ablehnung,
+        "Die Summe der vorausbezahlten Beträge mit diesem Steuersatz entspricht nicht dem in dieser Rechnung angegebenen vorausbezahlten Betrag mit diesem Steuersatz (Prüfschritt 820)"
+    ),
+    code!(
+        "A68",
+        E_0406,
+        Ablehnung,
+        "Summe der Steuern entspricht nicht der Summe der vorausbezahlten Steuern aus den referenzierten Rechnungen (Prüfschritt 825)"
+    ),
+    code!(
+        "A69",
+        E_0406,
+        Ablehnung,
+        "Summe aller Rechnungspositionen (Netto) dieser Rechnung, denen dieser Steuersatz zugeordnet ist, multipliziert mit diesem Steuersatz entspricht nicht der Angabe des Steuerbetrages für diesen Steuersatz (Prüfschritt 830)"
+    ),
+    code!(
+        "A70",
+        E_0406,
+        Ablehnung,
+        "Rechnungsbetrag (Besteuerungsgrundlage inklusive Steuerbetrag) der Summe ist nicht korrekt (Prüfschritt 900)"
+    ),
+    code!(
+        "A71",
+        E_0406,
+        Ablehnung,
+        "Fälliger Betrag ist nicht korrekt (Prüfschritt 905)"
+    ),
+    code!(
+        "A72",
+        E_0406,
+        Ablehnung,
+        "Summe des Gemeinderabatts ist nicht korrekt (Prüfschritt 910)"
+    ),
+    code!(
+        "AC5",
+        E_0406,
+        Ablehnung,
+        "Für den Abrechnungszeitraum der Rechnung (JVR, ZVR, ABR) sind nicht alle zuvor bezahlten Abschlagsrechnungen enthalten (Prüfschritt 922)"
+    ),
+    code!(
+        "A74",
+        E_0406,
+        Ablehnung,
+        "Referenzen auf zuvor bezahlte Abschlagsrechnungen fehlen (Prüfschritt 925)"
+    ),
+    code!(
+        "A73",
+        E_0406,
+        Ablehnung,
+        "Ausgewiesener vorausgezahlter Betrag ist nicht korrekt (Prüfschritt 927)"
+    ),
+    code!(
+        "A76",
+        E_0406,
+        Ablehnung,
+        "Mindestens eine Abschlagsrechnung, die in dieser Rechnung berücksichtig wurde, wurde vom LF abgelehnt oder nicht beantwortet. Angeforderte, aber nicht beglichene Abschlagsrechnungen sind vom NB zu stornieren (Prüfschritt 930)"
+    ),
+    code!(
+        "A75",
+        E_0406,
+        Ablehnung,
+        "Mindestens eine referenzierte Abschlagsrechnung ist bereits verrechnet worden (Prüfschritt 935)"
+    ),
+    code!(
+        "A96",
+        E_0406,
+        Ablehnung,
+        "Sonstiger Fehler in den Summenteil (Prüfschritt 940)",
         bemerkung
     ),
 ];
@@ -2444,6 +3173,561 @@ pub const E_1001_CODES: &[AntwortCode] = &[
         "MSB hat Durchführung der Sperrung und Entsperrung durch NB zugestimmt (Prüfschritt 40)"
     ),
 ];
+
+// ── E_0470 / E_0497 / E_0468 and Gas — the NB's Sperrprozess answers ─────────
+
+/// `E_0470` — „Sperrauftrag prüfen", the NB's check of the LF's Sperrauftrag
+/// 17115 (EBD 4.3 Kap. 6.12.1, S. 239–242). The answer is ORDRSP 19116
+/// (Zustimmung) or 19117 (Ablehnung) under `BGM+Z51`, `SG2 AJT` DE 1082 „EBD
+/// Nr. E_0470" (ORDRSP AHB 1.1b Kap. 4.3.1).
+pub const EBD_SPERRAUFTRAG_NB: &str = "E_0470";
+const E_0470: Option<&'static str> = Some(EBD_SPERRAUFTRAG_NB);
+
+/// `E_0470` — `SG2 FTX+AAP` is Muss beside `A05` and `A99`; `A09` announces
+/// the individual costs the same message carries.
+pub const E_0470_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_0470,
+        Ablehnung,
+        "Marktlokation ist bereits gesperrt (Prüfschritt 10)"
+    ),
+    code!(
+        "A02",
+        E_0470,
+        Ablehnung,
+        "An mindestens einer Messlokation ist ein anderer MSB zugeordnet als an der Marktlokation (Prüfschritt 40)"
+    ),
+    code!(
+        "A03",
+        E_0470,
+        Ablehnung,
+        "Marktlokation ist nicht in der Niederspannung (Prüfschritt 50)"
+    ),
+    code!(
+        "A04",
+        E_0470,
+        Ablehnung,
+        "Mindestens eine weitere verbrauchende Marktlokation ist von der Sperrung betroffen (Prüfschritt 65)"
+    ),
+    code!(
+        "A05",
+        E_0470,
+        Ablehnung,
+        "Verhinderungsgrund liegt vor (Prüfschritt 80)",
+        bemerkung
+    ),
+    code!(
+        "A06",
+        E_0470,
+        Ablehnung,
+        "Fristverletzung bei einem termingebundenen Sperrauftrag (Prüfschritt 100)"
+    ),
+    code!(
+        "A07",
+        E_0470,
+        Ablehnung,
+        "Fristverletzung bei einem nicht termingebundenen Sperrauftrag (Prüfschritt 110)"
+    ),
+    code!(
+        "A08",
+        E_0470,
+        Zustimmung,
+        "Sperrung wird über das elektronische Preisblatt abgebildet (Prüfschritt 130)"
+    ),
+    code!(
+        "A09",
+        E_0470,
+        Zustimmung,
+        "Die individuellen Sperrkosten werden in der Nachricht ausgetauscht (Prüfschritt 130)"
+    ),
+    code!(
+        "A10",
+        E_0470,
+        Ablehnung,
+        "Sperrauftrag für Marktlokation liegt bereits vor (Prüfschritt 20)"
+    ),
+    code!(
+        "A11",
+        E_0470,
+        Ablehnung,
+        "Zukünftiger bestätigter Lieferbeginn liegt gegenüber anderem Lieferanten bereits vor (Prüfschritt 30)"
+    ),
+    code!(
+        "A12",
+        E_0470,
+        Ablehnung,
+        "Im Ausführungszeitraum liegt bereits ein bestätigter Lieferbeginn gegenüber dem beauftragenden LF vor (Prüfschritt 70)"
+    ),
+    code!(
+        "A99",
+        E_0470,
+        Ablehnung,
+        "Sonstiges (Prüfschritt 120)",
+        bemerkung
+    ),
+];
+
+/// `E_1000` — the Gas counterpart of [`EBD_SPERRAUFTRAG_NB`] (EBD 4.3 Kap.
+/// 18.2.1, S. 810–813).
+pub const EBD_SPERRAUFTRAG_NB_GAS: &str = "E_1000";
+const E_1000: Option<&'static str> = Some(EBD_SPERRAUFTRAG_NB_GAS);
+
+/// `E_1000` — the codes of `E_0470` with the Gas wording of `A02`–`A04`.
+pub const E_1000_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_1000,
+        Ablehnung,
+        "Marktlokation ist bereits gesperrt (Prüfschritt 10)"
+    ),
+    code!(
+        "A02",
+        E_1000,
+        Ablehnung,
+        "Keine 1:1-Beziehung zwischen Marktlokation und Messlokation (Prüfschritt 40)"
+    ),
+    code!(
+        "A03",
+        E_1000,
+        Ablehnung,
+        "Marktlokation wird nicht auf Basis von Grund- und Arbeitspreis abgerechnet (Prüfschritt 50)"
+    ),
+    code!(
+        "A04",
+        E_1000,
+        Ablehnung,
+        "Mindestens eine weitere Marktlokation ist von der Sperrung betroffen (Prüfschritt 60)"
+    ),
+    code!(
+        "A05",
+        E_1000,
+        Ablehnung,
+        "Verhinderungsgrund liegt vor (Prüfschritt 80)",
+        bemerkung
+    ),
+    code!(
+        "A06",
+        E_1000,
+        Ablehnung,
+        "Fristverletzung bei einem termingebundenen Sperrauftrag (Prüfschritt 100)"
+    ),
+    code!(
+        "A07",
+        E_1000,
+        Ablehnung,
+        "Fristverletzung bei einem nicht termingebundenen Sperrauftrag (Prüfschritt 110)"
+    ),
+    code!(
+        "A08",
+        E_1000,
+        Zustimmung,
+        "Sperrung wird über das elektronische Preisblatt abgebildet (Prüfschritt 130)"
+    ),
+    code!(
+        "A09",
+        E_1000,
+        Zustimmung,
+        "Die individuellen Sperrkosten werden in der Nachricht ausgetauscht (Prüfschritt 130)"
+    ),
+    code!(
+        "A10",
+        E_1000,
+        Ablehnung,
+        "Sperrauftrag für Marktlokation liegt bereits vor (Prüfschritt 20)"
+    ),
+    code!(
+        "A11",
+        E_1000,
+        Ablehnung,
+        "Zukünftiger bestätigter Lieferbeginn liegt gegenüber anderem Lieferanten bereits vor (Prüfschritt 30)"
+    ),
+    code!(
+        "A12",
+        E_1000,
+        Ablehnung,
+        "Im Ausführungszeitraum liegt bereits ein bestätigter Lieferbeginn gegenüber dem beauftragenden LF vor (Prüfschritt 70)"
+    ),
+    code!(
+        "A99",
+        E_1000,
+        Ablehnung,
+        "Sonstiges (Prüfschritt 120)",
+        bemerkung
+    ),
+];
+
+/// `E_0497` — „Entsperrauftrag prüfen", the NB's check of the LF's
+/// Entsperrauftrag 17117 (EBD 4.3 Kap. 6.13.1, S. 247–248), answered under
+/// `BGM+Z52`.
+pub const EBD_ENTSPERRAUFTRAG_NB: &str = "E_0497";
+const E_0497: Option<&'static str> = Some(EBD_ENTSPERRAUFTRAG_NB);
+
+/// `E_0497` — `A03` is the tree's one Zustimmung.
+pub const E_0497_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_0497,
+        Ablehnung,
+        "Marktlokation ist nicht gesperrt (Prüfschritt 3)"
+    ),
+    code!("A03", E_0497, Zustimmung, "Zustimmung (Prüfschritt 5)"),
+    code!(
+        "A04",
+        E_0497,
+        Ablehnung,
+        "Entsperrauftrag für die Marktlokation liegt bereits vor (Prüfschritt 4)"
+    ),
+    code!(
+        "A05",
+        E_0497,
+        Ablehnung,
+        "Marktlokation wurde nicht über den UC (Unterbrechung der Anschlussnutzung (Sperren) auf Anweisung des LF) gesperrt (Prüfschritt 1)"
+    ),
+    code!(
+        "A06",
+        E_0497,
+        Ablehnung,
+        "Wiederinbetriebnahme wäre technisch nicht möglich (Prüfschritt 2)"
+    ),
+    code!(
+        "A99",
+        E_0497,
+        Ablehnung,
+        "Sonstiges (Prüfschritt 5)",
+        bemerkung
+    ),
+];
+
+/// `E_1004` — the Gas counterpart of [`EBD_ENTSPERRAUFTRAG_NB`] (EBD 4.3 Kap.
+/// 18.3.1, S. 818–819).
+pub const EBD_ENTSPERRAUFTRAG_NB_GAS: &str = "E_1004";
+const E_1004: Option<&'static str> = Some(EBD_ENTSPERRAUFTRAG_NB_GAS);
+
+/// `E_1004` — the Strom tree renumbered (Prüfschritte 10–50).
+pub const E_1004_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_1004,
+        Ablehnung,
+        "Marktlokation ist nicht gesperrt (Prüfschritt 30)"
+    ),
+    code!("A03", E_1004, Zustimmung, "Zustimmung (Prüfschritt 50)"),
+    code!(
+        "A04",
+        E_1004,
+        Ablehnung,
+        "Entsperrauftrag für die Marktlokation liegt bereits vor (Prüfschritt 40)"
+    ),
+    code!(
+        "A05",
+        E_1004,
+        Ablehnung,
+        "Marktlokation wurde nicht über den UC (Unterbrechung der Anschlussnutzung (Sperren) auf Anweisung des LF) gesperrt (Prüfschritt 10)"
+    ),
+    code!(
+        "A06",
+        E_1004,
+        Ablehnung,
+        "Wiederinbetriebnahme wäre technisch nicht möglich (Prüfschritt 20)"
+    ),
+    code!(
+        "A99",
+        E_1004,
+        Ablehnung,
+        "Sonstiges (Prüfschritt 50)",
+        bemerkung
+    ),
+];
+
+/// `E_0468` — „Stornierung prüfen", the NB's check of the LF's Stornierung
+/// 39000 (EBD 4.3 Kap. 6.14.1, S. 250–251). The answer is ORDRSP 19128
+/// (Zustimmung) or 19129 (Ablehnung) — ORDRSP AHB 1.1b Kap. 4.3.2.
+pub const EBD_STORNIERUNG_SPERRAUFTRAG_NB: &str = "E_0468";
+const E_0468: Option<&'static str> = Some(EBD_STORNIERUNG_SPERRAUFTRAG_NB);
+
+/// `E_0468` — `A01`/`A02` answer the Stornierung of an Entsperrauftrag,
+/// `A03`–`A05` that of a Sperrauftrag, `A06` either one.
+pub const E_0468_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_0468,
+        Zustimmung,
+        "Entsperrauftrag ist storniert (Prüfschritt 3)"
+    ),
+    code!(
+        "A02",
+        E_0468,
+        Ablehnung,
+        "Stornierung des Entsperrauftrags nicht mehr möglich (Prüfschritt 3)"
+    ),
+    code!(
+        "A03",
+        E_0468,
+        Zustimmung,
+        "Sperrauftrag ist bis zum Vortag der Sperrung storniert (Prüfschritt 4)"
+    ),
+    code!(
+        "A04",
+        E_0468,
+        Zustimmung,
+        "Sperrauftrag ist am Tag der Sperrung storniert (Prüfschritt 5)"
+    ),
+    code!(
+        "A05",
+        E_0468,
+        Ablehnung,
+        "Stornierung des Sperrauftrags nicht mehr möglich (Prüfschritt 5)"
+    ),
+    code!(
+        "A06",
+        E_0468,
+        Ablehnung,
+        "Auftrag wurde bereits abgelehnt und kann nicht mehr storniert werden (Prüfschritt 1)"
+    ),
+];
+
+/// `E_1006` — the Gas counterpart of [`EBD_STORNIERUNG_SPERRAUFTRAG_NB`]
+/// (EBD 4.3 Kap. 18.4.1, S. 821–822).
+pub const EBD_STORNIERUNG_SPERRAUFTRAG_NB_GAS: &str = "E_1006";
+const E_1006: Option<&'static str> = Some(EBD_STORNIERUNG_SPERRAUFTRAG_NB_GAS);
+
+/// `E_1006` — the Strom tree renumbered (Prüfschritte 10–50).
+pub const E_1006_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_1006,
+        Zustimmung,
+        "Entsperrauftrag ist storniert (Prüfschritt 30)"
+    ),
+    code!(
+        "A02",
+        E_1006,
+        Ablehnung,
+        "Stornierung des Entsperrauftrags nicht mehr möglich (Prüfschritt 30)"
+    ),
+    code!(
+        "A03",
+        E_1006,
+        Zustimmung,
+        "Sperrauftrag ist bis zum Vortag der Sperrung storniert (Prüfschritt 40)"
+    ),
+    code!(
+        "A04",
+        E_1006,
+        Zustimmung,
+        "Sperrauftrag ist am Tag der Sperrung storniert (Prüfschritt 50)"
+    ),
+    code!(
+        "A05",
+        E_1006,
+        Ablehnung,
+        "Stornierung des Sperrauftrags nicht mehr möglich (Prüfschritt 50)"
+    ),
+    code!(
+        "A06",
+        E_1006,
+        Ablehnung,
+        "Auftrag wurde bereits abgelehnt und kann nicht mehr storniert werden (Prüfschritt 10)"
+    ),
+];
+
+// ── E_0472 / E_0499 / E_0501 and Gas — the outcome the NB reports (IFTSTA 21039) ──
+
+/// `E_0472` — „Prüfen, ob Sperrauftrag erfolgreich", the NB's outcome of a
+/// Sperrung (EBD 4.3 Kap. 6.12.4, S. 244–246), `SG15 STS` DE 9013 of the IFTSTA
+/// 21039 (IFTSTA AHB 2.1 Kap. 7.2, S. 46–47).
+pub const EBD_SPERRUNG_ERFOLGREICH_NB: &str = "E_0472";
+const E_0472: Option<&'static str> = Some(EBD_SPERRUNG_ERFOLGREICH_NB);
+
+/// `E_0472` — `SG25 FTX+ACB` is Muss beside `A04`–`A06`.
+pub const E_0472_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_0472,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da ein rechtlicher Grund vor Ort erkannt wurde (Prüfschritt 1)"
+    ),
+    code!(
+        "A08",
+        E_0472,
+        Gescheitert,
+        "Der Anschlussnutzer wurde nicht angetroffen. Es gab keine Anzeichen dafür, dass dieser anwesend war (Prüfschritt 2)"
+    ),
+    code!(
+        "A02",
+        E_0472,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da eine aktive Zutrittsverweigerung vorlag (Prüfschritt 3)"
+    ),
+    code!(
+        "A03",
+        E_0472,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da eine passive Zutrittsverweigerung vorlag (Prüfschritt 4)"
+    ),
+    code!(
+        "A04",
+        E_0472,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da ein Verhinderungsgrund vorlag (Prüfschritt 5)",
+        bemerkung
+    ),
+    code!(
+        "A05",
+        E_0472,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da ein tatsächlicher Grund vorlag (Prüfschritt 6)",
+        bemerkung
+    ),
+    code!(
+        "A06",
+        E_0472,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da ein technischer Grund vorlag (Prüfschritt 7)",
+        bemerkung
+    ),
+    code!(
+        "A07",
+        E_0472,
+        Erfolgreich,
+        "Marktlokation wurde gesperrt (Prüfschritt 7)"
+    ),
+];
+
+/// `E_1003` — the Gas counterpart of [`EBD_SPERRUNG_ERFOLGREICH_NB`] (EBD 4.3
+/// Kap. 18.2.4, S. 815–817).
+pub const EBD_SPERRUNG_ERFOLGREICH_NB_GAS: &str = "E_1003";
+const E_1003: Option<&'static str> = Some(EBD_SPERRUNG_ERFOLGREICH_NB_GAS);
+
+/// `E_1003` — the codes of `E_0472`.
+pub const E_1003_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_1003,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da ein rechtlicher Grund vor Ort erkannt wurde (Prüfschritt 10)"
+    ),
+    code!(
+        "A08",
+        E_1003,
+        Gescheitert,
+        "Der Anschlussnutzer wurde nicht angetroffen. Es gab keine Anzeichen dafür, dass dieser anwesend war (Prüfschritt 20)"
+    ),
+    code!(
+        "A02",
+        E_1003,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da eine aktive Zutrittsverweigerung vorlag (Prüfschritt 30)"
+    ),
+    code!(
+        "A03",
+        E_1003,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da eine passive Zutrittsverweigerung vorlag (Prüfschritt 40)"
+    ),
+    code!(
+        "A04",
+        E_1003,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da ein Verhinderungsgrund vorlag (Prüfschritt 50)",
+        bemerkung
+    ),
+    code!(
+        "A05",
+        E_1003,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da ein tatsächlicher Grund vorlag (Prüfschritt 60)",
+        bemerkung
+    ),
+    code!(
+        "A06",
+        E_1003,
+        Gescheitert,
+        "Marktlokation wurde nicht gesperrt, da ein technischer Grund vorlag (Prüfschritt 70)",
+        bemerkung
+    ),
+    code!(
+        "A07",
+        E_1003,
+        Erfolgreich,
+        "Marktlokation wurde gesperrt (Prüfschritt 70)"
+    ),
+];
+
+/// `E_0499` — „Prüfen, ob Entsperrauftrag erfolgreich", the NB's outcome of an
+/// Entsperrung (EBD 4.3 Kap. 6.13.2, S. 249).
+pub const EBD_ENTSPERRUNG_ERFOLGREICH_NB: &str = "E_0499";
+const E_0499: Option<&'static str> = Some(EBD_ENTSPERRUNG_ERFOLGREICH_NB);
+
+/// `E_0499` — `A02` names why: „Die Gründe des Scheiterns sind zu
+/// übermitteln."
+pub const E_0499_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_0499,
+        Erfolgreich,
+        "Marktlokation ist entsperrt (Prüfschritt 1)"
+    ),
+    code!(
+        "A02",
+        E_0499,
+        Gescheitert,
+        "Marktlokation ist weiterhin gesperrt (Prüfschritt 1)",
+        bemerkung
+    ),
+];
+
+/// `E_1005` — the Gas counterpart of [`EBD_ENTSPERRUNG_ERFOLGREICH_NB`] (EBD
+/// 4.3 Kap. 18.3.2, S. 820).
+pub const EBD_ENTSPERRUNG_ERFOLGREICH_NB_GAS: &str = "E_1005";
+const E_1005: Option<&'static str> = Some(EBD_ENTSPERRUNG_ERFOLGREICH_NB_GAS);
+
+/// `E_1005` — the codes of `E_0499`.
+pub const E_1005_CODES: &[AntwortCode] = &[
+    code!(
+        "A01",
+        E_1005,
+        Erfolgreich,
+        "Marktlokation ist entsperrt (Prüfschritt 10)"
+    ),
+    code!(
+        "A02",
+        E_1005,
+        Gescheitert,
+        "Marktlokation ist weiterhin gesperrt (Prüfschritt 10)",
+        bemerkung
+    ),
+];
+
+/// `E_0501` — „Ablehnung prüfen, ggf. Clearing durchführen": the NB shares the
+/// MSB's view that no Sperrung may take place (EBD 4.3 Kap. 6.12.3, S. 244).
+pub const EBD_ABLEHNUNG_DES_MSB_NB: &str = "E_0501";
+const E_0501: Option<&'static str> = Some(EBD_ABLEHNUNG_DES_MSB_NB);
+
+/// `E_0501` — the tree prints no wording of its own beside `A01`, only that
+/// the MSB's reason goes to the LF.
+pub const E_0501_CODES: &[AntwortCode] = &[code!(
+    "A01",
+    E_0501,
+    Ablehnung,
+    "Keine Sperrung nach Ansicht des MSB, der Antwortgrund des MSB wird mitgeteilt (Prüfschritt 10)",
+    bemerkung
+)];
+
+/// `E_1002` — the Gas counterpart of [`EBD_ABLEHNUNG_DES_MSB_NB`] (EBD 4.3 Kap.
+/// 18.2.3, S. 815).
+pub const EBD_ABLEHNUNG_DES_MSB_NB_GAS: &str = "E_1002";
+const E_1002: Option<&'static str> = Some(EBD_ABLEHNUNG_DES_MSB_NB_GAS);
+
+/// `E_1002` — the code of `E_0501`.
+pub const E_1002_CODES: &[AntwortCode] = &[code!(
+    "A01",
+    E_1002,
+    Ablehnung,
+    "Keine Sperrung nach Ansicht des MSB, der Antwortgrund des MSB wird mitgeteilt (Prüfschritt 10)",
+    bemerkung
+)];
 
 // ── E_0442 — Geschäftsdatenanfrage zu Werten (17102 → ORDRSP 19102) ─────────
 
@@ -4089,8 +5373,6 @@ pub const E_0250_CODES: &[AntwortCode] = &[
 // substance: an ESA has no Preisblatt (its prices come from the accepted QUOTES
 // 15003), while a Preisblatt-B invoice is checked against the PRICAT 27002 the
 // MSB transmitted, where the sheet is called „Preisblatt Technik".
-//
-// `codes_verfuegbar` is `true` for these four quartets: the codes are here.
 
 /// The Artikel-ID an MSB bills when it could **not** perform the ordered
 /// Leistung — `E_0270`/`E_0273` Prüfschritte 300/310.
@@ -8262,6 +9544,18 @@ pub const CODELISTEN: &[(&str, &[AntwortCode])] = &[
     (EBD_GDA_STAMMDATEN_MSB_GAS, E_3004_CODES),
     (EBD_ANFRAGE_SPERRUNG_MSB, E_0488_CODES),
     (EBD_ANFRAGE_SPERRUNG_MSB_GAS, E_1001_CODES),
+    (EBD_SPERRAUFTRAG_NB, E_0470_CODES),
+    (EBD_SPERRAUFTRAG_NB_GAS, E_1000_CODES),
+    (EBD_ENTSPERRAUFTRAG_NB, E_0497_CODES),
+    (EBD_ENTSPERRAUFTRAG_NB_GAS, E_1004_CODES),
+    (EBD_STORNIERUNG_SPERRAUFTRAG_NB, E_0468_CODES),
+    (EBD_STORNIERUNG_SPERRAUFTRAG_NB_GAS, E_1006_CODES),
+    (EBD_SPERRUNG_ERFOLGREICH_NB, E_0472_CODES),
+    (EBD_SPERRUNG_ERFOLGREICH_NB_GAS, E_1003_CODES),
+    (EBD_ENTSPERRUNG_ERFOLGREICH_NB, E_0499_CODES),
+    (EBD_ENTSPERRUNG_ERFOLGREICH_NB_GAS, E_1005_CODES),
+    (EBD_ABLEHNUNG_DES_MSB_NB, E_0501_CODES),
+    (EBD_ABLEHNUNG_DES_MSB_NB_GAS, E_1002_CODES),
     (EBD_GDA_WERTE_MSB, E_0442_CODES),
     (EBD_ANFORDERUNG_WERT_NB, E_0219_CODES),
     (EBD_ANFORDERUNG_WERT_NB_MSB, E_0220_CODES),
@@ -8479,6 +9773,18 @@ pub const ABLEHNUNG_ONLY_TREES: &[(&str, &str)] = &[
         EBD_REKLAMATION_DEFINITION_LF_VOM_MSB,
         "ORDRSP: every code refuses the Reklamation on 19123; a granted one is answered \
          by resending the Definition (EBD 4.3 Kap. 6.45.1)",
+    ),
+    (
+        EBD_ABLEHNUNG_DES_MSB_NB,
+        "IFTSTA 21039: the tree has one exit, the MSB's refusal passed on to the LF; an \
+         MSB that agrees leads to the visit, which E_0472 reports (EBD 4.3 Kap. 6.12.3, \
+         S. 244)",
+    ),
+    (
+        EBD_ABLEHNUNG_DES_MSB_NB_GAS,
+        "IFTSTA 21039: the tree has one exit, the MSB's refusal passed on to the LF; an \
+         MSB that agrees leads to the visit, which E_1003 reports (EBD 4.3 Kap. 18.2.3, \
+         S. 815)",
     ),
     (
         EBD_GDA_WERTE_MSB,
@@ -8804,20 +10110,6 @@ pub struct RechnungspruefungTrees {
     /// „Prüfen, ob Antwort auf Stornierung erforderlich" (REMADV 33001 / 33002
     /// / none at all).
     pub storno: &'static str,
-    /// `true` when [`CODELISTEN`] carries the `rechnung` tree's codes, so an
-    /// answer under it can actually be resolved.
-    ///
-    /// The alternative to checking this is emitting a code the named tree does
-    /// not publish, which is a non-conformant answer rather than an
-    /// approximate one — `A70` is `E_0406` Prüfschritt 900 and means nothing
-    /// in `E_0210`.
-    ///
-    /// It says the **codes** are here, not that a walk produces them. Carrying
-    /// a Codeliste lets an inbound answer be understood; deciding one needs the
-    /// Prüfschritte, and [`crate::rechnung::familie_fuer`] is where that is
-    /// reported. `every_quartet_states_whether_its_codes_are_carried` derives
-    /// this flag from [`CODELISTEN`] so it cannot drift from the catalogue.
-    pub codes_verfuegbar: bool,
 }
 
 /// What the MSB is billing on PID 31009.
@@ -8896,21 +10188,18 @@ pub const fn rechnungspruefung(
     }
     match (pid, empfaenger, gegenstand) {
         // Netznutzungsabrechnung — the only Strom quartet whose codes this
-        // crate carries beyond the ESA one, and only in part
-        // (see [`E_0406_CODES`]).
+        // crate carries beyond the ESA one (see [`E_0406_CODES`]).
         (31_001 | 31_002, _, _) => Some(RechnungspruefungTrees {
             rechnung: EBD_NETZNUTZUNGSRECHNUNG,
             nicht_zahlungsavis: Some(EBD_NNA_NICHT_ZAHLUNGSAVIS),
             erneut: Some("E_0407"),
             storno: "E_0459",
-            codes_verfuegbar: true,
         }),
         (31_005 | 31_006, R::LieferantOderMsb, _) => Some(RechnungspruefungTrees {
             rechnung: EBD_MMM_RECHNUNG,
             nicht_zahlungsavis: None,
             erneut: None,
             storno: "E_0804",
-            codes_verfuegbar: true,
         }),
         // Abrechnung einer für den ESA erbrachten Leistung (WiM Teil 2 Kap. 4.5).
         (31_009, R::Esa, _) => Some(RechnungspruefungTrees {
@@ -8918,7 +10207,6 @@ pub const fn rechnungspruefung(
             nicht_zahlungsavis: Some(EBD_ESA_NICHT_ZAHLUNGSAVIS),
             erneut: Some(EBD_ESA_RECHNUNG_ERNEUT),
             storno: EBD_ESA_STORNO_RECHNUNG,
-            codes_verfuegbar: true,
         }),
         // Rechnung Messstellenbetrieb mit iMS gegenüber dem NB (WiM Teil 1 Kap. 6).
         (31_009, R::Netzbetreiber, MsbRechnungsgegenstand::Messstellenbetrieb) => {
@@ -8927,7 +10215,6 @@ pub const fn rechnungspruefung(
                 nicht_zahlungsavis: Some(EBD_MSB_NICHT_ZAHLUNGSAVIS_NB),
                 erneut: Some(EBD_MSB_RECHNUNG_ERNEUT_NB),
                 storno: EBD_MSB_STORNO_NB,
-                codes_verfuegbar: true,
             })
         }
         // Abrechnung Leistungen des Preisblatts B zwischen MSB und NB
@@ -8938,7 +10225,6 @@ pub const fn rechnungspruefung(
                 nicht_zahlungsavis: Some(EBD_PREISBLATT_B_NICHT_ZAHLUNGSAVIS_NB),
                 erneut: Some(EBD_PREISBLATT_B_RECHNUNG_ERNEUT_NB),
                 storno: EBD_PREISBLATT_B_STORNO_NB,
-                codes_verfuegbar: true,
             })
         }
         // Abrechnung Messstellenbetrieb gegenüber dem LF (WiM Teil 1 Kap. 3.6.3.8).
@@ -8953,7 +10239,6 @@ pub const fn rechnungspruefung(
                 nicht_zahlungsavis: Some("E_0211"),
                 erneut: None,
                 storno: EBD_MSB_STORNO_LF,
-                codes_verfuegbar: true,
             })
         }
         // Abrechnung Leistungen des Preisblatts B zwischen MSB und LF
@@ -8964,7 +10249,6 @@ pub const fn rechnungspruefung(
                 nicht_zahlungsavis: Some(EBD_PREISBLATT_B_NICHT_ZAHLUNGSAVIS_LF),
                 erneut: Some(EBD_PREISBLATT_B_RECHNUNG_ERNEUT_LF),
                 storno: EBD_PREISBLATT_B_STORNO_LF,
-                codes_verfuegbar: true,
             })
         }
         // Abrechnung von Dienstleistungen im Messwesen (WiM Teil 1 Kap. 3.7).
@@ -8973,7 +10257,6 @@ pub const fn rechnungspruefung(
             nicht_zahlungsavis: Some("E_0260"),
             erneut: None,
             storno: EBD_WIM_SERVICE_CANCELLATION,
-            codes_verfuegbar: true,
         }),
         _ => None,
     }
@@ -9059,12 +10342,17 @@ pub fn codes_im_cluster(
     ebd: &str,
     cluster: Cluster,
 ) -> impl Iterator<Item = &'static AntwortCode> + use<> {
+    codes_von(ebd).iter().filter(move |c| c.cluster == cluster)
+}
+
+/// Every code `ebd` publishes, in the catalogue's order; empty when the tree is
+/// not in [`CODELISTEN`].
+#[must_use]
+pub fn codes_von(ebd: &str) -> &'static [AntwortCode] {
     CODELISTEN
         .iter()
         .find(|(id, _)| *id == ebd)
         .map_or(&[][..], |(_, codes)| *codes)
-        .iter()
-        .filter(move |c| c.cluster == cluster)
 }
 
 #[cfg(test)]
@@ -9350,16 +10638,11 @@ mod tests {
         assert_eq!(codes_im_cluster("E_9999", Cluster::Ablehnung).count(), 0);
     }
 
-    /// `codes_verfuegbar` must be derived from the catalogue, not asserted
-    /// beside it.
-    ///
-    /// It exists so a caller does not answer under a tree whose alphabet mako
-    /// does not carry. A hand-set `false` beside a catalogue that *does* carry
-    /// the tree costs a capability silently; a hand-set `true` beside one that
-    /// does not is the non-conformant answer the field was added to prevent.
-    /// Neither is possible while this holds.
+    /// Every invoice tree a Use-Case names has its codes in [`CODELISTEN`]: an
+    /// answer under a tree without them cannot be resolved, and a code of
+    /// another tree is a non-conformant answer.
     #[test]
-    fn every_quartet_states_whether_its_codes_are_carried() {
+    fn every_invoice_tree_carries_its_codes() {
         use mako_fristen::vorlauf::RechnungEmpfaenger as R;
         let carried = |tree: &str| {
             CODELISTEN
@@ -9381,12 +10664,10 @@ mod tests {
                     ) else {
                         continue;
                     };
-                    assert_eq!(
-                        trees.codes_verfuegbar,
+                    assert!(
                         carried(trees.rechnung),
-                        "{pid}/{empfaenger:?}/{gegenstand:?}: {} is {}carried",
-                        trees.rechnung,
-                        if carried(trees.rechnung) { "" } else { "not " }
+                        "{pid}/{empfaenger:?}/{gegenstand:?}: {} has no codes",
+                        trees.rechnung
                     );
                 }
             }
@@ -9668,35 +10949,6 @@ mod tests {
         assert_eq!(with_note(E_0261_CODES), ["A99"].into_iter().collect());
     }
 
-    /// `codes_verfuegbar` must not lie: it is what stops a caller emitting a
-    /// code the named tree does not publish.
-    #[test]
-    fn the_code_availability_flag_matches_the_catalogue() {
-        use mako_fristen::vorlauf::RechnungEmpfaenger as R;
-        for pid in [31_001u32, 31_002, 31_003, 31_005, 31_006, 31_009] {
-            for empf in [R::Esa, R::Netzbetreiber, R::LieferantOderMsb] {
-                for geg in [
-                    MsbRechnungsgegenstand::Messstellenbetrieb,
-                    MsbRechnungsgegenstand::PreisblattB,
-                ] {
-                    let Some(t) =
-                        rechnungspruefung(Some(mako_fristen::Sparte::Strom), pid, empf, geg)
-                    else {
-                        continue;
-                    };
-                    let carried = CODELISTEN.iter().any(|(id, _)| *id == t.rechnung);
-                    assert_eq!(
-                        t.codes_verfuegbar,
-                        carried,
-                        "{pid}/{empf:?}/{geg:?}: {} is{} in CODELISTEN",
-                        t.rechnung,
-                        if carried { "" } else { " not" }
-                    );
-                }
-            }
-        }
-    }
-
     /// Every Codeliste must offer **both sides of whichever axis it uses** — a
     /// tree with one cluster cannot answer its process.
     ///
@@ -9705,7 +10957,8 @@ mod tests {
     /// and a Vorprüfung named in [`VORPRUEFUNG_TREES`] hands a surviving message
     /// to the tree that holds its Zustimmung.
     ///
-    /// A tree may not mix axes: `E_0595` is „Änderung der Daten" throughout and
+    /// A tree may not mix axes: `E_0595` is „Änderung der Daten" throughout, the
+    /// four outcome trees of the Sperrprozess report erfolgreich/gescheitert, and
     /// every other tree is Zustimmung/Ablehnung. One code from the wrong pair
     /// would make „which PID does this ride" unanswerable.
     #[test]
@@ -9715,10 +10968,28 @@ mod tests {
             let auf_datenachse = codes
                 .iter()
                 .any(|c| c.sendet_stammdatenaenderung().is_some());
-            assert!(
-                auf_zustimmungsachse != auf_datenachse,
-                "{ebd} mixes the Zustimmung/Ablehnung axis with the Datenänderung one"
+            let auf_ergebnisachse = codes
+                .iter()
+                .any(|c| matches!(c.cluster, Cluster::Erfolgreich | Cluster::Gescheitert));
+            assert_eq!(
+                [auf_zustimmungsachse, auf_datenachse, auf_ergebnisachse]
+                    .into_iter()
+                    .filter(|a| *a)
+                    .count(),
+                1,
+                "{ebd} is on no axis or mixes two: agreement, Datenänderung, outcome"
             );
+
+            if auf_ergebnisachse {
+                for want in [Cluster::Erfolgreich, Cluster::Gescheitert] {
+                    assert!(
+                        codes.iter().any(|c| c.cluster == want),
+                        "{ebd} has no code under „{}\u{201c}",
+                        want.label()
+                    );
+                }
+                continue;
+            }
 
             if auf_datenachse {
                 for want in [true, false] {

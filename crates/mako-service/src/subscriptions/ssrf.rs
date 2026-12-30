@@ -70,36 +70,63 @@ pub fn allowed(ip: IpAddr, allow_loopback: bool) -> bool {
     (allow_loopback && ip.is_loopback()) || is_globally_routable(ip)
 }
 
-/// Anything not plainly a public unicast address is refused, including the
-/// IPv4-mapped IPv6 forms of private ranges, the usual way such a filter is
-/// bypassed.
+/// IPv4 blocks no delivery may reach: the IANA IPv4 Special-Purpose Address
+/// Registry's not globally reachable entries, the deprecated 6to4 relay
+/// anycast and multicast.
+const REFUSED_V4: &[([u8; 4], u32)] = &[
+    ([0, 0, 0, 0], 8),
+    ([10, 0, 0, 0], 8),
+    ([100, 64, 0, 0], 10),
+    ([127, 0, 0, 0], 8),
+    ([169, 254, 0, 0], 16),
+    ([172, 16, 0, 0], 12),
+    ([192, 0, 0, 0], 24),
+    ([192, 0, 2, 0], 24),
+    ([192, 88, 99, 0], 24),
+    ([192, 168, 0, 0], 16),
+    ([198, 18, 0, 0], 15),
+    ([198, 51, 100, 0], 24),
+    ([203, 0, 113, 0], 24),
+    // 224.0.0.0/4 multicast and 240.0.0.0/4 reserved, broadcast included.
+    ([224, 0, 0, 0], 3),
+];
+
+/// Blocks inside global unicast (`2000::/3`) that are not ordinary hosts: the
+/// IETF protocol assignments with Teredo, documentation, and 6to4, which
+/// carries an IPv4 address of the caller's choosing.
+const REFUSED_V6: &[([u16; 2], u32)] = &[
+    ([0x2001, 0], 23),
+    ([0x2001, 0x0db8], 32),
+    ([0x2002, 0], 16),
+    ([0x3fff, 0], 20),
+];
+
+/// Anything not plainly a public unicast address is refused. IPv6 is admitted
+/// from `2000::/3` alone, so a unique-local, link-local, site-local or
+/// IPv4-compatible address needs no entry of its own; an IPv4-mapped address
+/// and one behind the NAT64 prefix `64:ff9b::/96` are judged by the IPv4
+/// address they carry.
 fn is_globally_routable(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            let o = v4.octets();
-            !(v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                // 100.64.0.0/10 carrier-grade NAT
-                || (o[0] == 100 && (64..128).contains(&o[1]))
-                // 0.0.0.0/8 "this network"
-                || o[0] == 0)
+            let bits = u32::from(v4);
+            !REFUSED_V4
+                .iter()
+                .any(|(net, len)| (bits ^ u32::from_be_bytes(*net)) >> (32 - len) == 0)
         }
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            let s = v6.segments();
+            let nat64 = s[..6] == [0x64, 0xff9b, 0, 0, 0, 0];
+            if nat64 || v6.to_ipv4_mapped().is_some() {
+                let v4 = std::net::Ipv4Addr::from(u32::from(s[6]) << 16 | u32::from(s[7]));
                 return is_globally_routable(IpAddr::V4(v4));
             }
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                // fc00::/7 unique-local
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                // fe80::/10 link-local
-                || (v6.segments()[0] & 0xffc0) == 0xfe80)
+            let head = (u32::from(s[0]) << 16) | u32::from(s[1]);
+            head >> 29 == 0b001
+                && !REFUSED_V6.iter().any(|(net, len)| {
+                    let net = (u32::from(net[0]) << 16) | u32::from(net[1]);
+                    (head ^ net) >> (32 - len) == 0
+                })
         }
     }
 }
@@ -156,19 +183,29 @@ impl reqwest::dns::Resolve for GuardedResolver {
 /// The client deliveries to API-registered endpoints go through: the
 /// resolved-address check, no redirects, a 10 s request timeout.
 ///
+/// The environment's `HTTPS_PROXY` is ignored: a proxy resolves the name
+/// itself, so the resolved-address check would never run. A deployment whose
+/// only way out is a proxy names it (`[subscriptions] proxy`), and that proxy
+/// then owns the address check.
+///
 /// # Panics
 ///
 /// Only if the TLS stack fails to initialise, which cannot happen with the
 /// workspace's `reqwest` features.
 #[must_use]
-pub fn guarded_client(allow_loopback: bool) -> reqwest::Client {
-    reqwest::Client::builder()
+pub fn guarded_client(allow_loopback: bool, proxy: Option<reqwest::Proxy>) -> reqwest::Client {
+    let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .connect_timeout(std::time::Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(std::sync::Arc::new(GuardedResolver { allow_loopback }))
-        .build()
-        .expect("reqwest guarded client: TLS initialisation is infallible")
+        .no_proxy();
+    match proxy {
+        // The resolver would judge the proxy's own, private address.
+        Some(proxy) => client.proxy(proxy),
+        None => client.dns_resolver(std::sync::Arc::new(GuardedResolver { allow_loopback })),
+    }
+    .build()
+    .expect("reqwest guarded client: TLS initialisation is infallible")
 }
 
 #[cfg(test)]
@@ -190,6 +227,82 @@ mod tests {
             assert!(check_url(url, false).is_err(), "{url}");
         }
         assert!(check_url("https://erp.example.com/events", false).is_ok());
+    }
+
+    /// The first and last address of every refused block, and the public
+    /// neighbours a wrong prefix length would swallow.
+    #[test]
+    fn every_special_purpose_range_is_refused() {
+        for ip in [
+            "0.0.0.0",
+            "0.255.255.255",
+            "10.0.0.0",
+            "10.255.255.255",
+            "100.64.0.0",
+            "100.127.255.255",
+            "127.0.0.1",
+            "127.255.255.255",
+            "169.254.169.254",
+            "172.16.0.0",
+            "172.31.255.255",
+            "192.0.0.0",
+            "192.0.0.255",
+            "192.0.2.1",
+            "192.88.99.1",
+            "192.168.0.0",
+            "192.168.255.255",
+            "198.18.0.0",
+            "198.19.255.255",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "239.255.255.255",
+            "240.0.0.0",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::10.0.0.5",
+            "::ffff:10.0.0.5",
+            "64:ff9b::a00:5",
+            "64:ff9b:1::1",
+            "100::1",
+            "2001::1",
+            "2001:1ff:ffff::1",
+            "2001:db8::1",
+            "2002:a00:5::1",
+            "3fff::1",
+            "3fff:fff::1",
+            "5f00::1",
+            "fc00::1",
+            "fdff::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+        ] {
+            assert!(!allowed(ip.parse().unwrap(), false), "{ip} is reachable");
+        }
+        for ip in [
+            "1.1.1.1",
+            "9.255.255.255",
+            "11.0.0.0",
+            "100.63.255.255",
+            "100.128.0.0",
+            "172.15.255.255",
+            "172.32.0.0",
+            "192.0.1.0",
+            "192.167.255.255",
+            "198.17.255.255",
+            "198.20.0.0",
+            "223.255.255.255",
+            "::ffff:1.1.1.1",
+            "64:ff9b::101:101",
+            "2001:200::1",
+            "2606:4700:4700::1111",
+            "2a00:1450::1",
+            "3fff:1000::1",
+        ] {
+            assert!(allowed(ip.parse().unwrap(), false), "{ip} is refused");
+        }
     }
 
     #[test]
@@ -223,7 +336,7 @@ mod tests {
                 .await
                 .is_ok()
         });
-        let err = guarded_client(false)
+        let err = guarded_client(false, None)
             .get(format!("http://localhost:{port}/"))
             .send()
             .await

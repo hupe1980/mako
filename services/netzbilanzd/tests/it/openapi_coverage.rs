@@ -99,7 +99,7 @@ fn concrete(template: &str) -> String {
 #[tokio::test]
 async fn every_documented_operation_is_served() {
     let peer = crate::router_builds::peer().await;
-    let mut cfg = crate::router_builds::mabis_config(&peer, "biko-bilateral");
+    let mut cfg = crate::router_builds::mabis_config(&peer);
     cfg.allow_insecure_no_auth = false;
     cfg.oidc = Some(serde_json::from_value(serde_json::json!({"mode": "demo"})).unwrap());
     let app = mako_service::build_for_test::<netzbilanzd::Netzbilanzd>(cfg)

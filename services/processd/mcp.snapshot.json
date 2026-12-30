@@ -1183,17 +1183,18 @@
               "type": "string"
             },
             "bedeutung": {
-              "description": "The BDEW's own wording of the cause, where the list publishes one\n(an Antwortcode in its Entscheidungsbaum); `None` otherwise — never a\nparaphrase.",
+              "description": "The BDEW's own wording of the cause, where the list publishes one\n(an Antwortcode in its Entscheidungsbaum, an APERAK's `ERC` code in the\nMIG); `None` otherwise — never a paraphrase.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "aktion": {
-              "description": "The tabulated action and what it says to do.",
+              "description": "The tabulated action.",
               "$ref": "#/$defs/Aktion"
             },
             "hinweis": {
+              "description": "What the table says to do, for a developer: the Desk words the step per\n`ursache_code` in the operator's language.",
               "type": "string"
             },
             "korrektur": {
@@ -2444,6 +2445,224 @@
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
+        "ApprovalReason": {
+          "description": "Why an entry needs a person.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/ApprovalReasonCode"
+            },
+            "params": {
+              "description": "The values the code's sentence names (`ebd`, `product`, `device`, …).",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            },
+            "finding": {
+              "description": "What the check found, in the service's own words: for „Details\", never\nthe headline.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "code",
+            "params"
+          ]
+        },
+        "ApprovalReasonCode": {
+          "description": "Why an entry needs a person, as a stable code. The sentence a person\nreads is the reader's own: the Desk holds one per code and language.",
+          "oneOf": [
+            {
+              "description": "The check confirms; `auto_accept` / `auto_respond` leaves the sending to a person.",
+              "type": "string",
+              "const": "accept_held"
+            },
+            {
+              "description": "The check refuses; `auto_reject` / `auto_respond` leaves the sending to a person.",
+              "type": "string",
+              "const": "refusal_held"
+            },
+            {
+              "description": "An affiliated supplier's request takes no faster path than another's (§ 20 Abs. 1 EnWG).",
+              "type": "string",
+              "const": "affiliate_held"
+            },
+            {
+              "description": "A Lieferantenwechsel on a Marktlokation whose Letztverbraucher is its own Netznutzer.",
+              "type": "string",
+              "const": "self_supplier_held"
+            },
+            {
+              "description": "An Ersatz-/Grundversorgung answer waits for its own opt-in.",
+              "type": "string",
+              "const": "fallback_supply_held"
+            },
+            {
+              "description": "The answer is decided and lacks a fact the message must state; `finding` names it.",
+              "type": "string",
+              "const": "answer_fact_missing"
+            },
+            {
+              "description": "The Bestätigung states Stammdaten of the Messlokation a person supplies.",
+              "type": "string",
+              "const": "device_master_data_required"
+            },
+            {
+              "description": "The Entscheidungsbaum `ebd` ends without an answer; `finding` is what it found.",
+              "type": "string",
+              "const": "check_undecided"
+            },
+            {
+              "description": "The Entscheidungsbaum asks the LFA again although an answer is on record.",
+              "type": "string",
+              "const": "inquiry_repeated"
+            },
+            {
+              "description": "The Entscheidungsbaum of an Abmeldung asks for an inquiry it does not publish.",
+              "type": "string",
+              "const": "inquiry_unexpected"
+            },
+            {
+              "description": "A REQOTE waits for a priced offer.",
+              "type": "string",
+              "const": "quote_requested"
+            },
+            {
+              "description": "Two Anmeldungen compete and their order of receipt is open.",
+              "type": "string",
+              "const": "application_receipt_order_unresolved"
+            },
+            {
+              "description": "The confirmed Tranche has no Tranchen-ID yet.",
+              "type": "string",
+              "const": "tranche_allocation_missing"
+            },
+            {
+              "description": "The Tranche and its share on the Zuordnungsbeginn are unknown.",
+              "type": "string",
+              "const": "tranche_assignment_unresolved"
+            },
+            {
+              "description": "The Tranchengröße of the Anmeldung is unknown.",
+              "type": "string",
+              "const": "tranche_percentage_unresolved"
+            },
+            {
+              "description": "One supplier holds several Tranchen, so its answer names none of them.",
+              "type": "string",
+              "const": "tranche_inquiry_ambiguous"
+            },
+            {
+              "description": "Every incumbent and share belongs in one joint Information.",
+              "type": "string",
+              "const": "tranche_notice_roster"
+            },
+            {
+              "description": "Another open Anmeldung competes for the Tranche.",
+              "type": "string",
+              "const": "tranche_competing_registration"
+            },
+            {
+              "description": "Several suppliers are assigned on the Zuordnungsbeginn.",
+              "type": "string",
+              "const": "supplier_assignment_ambiguous"
+            },
+            {
+              "description": "The incumbent's Lieferende is not established.",
+              "type": "string",
+              "const": "supplier_end_unresolved"
+            },
+            {
+              "description": "A Verpflichtungsanfrage without its Zuordnungsende.",
+              "type": "string",
+              "const": "assignment_end_missing"
+            },
+            {
+              "description": "Whether the gMSB takes over or the MSBA stays obliged.",
+              "type": "string",
+              "const": "default_operator_choice"
+            },
+            {
+              "description": "The message carries no Zuordnungsbeginn or -ende.",
+              "type": "string",
+              "const": "process_date_missing"
+            },
+            {
+              "description": "The message names no Messlokation; `device` is the meter number it does name.",
+              "type": "string",
+              "const": "meter_location_missing"
+            },
+            {
+              "description": "The MSB lifts its future Zuordnung, on `date`.",
+              "type": "string",
+              "const": "assignment_revocation"
+            },
+            {
+              "description": "The Ablehnung has to state a Kündigungsfrist nobody recorded.",
+              "type": "string",
+              "const": "notice_period_missing"
+            },
+            {
+              "description": "No Entscheidungsbaum answers this message automatically.",
+              "type": "string",
+              "const": "no_check_rule"
+            },
+            {
+              "description": "An ESA order that does not say whether it is an Abo or one-off.",
+              "type": "string",
+              "const": "order_mode_missing"
+            },
+            {
+              "description": "An ESA order that names no Bindungsfrist of the offer.",
+              "type": "string",
+              "const": "binding_period_missing"
+            },
+            {
+              "description": "`product` is not in the Codeliste der Konfigurationen Kapitel 4.6.",
+              "type": "string",
+              "const": "product_unknown"
+            },
+            {
+              "description": "Whether the installed meters deliver the values of `product` is not on record.",
+              "type": "string",
+              "const": "device_capability_unknown"
+            },
+            {
+              "description": "Whether this MSB offers `product` is not in its catalogue.",
+              "type": "string",
+              "const": "product_offer_unrecorded"
+            },
+            {
+              "description": "`product` is optional and offering it is the MSB's commercial decision.",
+              "type": "string",
+              "const": "product_optional"
+            },
+            {
+              "description": "Which MSB serves the location in the Leistungszeitraum is not on record.",
+              "type": "string",
+              "const": "operator_assignment_unknown"
+            },
+            {
+              "description": "An Abbestellung without its end date.",
+              "type": "string",
+              "const": "end_date_missing"
+            },
+            {
+              "description": "The start of the Abo being ended is unknown.",
+              "type": "string",
+              "const": "subscription_start_unknown"
+            },
+            {
+              "description": "An ESA Werteanfrage passes every check and waits for a priced offer.",
+              "type": "string",
+              "const": "value_offer_due"
+            }
+          ]
+        },
         "TrancheReview": {
           "description": "The dated evidence for the GPKE Geschäftsvorfall 3 Information.",
           "type": "object",
@@ -2722,8 +2941,8 @@
           ]
         },
         "grund": {
-          "description": "Why the entry needs a person, with the Antwortfrist it runs against.",
-          "type": "string"
+          "description": "Why the entry needs a person. The Frist it runs against is `expires_at`.",
+          "$ref": "#/$defs/ApprovalReason"
         },
         "tranche_review": {
           "description": "Original application and NB roster requiring manual market clarification.",
@@ -3438,6 +3657,442 @@
     "outputSchema": null
   },
   {
+    "name": "list_feldauftraege",
+    "_meta": {
+      "x-mcp": {
+        "level": "read"
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "offen": {
+          "type": "boolean",
+          "description": "`true`: open orders, `false`: closed ones"
+        },
+        "schritt": {
+          "type": "string",
+          "description": "Orders that wait for this step",
+          "enum": [
+            "planen",
+            "besuch",
+            "melden",
+            "klaeren"
+          ]
+        },
+        "zu_tun": {
+          "type": "boolean",
+          "description": "`true`: only orders that wait for a person here — every step but `besuch`"
+        },
+        "rolle": {
+          "type": "string",
+          "description": "Only one of the caller's Marktrollen",
+          "enum": [
+            "NB",
+            "MSB"
+          ]
+        },
+        "art": {
+          "type": "string",
+          "description": "One kind of work",
+          "enum": [
+            "zaehlereinbau",
+            "zaehlerwechsel",
+            "imsys_einbau",
+            "inbetriebsetzung",
+            "technikaenderung"
+          ]
+        },
+        "external_ref": {
+          "type": "string",
+          "description": "The order that carries this reference of the workforce tool"
+        },
+        "lokation": {
+          "type": "string",
+          "description": "One MaLo-ID or MeLo-ID"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "int64",
+          "description": "1–1000; 100 when absent"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "description": "A page of orders.",
+      "required": [
+        "auftraege",
+        "saturated"
+      ],
+      "properties": {
+        "auftraege": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Feldauftrag"
+          }
+        },
+        "saturated": {
+          "type": "boolean",
+          "description": "More orders match than the page holds."
+        }
+      },
+      "$defs": {
+        "Feldauftrag": {
+          "type": "object",
+          "description": "One order as it stands: what every route answers with, and the `data` of\nevery `de.mako.feld.*` event.",
+          "required": [
+            "id",
+            "art",
+            "rolle",
+            "sparte",
+            "status",
+            "einsatzort",
+            "fenster",
+            "produkte",
+            "meldung",
+            "created_at"
+          ],
+          "properties": {
+            "abgeschlossen_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "description": "When the order was done, failed or was withdrawn."
+            },
+            "art": {
+              "$ref": "#/$defs/Art"
+            },
+            "auftragsreferenz": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The document number of the partner's order."
+            },
+            "beschreibung": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "What is to be done, in the words of whoever ordered it."
+            },
+            "besuch_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The day of the visit the result rests on."
+            },
+            "created_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "einsatzort": {
+              "$ref": "#/$defs/Einsatzort"
+            },
+            "ergebnis": {
+              "description": "The result as it was posted. `null` on an order closed at makod directly."
+            },
+            "ergebnis_nach_storno": {
+              "description": "A result that came in after the withdrawal. The work happened or was\ntried all the same; a person resolves it."
+            },
+            "external_ref": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The workforce tool's own reference, unique per tenant."
+            },
+            "fenster": {
+              "$ref": "#/$defs/Fenster"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "meldung": {
+              "$ref": "#/$defs/Meldung",
+              "description": "Where the report to the ordering market partner stands."
+            },
+            "meldung_fehler": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why makod refused the report."
+            },
+            "partner_mp_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Who ordered the work in the market."
+            },
+            "process_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid",
+              "description": "The makod process of a market order."
+            },
+            "produkte": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Produkt"
+              },
+              "description": "The Produkt-Codes of a market order."
+            },
+            "rolle": {
+              "$ref": "#/$defs/Rolle"
+            },
+            "schritt": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/Feldschritt",
+                  "description": "What the order waits for; `null` once nothing is left to do."
+                }
+              ]
+            },
+            "schritt_faellig_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "description": "Until when: the end of `letzter_arbeitstag` while the visit is not\nplanned, the end of the appointment once it is."
+            },
+            "sparte": {
+              "$ref": "#/$defs/Sparte"
+            },
+            "status": {
+              "$ref": "#/$defs/Status"
+            },
+            "storno_grund": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why the order was withdrawn."
+            },
+            "termin": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/Termin"
+                }
+              ]
+            }
+          }
+        },
+        "Termin": {
+          "type": "object",
+          "description": "The appointment with the customer.",
+          "required": [
+            "von",
+            "bis"
+          ],
+          "properties": {
+            "bis": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "von": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Status": {
+          "type": "string",
+          "description": "Where the order stands.",
+          "enum": [
+            "angelegt",
+            "vergeben",
+            "terminiert",
+            "erledigt",
+            "gescheitert",
+            "storniert"
+          ]
+        },
+        "Sparte": {
+          "type": "string",
+          "enum": [
+            "STROM",
+            "GAS"
+          ]
+        },
+        "Feldschritt": {
+          "type": "string",
+          "description": "What an order waits for.",
+          "enum": [
+            "planen",
+            "besuch",
+            "melden",
+            "klaeren"
+          ]
+        },
+        "Rolle": {
+          "type": "string",
+          "description": "The Marktrolle whose work this is. Only its callers see the order.",
+          "enum": [
+            "NB",
+            "MSB"
+          ]
+        },
+        "Produkt": {
+          "type": "object",
+          "description": "A Produkt-Code of the order and what it asks for.",
+          "required": [
+            "code"
+          ],
+          "properties": {
+            "bezeichnung": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The wording of the Codeliste der Konfigurationen, where mako holds it."
+            },
+            "code": {
+              "type": "string"
+            }
+          }
+        },
+        "Meldung": {
+          "type": "string",
+          "description": "Where the report to the ordering market partner stands.",
+          "enum": [
+            "keine",
+            "offen",
+            "unterwegs",
+            "zugestellt",
+            "abgewiesen"
+          ]
+        },
+        "Fenster": {
+          "type": "object",
+          "description": "The window and its last working day.",
+          "properties": {
+            "fruehestens_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date"
+            },
+            "letzter_arbeitstag": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date",
+              "description": "The last Monday to Friday of the window that is no public holiday in\nthe Land of the visit: plan by this day. `null` without a last day, or\nwhere the window holds no working day."
+            },
+            "quelle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "spaetestens_am": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date"
+            }
+          }
+        },
+        "Einsatzort": {
+          "type": "object",
+          "description": "Where the work is.",
+          "properties": {
+            "bundesland": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "ISO 3166-2:DE without `DE-` (`BY`). It decides the public holidays of\nthe visit; without it a holiday of any Land counts."
+            },
+            "geraetenummer": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The meter that hangs there today."
+            },
+            "malo_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "melo_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ort": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "plz": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "strasse": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Street and number."
+            },
+            "zugang": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "How to get in: whom to call, where the cabinet is."
+            }
+          },
+          "additionalProperties": false
+        },
+        "Art": {
+          "type": "string",
+          "description": "The kind of work; [`crate::feld::ergebnis::arten`] holds what each asks for.",
+          "enum": [
+            "zaehlereinbau",
+            "zaehlerwechsel",
+            "imsys_einbau",
+            "inbetriebsetzung",
+            "technikaenderung"
+          ]
+        }
+      }
+    }
+  },
+  {
     "name": "list_klaerfaelle",
     "_meta": {
       "x-mcp": {
@@ -3450,13 +4105,31 @@
     },
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "properties": {
         "originating_process_id": {
           "description": "Only this process’s original operator-decision case, including after closure.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "default": null
+        },
+        "partner_mp_id": {
+          "description": "Only the cases this partner's signals opened (its MP-ID).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ursache_code": {
+          "description": "Only the cases with this cause (`ursache_code`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "limit": {
           "description": "At most this many cases (default 50, at most 200).",
@@ -3465,7 +4138,16 @@
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "default": null
+        },
+        "nach": {
+          "description": "The `weiter` of the previous page.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "type": "object"
@@ -3551,17 +4233,18 @@
               "type": "string"
             },
             "bedeutung": {
-              "description": "The BDEW's own wording of the cause, where the list publishes one\n(an Antwortcode in its Entscheidungsbaum); `None` otherwise — never a\nparaphrase.",
+              "description": "The BDEW's own wording of the cause, where the list publishes one\n(an Antwortcode in its Entscheidungsbaum, an APERAK's `ERC` code in the\nMIG); `None` otherwise — never a paraphrase.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "aktion": {
-              "description": "The tabulated action and what it says to do.",
+              "description": "The tabulated action.",
               "$ref": "#/$defs/Aktion"
             },
             "hinweis": {
+              "description": "What the table says to do, for a developer: the Desk words the step per\n`ursache_code` in the operator's language.",
               "type": "string"
             },
             "korrektur": {
@@ -3849,29 +4532,75 @@
             "befehl",
             "erlaubt"
           ]
+        },
+        "Fallgruppe": {
+          "description": "The open cases of one partner with one cause.",
+          "type": "object",
+          "properties": {
+            "partner_mp_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ursache_code": {
+              "type": "string"
+            },
+            "ursache_liste": {
+              "type": "string"
+            },
+            "bedeutung": {
+              "description": "The BDEW's wording of the cause, where the list publishes one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "anzahl": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "partner_mp_id",
+            "ursache_code",
+            "ursache_liste",
+            "bedeutung",
+            "anzahl"
+          ]
         }
       },
       "required": [
-        "count",
-        "saturated",
-        "klaerfaelle"
+        "klaerfaelle",
+        "gesamt",
+        "gruppen"
       ],
       "type": "object",
       "properties": {
-        "count": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "saturated": {
-          "description": "At least `limit` cases matched.",
-          "type": "boolean"
-        },
         "klaerfaelle": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/Klaerfall"
           }
+        },
+        "gesamt": {
+          "description": "How many cases the filter selects, on this page or not.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "gruppen": {
+          "description": "The twenty largest groups of open cases by partner and cause, whatever\nthe filter; empty on a later page and for one process's case.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Fallgruppe"
+          }
+        },
+        "weiter": {
+          "description": "Pass as `nach` for the next page; absent on the last.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }
@@ -4443,22 +5172,15 @@
     },
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "properties": {
         "status": {
           "description": "`Pending` (default), `Approved`, `Rejected` or `Expired`.",
           "type": [
             "string",
             "null"
-          ]
-        },
-        "limit": {
-          "description": "At most this many entries (default 50, at most 200).",
-          "type": [
-            "integer",
-            "null"
           ],
-          "format": "uint32",
-          "minimum": 0
+          "default": null
         },
         "marktrolle": {
           "description": "Only the entries answered under this Marktrolle (`NB`, `LF`, `MSB`);\nevery role's when absent.",
@@ -4476,14 +5198,39 @@
           ],
           "default": null
         },
-        "offset": {
-          "description": "Skip this many entries first — the next page starts at the previous\n`offset` plus its `count` (default 0).",
+        "malo_id": {
+          "description": "Only the entries on this Marktlokation (the location for an ESA order).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "pid": {
+          "description": "Only the entries answering this Prüfidentifikator.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null
+        },
+        "limit": {
+          "description": "At most this many entries (default 50, at most 200).",
           "type": [
             "integer",
             "null"
           ],
           "format": "uint32",
           "minimum": 0,
+          "default": null
+        },
+        "nach": {
+          "description": "The `weiter` of the previous page.",
+          "type": [
+            "string",
+            "null"
+          ],
           "default": null
         }
       },
@@ -4531,8 +5278,8 @@
               ]
             },
             "grund": {
-              "description": "Why the entry needs a person, with the Antwortfrist it runs against.",
-              "type": "string"
+              "description": "Why the entry needs a person. The Frist it runs against is `expires_at`.",
+              "$ref": "#/$defs/ApprovalReason"
             },
             "tranche_review": {
               "description": "Original application and NB roster requiring manual market clarification.",
@@ -4710,6 +5457,224 @@
             "decided_by",
             "decided_at",
             "gesendet_sha256"
+          ]
+        },
+        "ApprovalReason": {
+          "description": "Why an entry needs a person.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/ApprovalReasonCode"
+            },
+            "params": {
+              "description": "The values the code's sentence names (`ebd`, `product`, `device`, …).",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            },
+            "finding": {
+              "description": "What the check found, in the service's own words: for „Details\", never\nthe headline.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "code",
+            "params"
+          ]
+        },
+        "ApprovalReasonCode": {
+          "description": "Why an entry needs a person, as a stable code. The sentence a person\nreads is the reader's own: the Desk holds one per code and language.",
+          "oneOf": [
+            {
+              "description": "The check confirms; `auto_accept` / `auto_respond` leaves the sending to a person.",
+              "type": "string",
+              "const": "accept_held"
+            },
+            {
+              "description": "The check refuses; `auto_reject` / `auto_respond` leaves the sending to a person.",
+              "type": "string",
+              "const": "refusal_held"
+            },
+            {
+              "description": "An affiliated supplier's request takes no faster path than another's (§ 20 Abs. 1 EnWG).",
+              "type": "string",
+              "const": "affiliate_held"
+            },
+            {
+              "description": "A Lieferantenwechsel on a Marktlokation whose Letztverbraucher is its own Netznutzer.",
+              "type": "string",
+              "const": "self_supplier_held"
+            },
+            {
+              "description": "An Ersatz-/Grundversorgung answer waits for its own opt-in.",
+              "type": "string",
+              "const": "fallback_supply_held"
+            },
+            {
+              "description": "The answer is decided and lacks a fact the message must state; `finding` names it.",
+              "type": "string",
+              "const": "answer_fact_missing"
+            },
+            {
+              "description": "The Bestätigung states Stammdaten of the Messlokation a person supplies.",
+              "type": "string",
+              "const": "device_master_data_required"
+            },
+            {
+              "description": "The Entscheidungsbaum `ebd` ends without an answer; `finding` is what it found.",
+              "type": "string",
+              "const": "check_undecided"
+            },
+            {
+              "description": "The Entscheidungsbaum asks the LFA again although an answer is on record.",
+              "type": "string",
+              "const": "inquiry_repeated"
+            },
+            {
+              "description": "The Entscheidungsbaum of an Abmeldung asks for an inquiry it does not publish.",
+              "type": "string",
+              "const": "inquiry_unexpected"
+            },
+            {
+              "description": "A REQOTE waits for a priced offer.",
+              "type": "string",
+              "const": "quote_requested"
+            },
+            {
+              "description": "Two Anmeldungen compete and their order of receipt is open.",
+              "type": "string",
+              "const": "application_receipt_order_unresolved"
+            },
+            {
+              "description": "The confirmed Tranche has no Tranchen-ID yet.",
+              "type": "string",
+              "const": "tranche_allocation_missing"
+            },
+            {
+              "description": "The Tranche and its share on the Zuordnungsbeginn are unknown.",
+              "type": "string",
+              "const": "tranche_assignment_unresolved"
+            },
+            {
+              "description": "The Tranchengröße of the Anmeldung is unknown.",
+              "type": "string",
+              "const": "tranche_percentage_unresolved"
+            },
+            {
+              "description": "One supplier holds several Tranchen, so its answer names none of them.",
+              "type": "string",
+              "const": "tranche_inquiry_ambiguous"
+            },
+            {
+              "description": "Every incumbent and share belongs in one joint Information.",
+              "type": "string",
+              "const": "tranche_notice_roster"
+            },
+            {
+              "description": "Another open Anmeldung competes for the Tranche.",
+              "type": "string",
+              "const": "tranche_competing_registration"
+            },
+            {
+              "description": "Several suppliers are assigned on the Zuordnungsbeginn.",
+              "type": "string",
+              "const": "supplier_assignment_ambiguous"
+            },
+            {
+              "description": "The incumbent's Lieferende is not established.",
+              "type": "string",
+              "const": "supplier_end_unresolved"
+            },
+            {
+              "description": "A Verpflichtungsanfrage without its Zuordnungsende.",
+              "type": "string",
+              "const": "assignment_end_missing"
+            },
+            {
+              "description": "Whether the gMSB takes over or the MSBA stays obliged.",
+              "type": "string",
+              "const": "default_operator_choice"
+            },
+            {
+              "description": "The message carries no Zuordnungsbeginn or -ende.",
+              "type": "string",
+              "const": "process_date_missing"
+            },
+            {
+              "description": "The message names no Messlokation; `device` is the meter number it does name.",
+              "type": "string",
+              "const": "meter_location_missing"
+            },
+            {
+              "description": "The MSB lifts its future Zuordnung, on `date`.",
+              "type": "string",
+              "const": "assignment_revocation"
+            },
+            {
+              "description": "The Ablehnung has to state a Kündigungsfrist nobody recorded.",
+              "type": "string",
+              "const": "notice_period_missing"
+            },
+            {
+              "description": "No Entscheidungsbaum answers this message automatically.",
+              "type": "string",
+              "const": "no_check_rule"
+            },
+            {
+              "description": "An ESA order that does not say whether it is an Abo or one-off.",
+              "type": "string",
+              "const": "order_mode_missing"
+            },
+            {
+              "description": "An ESA order that names no Bindungsfrist of the offer.",
+              "type": "string",
+              "const": "binding_period_missing"
+            },
+            {
+              "description": "`product` is not in the Codeliste der Konfigurationen Kapitel 4.6.",
+              "type": "string",
+              "const": "product_unknown"
+            },
+            {
+              "description": "Whether the installed meters deliver the values of `product` is not on record.",
+              "type": "string",
+              "const": "device_capability_unknown"
+            },
+            {
+              "description": "Whether this MSB offers `product` is not in its catalogue.",
+              "type": "string",
+              "const": "product_offer_unrecorded"
+            },
+            {
+              "description": "`product` is optional and offering it is the MSB's commercial decision.",
+              "type": "string",
+              "const": "product_optional"
+            },
+            {
+              "description": "Which MSB serves the location in the Leistungszeitraum is not on record.",
+              "type": "string",
+              "const": "operator_assignment_unknown"
+            },
+            {
+              "description": "An Abbestellung without its end date.",
+              "type": "string",
+              "const": "end_date_missing"
+            },
+            {
+              "description": "The start of the Abo being ended is unknown.",
+              "type": "string",
+              "const": "subscription_start_unknown"
+            },
+            {
+              "description": "An ESA Werteanfrage passes every check and waits for a priced offer.",
+              "type": "string",
+              "const": "value_offer_due"
+            }
           ]
         },
         "TrancheReview": {
@@ -4931,8 +5896,7 @@
       },
       "required": [
         "freigaben",
-        "count",
-        "saturated"
+        "gesamt"
       ],
       "type": "object",
       "properties": {
@@ -4943,15 +5907,17 @@
             "$ref": "#/$defs/Freigabe"
           }
         },
-        "count": {
-          "description": "How many entries `freigaben` holds.",
+        "gesamt": {
+          "description": "How many entries the filter selects, on this page or not.",
           "type": "integer",
-          "format": "uint",
-          "minimum": 0
+          "format": "int64"
         },
-        "saturated": {
-          "description": "At least `limit` entries matched: more may be waiting than were listed.",
-          "type": "boolean"
+        "weiter": {
+          "description": "Pass as `nach` for the next page; absent on the last.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }
@@ -5402,12 +6368,51 @@
     },
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "Schritt": {
+          "description": "What an order waits for next, the most urgent first: a Stornierung holds\neverything else back, and an unanswered order is no field work.",
+          "oneOf": [
+            {
+              "description": "The answer to the Lieferant's Stornierung, ORDRSP 19128 / 19129.",
+              "type": "string",
+              "const": "stornierung"
+            },
+            {
+              "description": "The answer to the order, ORDRSP 19116 / 19117.",
+              "type": "string",
+              "const": "antwort"
+            },
+            {
+              "description": "The visit, and its report.",
+              "type": "string",
+              "const": "ausfuehrung"
+            },
+            {
+              "description": "makod to accept the field report, the IFTSTA 21039.",
+              "type": "string",
+              "const": "bericht"
+            }
+          ]
+        }
+      },
+      "type": "object",
       "properties": {
         "status": {
-          "description": "Filter by status: `pending`, `executed`, `failed`, `cancelled`.",
+          "description": "Filter by status: `pending`, `rejected`, `executed`, `failed`, `cancelled`.",
           "type": [
             "string",
             "null"
+          ]
+        },
+        "schritt": {
+          "description": "Only orders whose next step this is.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Schritt"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "malo_id": {
@@ -5418,7 +6423,7 @@
           ]
         },
         "due": {
-          "description": "Only orders whose requested execution date (`DTM+203` or `DTM+469`) has\narrived — the field-dispatch list.",
+          "description": "Only orders the field team may carry out now: confirmed, no Stornierung\nwaiting, and the requested date (`DTM+203` or `DTM+469`) has arrived or\nthe order names none.",
           "type": "boolean",
           "default": false
         },
@@ -5430,8 +6435,7 @@
           ],
           "format": "int64"
         }
-      },
-      "type": "object"
+      }
     },
     "outputSchema": null
   },
@@ -5538,7 +6542,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The last attempt's failure."
+                "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
               },
               "last_status": {
                 "type": [

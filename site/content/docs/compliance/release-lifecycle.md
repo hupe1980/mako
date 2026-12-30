@@ -1,6 +1,6 @@
 +++
 title = "Release Lifecycle"
-description = "How mako selects dated BDEW profiles, handles cutovers and publishes a release."
+description = "How mako selects the BDEW format version of a message, handles the April and October cutovers, and what each signed release contains."
 weight = 11
 +++
 How a BDEW release enters `edi-energy`, which gates hold it, and what a mako release ships.
@@ -204,15 +204,9 @@ job from what the earlier jobs produced:
 | Section | Content |
 |---|---|
 | `fidelity` | `DAMAGE_BUDGET` and `SILENT_PERMIT_BUDGET` from `extraction_fidelity.rs`, and their measured values from a passing fidelity test run. The same run checks the count of binding places for each unread AHB condition in each format version |
-| `outbound_sweep` | the outbound conformance sweep's per-PID result |
 | `guards` | every recipe of `just ci`: an exit status for each recipe that is one `cargo xtask` call (run by the `guards` job) and for `fmt-check`, `clippy` and `check` (run by `preflight`); `not measured` for the `_ci` recipes the release does not run |
-| `mutation_score` | the mutation score |
-| `release_lead_time` | the lead time from BDEW publication to a shipped profile |
 | `sbom` | the SHA-256 of each CycloneDX document |
 | `attestations` | per service: the image index digest, the binary digests and the URL of each attestation |
-
-`outbound_sweep`, `mutation_score` and `release_lead_time` have no producer in
-the release workflow, so every pack reads `not measured` for them.
 
 **A section without its producer reads `not measured`, never a zero**, with a
 `reason` and no figure. `cargo xtask evidence-pack --check` refuses

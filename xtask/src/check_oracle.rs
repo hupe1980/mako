@@ -130,8 +130,13 @@ pub fn run(workspace: &Path, directory: &Path) -> Result<()> {
     if !differences.is_empty() {
         return Err(differences.join("\n").into());
     }
+    let trees = if edition == CATALOGUE_EDITION {
+        check_catalogue(directory)?
+    } else {
+        0
+    };
     println!(
-        "{edition}: {} AHB PID/tree pairs checked, {} runtime answer PIDs verified, {billing_paths} Abrechnungsdaten paths on 21047, {} documented oracle omissions, {outside} oracle pairs outside binding profile coverage",
+        "{edition}: {trees} decision trees match the Antwortcode catalogue, {} AHB PID/tree pairs checked, {} runtime answer PIDs verified, {billing_paths} Abrechnungsdaten paths on 21047, {} documented oracle omissions, {outside} oracle pairs outside binding profile coverage",
         published.len(),
         runtime_pids.len(),
         published.difference(&indexed).count()
@@ -323,6 +328,124 @@ fn check_runtime_answer(
     Ok(())
 }
 
+/// The edition whose decision trees `mako_pruefung::codes::CODELISTEN` holds
+/// (Entscheidungsbaum-Diagramme und Codelisten 4.3).
+const CATALOGUE_EDITION: &str = "FV2610";
+
+/// Codes the independent transcription and the PDF print differently; the PDF
+/// is binding. An entry no difference needs fails.
+const DOCUMENTED_CODE_DIFFERENCES: &[(&str, &str)] = &[];
+
+#[derive(Deserialize)]
+struct Tree {
+    #[serde(default)]
+    rows: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+struct Step {
+    sub_rows: Vec<Exit>,
+}
+
+#[derive(Deserialize)]
+struct Exit {
+    result_code: Option<String>,
+    note: Option<String>,
+}
+
+/// Hold every catalogued tree against its published steps: the same codes, on
+/// the same cluster. A code that is missing is an answer mako can neither give
+/// nor read; one on the wrong cluster rides the wrong Prüfidentifikator.
+fn check_catalogue(directory: &Path) -> Result<usize> {
+    let mut checked = 0;
+    let mut errors = Vec::new();
+    let mut unused: BTreeSet<_> = DOCUMENTED_CODE_DIFFERENCES.iter().copied().collect();
+    for (name, codes) in mako_pruefung::codes::CODELISTEN {
+        let path = directory.join(format!("{name}.json"));
+        if !path.exists() {
+            continue;
+        }
+        let tree: Tree = serde_json::from_slice(&std::fs::read(path)?)?;
+        let published = published_codes(&tree);
+        // Trees that only refer to a Codeliste are published without steps.
+        if published.is_empty() {
+            continue;
+        }
+        checked += 1;
+        let catalogued: BTreeMap<_, _> =
+            codes.iter().map(|c| (c.code, c.cluster.label())).collect();
+        for (code, difference) in code_differences(&published, &catalogued) {
+            if DOCUMENTED_CODE_DIFFERENCES.contains(&(*name, code.as_str())) {
+                unused.retain(|entry| *entry != (*name, code.as_str()));
+            } else {
+                errors.push(format!("{name} {code}: {difference}"));
+            }
+        }
+    }
+    errors.extend(
+        unused
+            .iter()
+            .map(|(tree, code)| format!("{tree} {code}: documented difference no longer exists")),
+    );
+    if checked == 0 {
+        return Err("no catalogued tree in the independent edition".into());
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n").into());
+    }
+    Ok(checked)
+}
+
+/// Each code of a tree with the clusters printed beside it, in lower case.
+fn published_codes(tree: &Tree) -> BTreeMap<String, BTreeSet<String>> {
+    let mut codes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for exit in tree.rows.iter().flat_map(|step| &step.sub_rows) {
+        let Some(code) = &exit.result_code else {
+            continue;
+        };
+        let clusters = codes.entry(code.clone()).or_default();
+        clusters.extend(
+            exit.note
+                .iter()
+                .flat_map(|note| note.lines())
+                .filter_map(|line| line.trim().strip_prefix("Cluster:"))
+                .map(|cluster| {
+                    let cluster = cluster.trim().to_lowercase();
+                    // The invoice trees also name the level (Kopf, Position,
+                    // Summe) the refusal is stated on; it is a refusal on each.
+                    match cluster.split_once(" auf ") {
+                        Some(("ablehnung", _)) => "ablehnung".to_owned(),
+                        _ => cluster,
+                    }
+                }),
+        );
+    }
+    codes
+}
+
+fn code_differences(
+    published: &BTreeMap<String, BTreeSet<String>>,
+    catalogued: &BTreeMap<&str, &str>,
+) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for (code, clusters) in published {
+        match catalogued.get(code.as_str()) {
+            None => found.push((code.clone(), "published, not catalogued".to_owned())),
+            Some(cluster) if clusters.iter().any(|c| *c != cluster.to_lowercase()) => {
+                found.push((
+                    code.clone(),
+                    format!("published on {clusters:?}, catalogued on {cluster:?}"),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for code in catalogued.keys().filter(|c| !published.contains_key(**c)) {
+        found.push(((*code).to_owned(), "catalogued, not published".to_owned()));
+    }
+    found
+}
+
 fn differences(edition: &str, published: &BTreeSet<Pair>, indexed: &BTreeSet<Pair>) -> Vec<String> {
     let mut errors = Vec::new();
     for (pid, tree) in published.difference(indexed) {
@@ -348,6 +471,38 @@ fn differences(edition: &str, published: &BTreeSet<Pair>, indexed: &BTreeSet<Pai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_code_missing_moved_or_invented_is_a_difference() {
+        let tree: Tree = serde_json::from_value(serde_json::json!({ "rows": [{ "sub_rows": [
+            { "result_code": "A01", "note": "Cluster: Ablehnung\nFrist" },
+            { "result_code": "A02", "note": "Cluster: Zustimmung" },
+            { "result_code": "A03", "note": "Cluster: Ablehnung" },
+            { "result_code": null, "note": null },
+        ]}]}))
+        .unwrap();
+        let published = published_codes(&tree);
+        let differs = |catalogued: &[(&'static str, &'static str)]| -> Vec<String> {
+            code_differences(&published, &catalogued.iter().copied().collect())
+                .into_iter()
+                .map(|(code, _)| code)
+                .collect()
+        };
+        let sound = [
+            ("A01", "Ablehnung"),
+            ("A02", "Zustimmung"),
+            ("A03", "Ablehnung"),
+        ];
+        assert!(differs(&sound).is_empty());
+        assert_eq!(
+            differs(&[
+                ("A01", "Ablehnung"),
+                ("A02", "Ablehnung"),
+                ("A09", "Ablehnung")
+            ]),
+            ["A02", "A03", "A09"]
+        );
+    }
 
     #[test]
     fn a_runtime_answer_requires_a_binding_column_in_the_current_edition() {

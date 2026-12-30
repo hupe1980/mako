@@ -121,7 +121,7 @@ fn module(pool: &sqlx::PgPool) -> Subscriptions {
         SubscriptionsConfig {
             retention_days: 30,
             allow_loopback: true,
-            endpoints: Vec::new(),
+            ..SubscriptionsConfig::default()
         },
     )
     .with_policy(OutboxConfig {

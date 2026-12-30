@@ -53,7 +53,6 @@ const UNWIRED: &[(&str, &str)] = &[
     ("AnkuendigungZuordnungLfCommand", "ZuordnungBestaetigen"),
     ("BeendigungZuordnungCommand", "BeendenBestaetigen"),
     ("DeviceChangeCommand", "Complete"),
-    ("GasSperrungNbCommand", "BestaetigueSperrung"),
     ("GasSupplierChangeCommand", "Activate"),
     ("GeliGasLfAnmeldungCommand", "Activate"),
     ("GeraeteubernahmeCommand", "ConfirmTransfer"),
@@ -78,7 +77,7 @@ const UNWIRED: &[(&str, &str)] = &[
 /// The command enums the tree holds — the measured value, not a margin below
 /// it. Fewer means the
 /// `type Command = …` shape moved and the guard must be taught the new one.
-const MIN_COMMAND_ENUMS: usize = 71;
+const MIN_COMMAND_ENUMS: usize = 70;
 
 /// One command enum: where it is defined and its variants.
 #[derive(Debug)]

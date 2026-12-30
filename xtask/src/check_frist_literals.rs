@@ -283,8 +283,8 @@ const PROCEDURE_EXPLANATIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "mabis-agent.yaml",
-        "10 Werktage",
-        "the BKA Erstaufschlag window, BK6-24-174 Anlage 3 Kap. 3.10",
+        "12 Werktage",
+        "the BKA Erstaufschlag window of the BK-SZR, BK6-24-174 Anlage 3 Kap. 3.10",
     ),
     (
         "mabis-agent.yaml",
@@ -295,11 +295,6 @@ const PROCEDURE_EXPLANATIONS: &[(&str, &str, &str)] = &[
         "mabis-agent.yaml",
         "05:00",
         "netzbilanzd's own submission schedule, an operating time and not a Frist",
-    ),
-    (
-        "productd-agent.yaml",
-        "18:00",
-        "the EPEX import's operating cut-off, not a Frist",
     ),
     (
         "productd-agent.yaml",

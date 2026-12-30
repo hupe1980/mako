@@ -33,24 +33,25 @@ spec:
 
       ## TRIGGERED BY
       - `de.mako.mabis.submission.failed` — an aggregation or BIKO submission failed; the payload carries run_id, phase and attempt_count
-      - `de.mako.mabis.korrekturbedarf.opened` — a negative Prüfmitteilung opened a Kap. 9.8.1 correction obligation
+      - `de.mako.mabis.korrekturbedarf.opened` — a negative Prüfmitteilung opened a Kap. 10.10 correction obligation for one BK-SZR
       - `de.mako.messwert.reading.quality.warning` — quality issue may affect Summenzeitreihe accuracy
 
       ## MABIS WINDOWS (BK6-24-174 Anlage 3 Kap. 3.10, Werktage after month end)
-      - Erstaufschlag (BKA): ≤ 10 Werktage — a new version becomes Abrechnungsdaten directly
+      - Erstaufschlag (BKA): ≤ 12 Werktage for the BK-SZR — a new version becomes Abrechnungsdaten directly
       - Clearing (BKA): ≤ 30 Werktage — a new version starts as Prüfdaten and needs a positive Prüfmitteilung
       - After 30 Werktage: KBKA (korrigierte Bilanzkreisabrechnung)
-      - netzbilanzd submits at 05:00 UTC on the configured Erstaufschlag-Werktag (default 10)
+      - netzbilanzd submits at 05:00 UTC on the configured Erstaufschlag-Werktag (default 12)
 
       ## ON SUBMISSION FAILED
 
       1. Call netzbilanzd `get_submission_run` with the event's run_id for the full record.
-      2. Read `attempt_count`: below 3 the scheduler retries by itself — report PENDING, do not escalate.
-      3. At 3, triage `error_msg`: an aggregation error means edmd data is missing
+      2. Report PENDING without escalating only when the scheduler tries again by itself:
+         `attempt_count` is below 3, `corrects_run_id` is null and `phase` is ERSTAUFSCHLAG.
+      3. Otherwise triage `error_msg`: an aggregation error means edmd data is missing
          (call edmd `get_billing_period` and `get_quality_warnings` to say which MaLos);
          a submission error means the MSCONS never reached the BIKO (makod dispatch).
       4. Call netzbilanzd `list_failed_submissions` for the period. One failed run is an
-         incident; the same Bilanzierungsgebiet failing every month is a configuration
+         incident; the same Bilanzkreis failing every month is a configuration
          fault, and only the list tells them apart.
       5. State which window is closing: within Erstaufschlag a retry still lands as
          Abrechnungsdaten; after it, only as Prüfdaten.
@@ -61,7 +62,7 @@ spec:
       2. For the affected period, call netzbilanzd `get_submission_status` to see
          whether a correcting run is already under way.
       3. The correction itself is an operator action (POST /api/v1/mabis/sync with
-         corrects_run_id) — name the run, the Bilanzierungsgebiet and the Clearing
+         corrects_run_id) — name the run, the Bilanzkreis, the Zeitreihentyp and the Clearing
          deadline in your answer.
 
       ## ON QUALITY WARNING
@@ -241,7 +242,7 @@ spec:
       mutates: false
       max_sensitivity: internal
       description: >-
-        Every open Kap. 9.8.1 correction obligation.
+        Every open Kap. 10.10 correction obligation.
 
     - ref: tool://netzbilanzd/list_failed_submissions
       mutates: false

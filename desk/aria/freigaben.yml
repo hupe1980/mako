@@ -5,12 +5,13 @@
   - paragraph: Was die Prozessüberwachung einer Person zur Entscheidung vorlegt — die nächste Frist zuerst.
   - region "Offene Freigaben":
     - grid "Offene Freigaben":
-      - row "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05)" [selected]:
-        - 'gridcell "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05) Antwort offen · PID 55001 · 51238696012 Frist: in 1 Tag"':
-          - text: Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05) Antwort offen · PID 55001 · 51238696012
+      - row "Der Lieferant 9900077000006 gehört zum eigenen Unternehmen. Entscheide wie bei jedem anderen." [selected]:
+        - 'gridcell "Der Lieferant 9900077000006 gehört zum eigenen Unternehmen. Entscheide wie bei jedem anderen. Antwort offen · PID 55001 · 51238696012 Frist: in 1 Tag"':
+          - text: Der Lieferant 9900077000006 gehört zum eigenen Unternehmen. Entscheide wie bei jedem anderen. Antwort offen · PID 55001 · 51238696012
           - time: "Frist: in 1 Tag"
   - paragraph: Antwort offen · PID 55001
-  - heading "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05)" [level=2]
+  - heading "Der Lieferant 9900077000006 gehört zum eigenen Unternehmen. Entscheide wie bei jedem anderen." [level=2]
+  - group: Details
   - text: entscheiden bis
   - time: "Frist: in 1 Tag"
   - button "MaLo 51238696012"

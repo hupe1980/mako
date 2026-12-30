@@ -297,7 +297,12 @@ pub(crate) async fn handle_command(
     // ── Dispatch to workflow ──────────────────────────────────────────────────
     let resolved_process_id = match super::in_rolle(
         &effective_marktrolle,
-        dispatch_command(&state, akteur, &cmd_lower, &envelope.payload),
+        idempotency::in_request(
+            &tenant,
+            &idempotency_key,
+            &fingerprint,
+            dispatch_command(&state, akteur, &cmd_lower, &envelope.payload),
+        ),
     )
     .await
     {

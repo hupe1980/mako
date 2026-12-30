@@ -202,14 +202,12 @@ function pog() {
     const kw = Number(val("vt-leistung") || 0);
     const sect14a = $("vt-14a").checked;
     if (!kwh && !kw && !sect14a && !$("vt-optional").checked) return;
-    // § 29 Abs. 1: no Pflichteinbau at ≤ 6 000 kWh, ≤ 7 kW and no § 14a device.
-    const unterPflicht = kwh <= 6000 && kw <= 7 && !sect14a;
     const a = call({
       op: "pog",
       verbrauch_kwh: val("vt-verbrauch") || null,
       leistung_kw: val("vt-leistung") || null,
       sect14a,
-      optional: $("vt-optional").checked || unterPflicht,
+      optional: $("vt-optional").checked,
       stichtag: today(),
     });
     if (a.refused) return result.append(refusal(a.refused));
@@ -219,7 +217,7 @@ function pog() {
     const headline = lv.eur != null ? fill(UI.you_pay, { eur: eur(lv.eur) }) : lv.angemessen ? UI.angemessen : UI.before;
     result.append(big("is-yes",
       el("p", { class: "vt-due" }, headline),
-      r.band ? el("p", { class: "ps-note" }, UI.bands[r.band]) : el("p", { class: "ps-note" }, unterPflicht && !$("vt-optional").checked ? UI.below_pflicht : UI.optional_note),
+      r.band ? el("p", { class: "ps-note" }, UI.bands[r.band]) : el("p", { class: "ps-note" }, r.unter_pflicht && !$("vt-optional").checked ? UI.below_pflicht : UI.optional_note),
       nb.eur != null && el("p", {}, fill(UI.nb_pays, { eur: eur(nb.eur) })),
       $("vt-14a").checked && el("p", { class: "ps-note" }, fill(UI.steuer, { eur: eur(r.steuereinrichtung_eur) })),
       el("p", { class: "ps-note" }, UI.source),

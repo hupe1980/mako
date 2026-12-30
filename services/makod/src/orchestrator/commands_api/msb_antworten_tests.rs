@@ -613,6 +613,7 @@ async fn seed_technik_auftrag(state: &CommandsApiState) {
                     first_day: time::macros::date!(2027 - 01 - 01),
                     last_day: time::macros::date!(2027 - 01 - 01),
                 }),
+                produkte: vec!["9991000002305".to_owned()],
             },
             validation_passed: true,
             validation_errors: vec![],
@@ -699,6 +700,11 @@ async fn the_confirmed_technik_auftrag_remains_open_until_the_field_report() {
     assert_eq!(messages[0].1["pid"], 21027);
     assert_eq!(messages[0].1["antwort_codeliste"], "E_0286");
     assert_eq!(messages[0].1["antwort_code"], "A99");
+    let completed = outbox(&state, "ProcessCompleted").await;
+    assert_eq!(completed.len(), 1, "{completed:?}");
+    assert_eq!(completed[0].1["outcome"], "failed");
+    assert_eq!(completed[0].1["besuch_am"], "2027-01-01");
+    assert_eq!(completed[0].1["own_role"], "MSB");
     assert!(send(&state, &report, recorded_on).await.is_err());
 }
 
@@ -3068,5 +3074,101 @@ async fn the_msba_records_the_nachlauf_of_its_confirmed_17009_over_the_wire() {
     assert!(
         matches!(befund, ZaehlerstandBefund::Fristgerecht { faellig_am } if faellig_am >= time::macros::date!(2026 - 12 - 02)),
         "{befund:?}"
+    );
+}
+
+/// The visit a confirmed 17011 owes, over every seam it crosses: makod's
+/// notices through marktd's fan-out into processd, and processd's report back
+/// into the command that sends the IFTSTA.
+#[tokio::test]
+#[ignore = "requires PostgreSQL via Docker"]
+async fn a_confirmed_17011_reaches_processd_and_its_result_the_market() {
+    use processd::feld::{ergebnis, ingest, model::Rolle, pg};
+    use processd::obs::{pg::PgProcessProjectionRepository, project};
+
+    let state = state_for(MSB_MP_ID, &["MSB"]).await;
+    let tenant = state.tenant.as_str();
+    let (pool, _container) = mako_test_support::postgres::postgres(4).await;
+    processd::pg::MIGRATOR.run(&pool).await.unwrap();
+    mako_service::outbox::ensure_schema(&pool).await.unwrap();
+    let obs = project::ObsState {
+        repo: PgProcessProjectionRepository::new(pool.clone()),
+        tenant: tenant.into(),
+        verbundene_lieferanten: Arc::default(),
+    };
+    let forward = async |kind: &str| {
+        let entries = state.store.pending_now(100).await.unwrap();
+        let entry = entries
+            .iter()
+            .find(|e| e.message_type.as_ref() == kind)
+            .unwrap_or_else(|| panic!("makod says {kind}"));
+        let event = crate::erp_adapter::erp_event(entry).unwrap().unwrap();
+        let event: marktd::events::InboundMakoEvent =
+            serde_json::from_value(crate::erp_adapter::cloud_event_json(event).unwrap()).unwrap();
+        let event = serde_json::to_value(marktd::events::forward(event, tenant)).unwrap();
+        project::project(&obs, &event).await.expect("projects");
+        ingest::ingest(&pool, tenant, &event).await.expect("reads")
+    };
+
+    seed_technik_auftrag(&state).await;
+    assert!(!forward("ProcessInitiated").await, "nobody goes yet");
+    dispatch_command(
+        &state,
+        mako_engine::envelope::Akteur::System,
+        mako_markt::commands::WIM_TECHNIK_AENDERUNG_BEANTWORTEN,
+        &technik_antwort("NB", "A02"),
+    )
+    .await
+    .unwrap();
+    assert!(forward("ProcessAnswered").await);
+
+    let msb = &[Rolle::Msb];
+    let (orders, _) = pg::liste(&pool, tenant, msb, &pg::Auswahl::default(), 10)
+        .await
+        .unwrap();
+    let [order] = orders.as_slice() else {
+        panic!("one visit, not {orders:?}");
+    };
+    assert_eq!(order.einsatzort.melo_id.as_deref(), Some(MELO_ID));
+    assert_eq!(order.auftragsreferenz.as_deref(), Some("TECH-4711"));
+    assert!(order.produkte[0].bezeichnung.is_some(), "{order:?}");
+    let result = ergebnis::pruefen(
+        order.art,
+        serde_json::json!({
+            "ausgang": "gescheitert", "besuch_am": "2027-01-01", "bericht": "MT-1",
+            "grund": "kein_zugang",
+        }),
+    )
+    .unwrap();
+    pg::berichten(&pool, tenant, msb, order.id, &result)
+        .await
+        .unwrap();
+    let command: serde_json::Value =
+        sqlx::query_scalar("SELECT envelope FROM event_outbox WHERE kind = 'command'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let body: ErpCommand = serde_json::from_value(command["body"].clone())
+        .unwrap_or_else(|e| panic!("{e}: {command}"));
+    assert_eq!(
+        body.command,
+        mako_markt::commands::WIM_TECHNIK_AUSFUEHRUNG_MELDEN
+    );
+    super::als(
+        mako_engine::envelope::Akteur::System,
+        super::msb_antworten::dispatch_wim_execution(
+            &state,
+            &body.payload,
+            time::macros::date!(2027 - 01 - 04),
+        ),
+    )
+    .await
+    .expect("makod takes the report");
+    let iftsta = outbox(&state, "IFTSTA").await;
+    assert_eq!(iftsta.len(), 1);
+    assert_eq!(iftsta[0].1["pid"], 21027);
+    assert!(
+        forward("ProcessCompleted").await,
+        "its own outcome is known"
     );
 }

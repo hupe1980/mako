@@ -13,7 +13,7 @@ export interface Route {
   pfad: string;
   titel: RegExp;
   /** The Rolle that has the view; Netz unless named. */
-  rolle?: "lieferant";
+  rolle?: "lieferant" | "messstelle";
   /** The recorded run whose services answer; `beantwortet` unless named. */
   lauf?: string;
   /** What the person does first where the address alone shows an empty view. */
@@ -24,6 +24,17 @@ export const ROUTEN: Route[] = [
   { name: "heute", pfad: "heute", titel: /^Heute$/ },
   { name: "freigaben", pfad: "freigaben", titel: /^Freigaben$/ },
   { name: "fristen", pfad: "fristen", titel: /^Fristen/ },
+  { name: "sperrauftraege", pfad: "sperrauftraege?id=s-2", titel: /^Sperraufträge$/ },
+  {
+    name: "feldauftraege",
+    pfad: "feldauftraege?id=f-3",
+    titel: /^Feldaufträge$/,
+    rolle: "messstelle",
+    dann: async (page) => {
+      await page.getByRole("radio", { name: "Erledigt", exact: true }).check({ force: true });
+      await page.getByLabel("Zählerstand").first().waitFor();
+    },
+  },
   { name: "ueberblick", pfad: "ueberblick", titel: /^Überblick$/ },
   { name: "dead-letters", pfad: "dead-letters", titel: /^Dead Letters$/ },
   { name: "prozesse", pfad: "prozess", titel: /^Prozesse$/ },
@@ -44,13 +55,20 @@ export const ROUTEN: Route[] = [
     pfad: "formatwechsel",
     titel: /./,
     dann: async (page) => {
-      await page.getByLabel("Konsultationsfassung").fill("fv20270401");
+      await page.getByLabel("Fassung gültig ab").fill("2027-04-01");
       await page.getByRole("button", { name: "Vergleichen" }).click();
       await page.locator("main section h2").first().waitFor();
     },
   },
   { name: "zahlungen", pfad: "zahlungen", titel: /./, rolle: "lieferant" },
   { name: "anlage", pfad: "anlage/TR-1", titel: /^Photovoltaik/ },
+  {
+    name: "klaerfaelle",
+    pfad: "klaerfaelle",
+    titel: /^Klärfälle$/,
+    rolle: "lieferant",
+    lauf: "klaerfall-lf",
+  },
   {
     name: "klaerfall",
     pfad: `klaerfall/${akte.klaerfall.id}`,

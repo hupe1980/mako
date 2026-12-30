@@ -1,7 +1,8 @@
 //! PostgreSQL persistence for the MaBiS submission runs.
 
+use mako_mabis::{BilanzierungsgebietId, BilanzkreisId, MaloZeitreihentyp, SzrKombination};
 use rust_decimal::Decimal;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
@@ -9,23 +10,26 @@ use uuid::Uuid;
 #[derive(Debug, sqlx::FromRow)]
 pub struct SubmissionRunRow {
     pub id: Uuid,
-    pub bilanzierungsgebiet_id: String,
     pub period_from: Date,
     pub period_to: Date,
-    /// Ascending version within the (Bilanzierungsgebiet, month) key.
+    /// Ascending version within the period, shared by the run's series.
     pub version: OffsetDateTime,
     /// `BKA` or `KBKA`.
     pub abrechnungslauf: String,
     /// `ERSTAUFSCHLAG` or `CLEARING`.
     pub phase: String,
-    /// Assigned by the BIKO; `None` until an IFTSTA Datenstatus arrives.
-    pub datenstatus: Option<String>,
-    pub datenstatus_at: Option<OffsetDateTime>,
     /// The run this one corrects, if any.
     pub corrects_run_id: Option<Uuid>,
+    /// The series of `corrects_run_id` this run files again; set exactly when
+    /// that is.
+    pub corrects_series: Option<Vec<Uuid>>,
     pub sender_mp_id: String,
     pub receiver_mp_id: String,
     pub malo_count: i32,
+    /// MaLos left out because the ÜNB aggregates them.
+    pub uenb_malo_count: i32,
+    /// MaLos left out because their Aggregationsverantwortung rests.
+    pub ruhend_malo_count: i32,
     pub interval_count: i32,
     pub total_kwh: Option<String>,
     pub has_substituted: bool,
@@ -42,7 +46,6 @@ pub struct SubmissionRunRow {
 
 /// Parameters for creating a new submission run.
 pub struct InsertRunParams<'a> {
-    pub bilanzierungsgebiet_id: &'a str,
     pub period_from: Date,
     pub period_to: Date,
     /// Ascending version (Kap. 3.8.2), truncated to whole seconds by the caller so
@@ -53,9 +56,8 @@ pub struct InsertRunParams<'a> {
     /// Phase the submission is made in, which decides the Datenstatus the BIKO
     /// will assign.
     pub phase: SubmissionPhase,
-    /// The run being corrected, when this submission answers a negative
-    /// Prüfmitteilung.
-    pub corrects_run_id: Option<Uuid>,
+    /// The run being corrected and its series that are filed again.
+    pub corrects: Option<(Uuid, &'a [Uuid])>,
     pub sender_mp_id: &'a str,
     pub receiver_mp_id: &'a str,
     pub tenant: &'a str,
@@ -103,33 +105,52 @@ impl SubmissionPhase {
 }
 
 /// Create a new submission run in `pending` status.
+///
+/// # Errors
+///
+/// Propagates database errors.
 pub async fn insert_run(pool: &PgPool, p: InsertRunParams<'_>) -> Result<Uuid, sqlx::Error> {
     // `version` is supplied rather than defaulted, because it must be truncated
     // to whole seconds: MSCONS SG6 DTM+293 carries no more, and a stored value
     // with microseconds can never be matched again when the BIKO echoes it back.
-    // A resubmission for the same period is a correction, so it takes a new
-    // version rather than replacing the old row.
-    let row = sqlx::query_scalar::<_, Uuid>(
+    // A resubmission for the same period takes a new version rather than
+    // replacing the old row.
+    sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO submission_runs
-         (bilanzierungsgebiet_id, period_from, period_to, version,
-          abrechnungslauf, phase, corrects_run_id,
-          sender_mp_id, receiver_mp_id, tenant)
+         (period_from, period_to, version, abrechnungslauf, phase,
+          corrects_run_id, corrects_series, sender_mp_id, receiver_mp_id, tenant)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
          RETURNING id",
     )
-    .bind(p.bilanzierungsgebiet_id)
     .bind(p.period_from)
     .bind(p.period_to)
     .bind(p.version)
     .bind(p.abrechnungslauf.as_str())
     .bind(p.phase.as_str())
-    .bind(p.corrects_run_id)
+    .bind(p.corrects.map(|(run, _)| run))
+    .bind(p.corrects.map(|(_, series)| series))
     .bind(p.sender_mp_id)
     .bind(p.receiver_mp_id)
     .bind(p.tenant)
     .fetch_one(pool)
-    .await?;
-    Ok(row)
+    .await
+}
+
+/// What a run's aggregation came to.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunFigures {
+    /// MaLos summed into the run's series.
+    pub malo_count: i32,
+    /// MaLos left out because the ÜNB aggregates them.
+    pub uenb_malo_count: i32,
+    /// MaLos left out because their Aggregationsverantwortung rests.
+    pub ruhend_malo_count: i32,
+    /// Quarter-hours over all series.
+    pub interval_count: i32,
+    /// Energy over all series.
+    pub total_kwh: Decimal,
+    /// `true` when a series holds a non-measured value.
+    pub has_substituted: bool,
 }
 
 /// Record a run's aggregation result.
@@ -146,40 +167,35 @@ pub async fn insert_run(pool: &PgPool, p: InsertRunParams<'_>) -> Result<Uuid, s
 pub async fn update_run_aggregated(
     pool: &PgPool,
     id: Uuid,
-    malo_count: i32,
-    interval_count: i32,
-    total_kwh: &Decimal,
-    has_substituted: bool,
+    f: RunFigures,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE submission_runs
-            SET malo_count = $2,
-                interval_count = $3,
-                total_kwh = $4,
-                has_substituted = $5
+            SET malo_count = $2, uenb_malo_count = $3, ruhend_malo_count = $4,
+                interval_count = $5, total_kwh = $6, has_substituted = $7
           WHERE id = $1",
     )
     .bind(id)
-    .bind(malo_count)
-    .bind(interval_count)
-    .bind(total_kwh.to_string())
-    .bind(has_substituted)
+    .bind(f.malo_count)
+    .bind(f.uenb_malo_count)
+    .bind(f.ruhend_malo_count)
+    .bind(f.interval_count)
+    .bind(f.total_kwh.to_string())
+    .bind(f.has_substituted)
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// Mark a run acknowledged once every territory's MSCONS has reached the BIKO.
+/// Mark a run acknowledged once every series it owed has reached the BIKO.
 ///
-/// `message_ref` and `process_id` are the **first** territory's, kept on the run
-/// so the common single-territory deployment reads naturally; the full picture
-/// is [`list_series`]. Before that table existed these were the only record of a
-/// submission, so a run spanning four territories reported one and lost three.
+/// `message_ref` and `process_id` are the **first** series'; the full picture is
+/// [`list_series`].
 ///
-/// `None` is the run that filed nothing because every territory of the month was
-/// already with the BIKO. It is still `acked` — the month is complete — but it
-/// has no reference of its own, and copying an earlier run's in would point an
-/// auditor at a message this run never sent.
+/// `None` is the run that filed nothing: every series of the month was already
+/// with the BIKO, or the ÜNB aggregates every MaLo. It is still `acked` — the
+/// month is complete — but it has no reference of its own, and copying an
+/// earlier run's in would point an auditor at a message this run never sent.
 ///
 /// # Errors
 ///
@@ -204,22 +220,32 @@ pub async fn mark_acked(
     Ok(())
 }
 
-/// Mark a run as failed with an error message.
 /// Mark a run failed inside the caller's transaction, returning the new
-/// `attempt_count` so the failure event can carry it.
+/// `attempt_count` so the failure event can carry it: which unsuccessful attempt
+/// at this month, or at this correction, the run is.
 ///
 /// Takes a connection rather than the pool because the failure row and the
 /// `de.mako.mabis.submission.failed` outbox record must commit together: a failure
 /// nothing announces reads as a submission still pending, and an announcement
 /// of a failure that was never recorded is noise an operator cannot act on.
+///
+/// # Errors
+///
+/// Propagates database errors.
 pub async fn mark_failed(
-    conn: &mut sqlx::PgConnection,
+    conn: &mut PgConnection,
     id: Uuid,
     error_msg: &str,
 ) -> Result<i32, sqlx::Error> {
     sqlx::query_scalar(
-        "UPDATE submission_runs
-            SET status = 'failed', error_msg = $2, attempt_count = attempt_count + 1
+        "UPDATE submission_runs r
+            SET status = 'failed', error_msg = $2,
+                attempt_count = (
+                    SELECT count(*)::int FROM submission_runs v
+                     WHERE v.tenant = r.tenant
+                       AND v.period_from = r.period_from AND v.period_to = r.period_to
+                       AND v.corrects_run_id IS NOT DISTINCT FROM r.corrects_run_id
+                       AND v.status <> 'acked' AND v.triggered_at <= r.triggered_at)
           WHERE id = $1
           RETURNING attempt_count",
     )
@@ -229,33 +255,54 @@ pub async fn mark_failed(
     .await
 }
 
+/// What one MaLo contributed to one series, for one span.
+pub struct MaloBeitrag<'a> {
+    pub malo_id: &'a str,
+    pub kombination: &'a SzrKombination,
+    pub von: OffsetDateTime,
+    pub bis: OffsetDateTime,
+    pub interval_count: i32,
+    pub total_kwh: Decimal,
+    /// Substituted, estimated or preliminary values among them.
+    pub substituted_count: i32,
+}
+
 /// Log a MaLo contribution to a submission run.
+///
+/// # Errors
+///
+/// Propagates database errors.
 pub async fn insert_malo_log(
     pool: &PgPool,
     run_id: Uuid,
-    malo_id: &str,
-    interval_count: i32,
-    total_kwh: &Decimal,
-    has_gaps: bool,
-    substituted_count: i32,
+    b: &MaloBeitrag<'_>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO submission_malo_log
-         (run_id, malo_id, interval_count, total_kwh, has_gaps, substituted_count)
-         VALUES ($1,$2,$3,$4,$5,$6)",
+         (run_id, malo_id, bilanzierungsgebiet_id, bilanzkreis_id, zeitreihentyp,
+          span_from, span_to, interval_count, total_kwh, substituted_count)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
     )
     .bind(run_id)
-    .bind(malo_id)
-    .bind(interval_count)
-    .bind(total_kwh.to_string())
-    .bind(has_gaps)
-    .bind(substituted_count)
+    .bind(b.malo_id)
+    .bind(b.kombination.bilanzierungsgebiet_id.as_ref())
+    .bind(b.kombination.bilanzkreis_id.as_ref())
+    .bind(b.kombination.zeitreihentyp.as_str())
+    .bind(b.von)
+    .bind(b.bis)
+    .bind(b.interval_count)
+    .bind(b.total_kwh.to_string())
+    .bind(b.substituted_count)
     .execute(pool)
     .await?;
     Ok(())
 }
 
 /// List recent submission runs (latest first).
+///
+/// # Errors
+///
+/// Propagates database errors.
 pub async fn list_runs(
     pool: &PgPool,
     tenant: &str,
@@ -271,6 +318,10 @@ pub async fn list_runs(
 }
 
 /// List failed runs, newest first — the MCP surface's triage view.
+///
+/// # Errors
+///
+/// Propagates database errors.
 pub async fn list_failed_runs(
     pool: &PgPool,
     tenant: &str,
@@ -288,6 +339,10 @@ pub async fn list_failed_runs(
 }
 
 /// Get submission run by ID.
+///
+/// # Errors
+///
+/// Propagates database errors.
 pub async fn get_run(
     pool: &PgPool,
     id: Uuid,
@@ -299,6 +354,402 @@ pub async fn get_run(
     .bind(id)
     .bind(tenant)
     .fetch_optional(pool)
+    .await
+}
+
+/// The one run a tenant has under way for a Bilanzierungsmonat.
+///
+/// Two runs at once read the same „already filed" list and file the same
+/// binding series twice. The lock lives on its own database session, so a
+/// process that dies mid-run gives the month back with its connection.
+#[derive(Debug)]
+pub struct Monatssperre {
+    conn: PgConnection,
+    period_from: Date,
+    period_to: Date,
+}
+
+impl Monatssperre {
+    /// Take the month, or `None` when another run holds it.
+    ///
+    /// # Errors
+    ///
+    /// Propagates database errors.
+    pub async fn nehmen(
+        pool: &PgPool,
+        tenant: &str,
+        period_from: Date,
+        period_to: Date,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let mut conn = pool.acquire().await?.detach();
+        let frei: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "netzbilanzd/mabis/{tenant}/{period_from}/{period_to}"
+            ))
+            .fetch_one(&mut conn)
+            .await?;
+        Ok(frei.then_some(Self {
+            conn,
+            period_from,
+            period_to,
+        }))
+    }
+
+    /// The month held.
+    #[must_use]
+    pub fn period(&self) -> (Date, Date) {
+        (self.period_from, self.period_to)
+    }
+
+    /// Give the month back. Dropping does so too, once the server notices the
+    /// closed connection.
+    pub async fn freigeben(self) {
+        if let Err(e) = sqlx::Connection::close(self.conn).await {
+            tracing::debug!(error = %e, "netzbilanzd mabis: closing the month's lock session");
+        }
+    }
+}
+
+/// What a month's first filing has come to. A run under way counts as one
+/// without an outcome; only the holder of the [`Monatssperre`] knows better.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct Monatsstand {
+    /// A run filed every series it owed.
+    pub eingereicht: bool,
+    /// First filings, and their retries, without success.
+    pub versuche: i64,
+    /// When the last of them started.
+    pub letzter_versuch: Option<OffsetDateTime>,
+}
+
+/// Read [`Monatsstand`]. Corrections are left out of the attempts: they answer
+/// a Prüfmitteilung and are an operator's.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn monatsstand(
+    pool: &PgPool,
+    tenant: &str,
+    period_from: Date,
+    period_to: Date,
+) -> Result<Monatsstand, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT COALESCE(bool_or(status = 'acked'), false) AS eingereicht,
+                count(*) FILTER (WHERE status <> 'acked' AND corrects_run_id IS NULL) AS versuche,
+                max(triggered_at) FILTER (WHERE status <> 'acked' AND corrects_run_id IS NULL)
+                    AS letzter_versuch
+           FROM submission_runs
+          WHERE tenant = $1 AND period_from = $2 AND period_to = $3",
+    )
+    .bind(tenant)
+    .bind(period_from)
+    .bind(period_to)
+    .fetch_one(pool)
+    .await
+}
+
+/// A run without an outcome whose process is gone.
+#[derive(Debug, sqlx::FromRow)]
+pub struct AbgebrochenerLauf {
+    pub id: Uuid,
+    pub abrechnungslauf: String,
+    pub phase: String,
+}
+
+/// The month's runs still `pending`. Under its [`Monatssperre`] nobody works on
+/// them any more.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn abgebrochene_laeufe(
+    pool: &PgPool,
+    tenant: &str,
+    (period_from, period_to): (Date, Date),
+) -> Result<Vec<AbgebrochenerLauf>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, abrechnungslauf, phase FROM submission_runs
+          WHERE tenant = $1 AND period_from = $2 AND period_to = $3 AND status = 'pending'
+          ORDER BY triggered_at",
+    )
+    .bind(tenant)
+    .bind(period_from)
+    .bind(period_to)
+    .fetch_all(pool)
+    .await
+}
+
+// ── The filed series ──────────────────────────────────────────────────────────
+
+/// One MSCONS 13003 within a run.
+#[derive(Debug, sqlx::FromRow)]
+pub struct SeriesRow {
+    pub id: Uuid,
+    pub bilanzierungsgebiet_id: String,
+    pub bilanzkreis_id: String,
+    pub zeitreihentyp: String,
+    pub mabis_zp_id: String,
+    pub malo_count: i32,
+    pub interval_count: i32,
+    pub total_kwh: Option<String>,
+    /// `pending` · `acked` · `failed`.
+    pub status: String,
+    pub message_ref: Option<String>,
+    pub process_id: Option<Uuid>,
+    pub error_msg: Option<String>,
+    pub submitted_at: Option<OffsetDateTime>,
+    /// Assigned by the BIKO; `None` until an IFTSTA Datenstatus arrives.
+    pub datenstatus: Option<String>,
+    pub datenstatus_at: Option<OffsetDateTime>,
+}
+
+/// The three identifiers as [`SzrKombination`] parses them.
+type KombinationColumns = (String, String, String);
+
+fn kombination(columns: KombinationColumns) -> Result<SzrKombination, sqlx::Error> {
+    let (gebiet, kreis, zrt) = columns;
+    let decode = |e: String| sqlx::Error::Decode(e.into());
+    Ok(SzrKombination {
+        bilanzierungsgebiet_id: BilanzierungsgebietId::new(&gebiet).map_err(|e| {
+            decode(format!(
+                "submission_series Bilanzierungsgebiet {gebiet}: {e}"
+            ))
+        })?,
+        bilanzkreis_id: BilanzkreisId::new(&kreis)
+            .map_err(|e| decode(format!("submission_series Bilanzkreis {kreis}: {e}")))?,
+        zeitreihentyp: MaloZeitreihentyp::from_code(&zrt)
+            .ok_or_else(|| decode(format!("submission_series Zeitreihentyp {zrt}")))?,
+    })
+}
+
+/// A series about to be submitted.
+pub struct InsertSeriesParams<'a> {
+    pub run_id: Uuid,
+    pub kombination: &'a SzrKombination,
+    pub mabis_zp_id: &'a str,
+    pub malo_count: i32,
+    pub interval_count: i32,
+    pub total_kwh: Decimal,
+}
+
+/// Record a series before it is submitted.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn insert_series(pool: &PgPool, p: InsertSeriesParams<'_>) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO submission_series
+         (run_id, bilanzierungsgebiet_id, bilanzkreis_id, zeitreihentyp, mabis_zp_id,
+          abrechnungslauf, malo_count, interval_count, total_kwh)
+         SELECT id, $2, $3, $4, $5, abrechnungslauf, $6, $7, $8
+           FROM submission_runs WHERE id = $1
+         RETURNING id",
+    )
+    .bind(p.run_id)
+    .bind(p.kombination.bilanzierungsgebiet_id.as_ref())
+    .bind(p.kombination.bilanzkreis_id.as_ref())
+    .bind(p.kombination.zeitreihentyp.as_str())
+    .bind(p.mabis_zp_id)
+    .bind(p.malo_count)
+    .bind(p.interval_count)
+    .bind(p.total_kwh.to_string())
+    .fetch_one(pool)
+    .await
+}
+
+/// Record that a series' MSCONS reached the BIKO and, when it corrects
+/// `corrects`, close the Korrekturbedarf that series was open for.
+///
+/// One transaction: the corrected series is the answer to the negative
+/// Prüfmitteilung (Kap. 10.10.2), so a filed answer beside an obligation that
+/// still reads open has an operator file it a second time.
+///
+/// Returns the number of Prüfmitteilungen closed.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn mark_series_acked(
+    pool: &PgPool,
+    series_id: Uuid,
+    message_ref: &str,
+    process_id: Option<Uuid>,
+    corrects: Option<Uuid>,
+) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE submission_series
+            SET status = 'acked', message_ref = $2, process_id = $3, submitted_at = now()
+          WHERE id = $1",
+    )
+    .bind(series_id)
+    .bind(message_ref)
+    .bind(process_id)
+    .execute(&mut *tx)
+    .await?;
+    let closed = sqlx::query(
+        "UPDATE pruefmitteilung
+            SET corrected_by_series_id = $2
+          WHERE series_id = $1 AND NOT positiv AND corrected_by_series_id IS NULL",
+    )
+    .bind(corrects)
+    .bind(series_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(closed)
+}
+
+/// Record that a series' MSCONS did not go out.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn mark_series_failed(
+    pool: &PgPool,
+    series_id: Uuid,
+    error_msg: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE submission_series SET status = 'failed', error_msg = $2 WHERE id = $1")
+        .bind(series_id)
+        .bind(error_msg)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Every series of a run, by Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn list_series(pool: &PgPool, run_id: Uuid) -> Result<Vec<SeriesRow>, sqlx::Error> {
+    sqlx::query_as::<_, SeriesRow>(
+        "SELECT id, bilanzierungsgebiet_id, bilanzkreis_id, zeitreihentyp, mabis_zp_id,
+                malo_count, interval_count, total_kwh, status, message_ref, process_id,
+                error_msg, submitted_at, datenstatus, datenstatus_at
+           FROM submission_series WHERE run_id = $1
+          ORDER BY bilanzierungsgebiet_id, bilanzkreis_id, zeitreihentyp",
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// The series of a first filing the BIKO already holds for a
+/// Bilanzierungsmonat, over all its runs.
+///
+/// Keyed on the period, not the run: a retry is a new run without
+/// `submission_series` rows of its own, so a run-keyed list is empty and every
+/// retry files the acked series a second time — binding, not withdrawable.
+///
+/// Corrections are left out of the list: what one files is decided by
+/// [`open_targets`].
+///
+/// # Errors
+///
+/// Propagates database errors. The caller must **not** treat a failure as an
+/// empty skip list: "I could not find out what was filed" and "nothing was
+/// filed" lead to opposite actions.
+pub async fn acked_for_period(
+    pool: &PgPool,
+    tenant: &str,
+    period_from: Date,
+    period_to: Date,
+) -> Result<Vec<SzrKombination>, sqlx::Error> {
+    let rows: Vec<KombinationColumns> = sqlx::query_as(
+        "SELECT DISTINCT s.bilanzierungsgebiet_id, s.bilanzkreis_id, s.zeitreihentyp
+           FROM submission_series s
+           JOIN submission_runs r ON r.id = s.run_id
+          WHERE r.tenant = $1 AND r.period_from = $2 AND r.period_to = $3
+            AND r.corrects_run_id IS NULL
+            AND s.status = 'acked'
+          ORDER BY 1, 2, 3",
+    )
+    .bind(tenant)
+    .bind(period_from)
+    .bind(period_to)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(kombination).collect()
+}
+
+/// The acked series of `run_id` a correction may name, out of `series`.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn series_kombinationen(
+    pool: &PgPool,
+    run_id: Uuid,
+    series: &[Uuid],
+) -> Result<Vec<(Uuid, SzrKombination)>, sqlx::Error> {
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, bilanzierungsgebiet_id, bilanzkreis_id, zeitreihentyp
+           FROM submission_series
+          WHERE run_id = $1 AND id = ANY($2) AND status = 'acked'
+          ORDER BY 2, 3, 4",
+    )
+    .bind(run_id)
+    .bind(series)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(id, bg, bk, zrt)| Ok((id, kombination((bg, bk, zrt))?)))
+        .collect()
+}
+
+/// The series of `run_id` with a negative Prüfmitteilung no correction answers.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn series_mit_korrekturbedarf(
+    pool: &PgPool,
+    run_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT s.id
+           FROM submission_series s
+           JOIN pruefmitteilung p ON p.series_id = s.id
+          WHERE s.run_id = $1 AND NOT p.positiv AND p.corrected_by_series_id IS NULL
+          ORDER BY 1",
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// What the failed correction `run` still owes: its `corrects_series` less the
+/// ones filed since — by the run itself or by a retry of it.
+///
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn open_targets(pool: &PgPool, run: &SubmissionRunRow) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT z.id
+           FROM submission_series z
+          WHERE z.id = ANY($1)
+            AND NOT EXISTS (
+                SELECT 1
+                  FROM submission_series s
+                  JOIN submission_runs r ON r.id = s.run_id
+                 WHERE r.corrects_run_id = $2 AND r.version >= $3
+                   AND s.status = 'acked'
+                   AND s.bilanzierungsgebiet_id = z.bilanzierungsgebiet_id
+                   AND s.bilanzkreis_id = z.bilanzkreis_id
+                   AND s.zeitreihentyp = z.zeitreihentyp
+            )
+          ORDER BY 1",
+    )
+    .bind(run.corrects_series.as_deref().unwrap_or_default())
+    .bind(run.corrects_run_id)
+    .bind(run.version)
+    .fetch_all(pool)
     .await
 }
 
@@ -320,6 +771,15 @@ pub enum Datenstatus {
 }
 
 impl Datenstatus {
+    /// Every value, for the guard over the SQL `CHECK`.
+    pub const ALL: [Self; 5] = [
+        Self::Pruefdaten,
+        Self::Abrechnungsdaten,
+        Self::AbrechnungsdatenKbka,
+        Self::AbgerechneteDaten,
+        Self::AbgerechneteDatenKbka,
+    ];
+
     /// DB spelling.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -345,6 +805,17 @@ impl Datenstatus {
         }
     }
 
+    /// Whether the BIKO assigns this status in `lauf`: the KBKA ones belong to
+    /// the KBKA and nowhere else, `Prüfdaten` to both.
+    #[must_use]
+    pub fn gehoert_zu(self, lauf: &str) -> bool {
+        match self {
+            Self::Pruefdaten => true,
+            Self::Abrechnungsdaten | Self::AbgerechneteDaten => lauf == "BKA",
+            Self::AbrechnungsdatenKbka | Self::AbgerechneteDatenKbka => lauf == "KBKA",
+        }
+    }
+
     /// `true` when a version carrying this status is used for settlement.
     ///
     /// Kap. 3.8.3: settlement takes the highest version with `Abrechnungsdaten` or
@@ -355,42 +826,75 @@ impl Datenstatus {
     }
 }
 
-/// Record the Datenstatus the BIKO assigned to a submitted version.
+/// How the BIKO names a filed series: Zählpunkt, Bilanzierungsmonat, version
+/// (Kap. 3.8.2).
+#[derive(Debug, Clone, Copy)]
+pub struct SeriesRef<'a> {
+    pub mabis_zp_id: &'a str,
+    pub period_from: Date,
+    pub period_to: Date,
+    pub version: OffsetDateTime,
+}
+
+/// A filed series, as an answer to it is recorded.
+#[derive(Debug, sqlx::FromRow)]
+pub struct FiledSeries {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub bilanzierungsgebiet_id: String,
+    pub bilanzkreis_id: String,
+    pub zeitreihentyp: String,
+    pub abrechnungslauf: String,
+}
+
+/// The filed series `r` names, or `None` when this tenant filed none such.
 ///
-/// Keyed on the 3-tuple the IFTSTA message carries — (MaBiS-Zählpunkt,
-/// Betrachtungszeitraum, Version) — rather than on a local run id, so a status
-/// for a version this instance did not send is still applied.
+/// # Errors
+///
+/// Propagates database errors.
+pub async fn find_series(
+    conn: &mut PgConnection,
+    tenant: &str,
+    r: SeriesRef<'_>,
+) -> Result<Option<FiledSeries>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT s.id, s.run_id, s.bilanzierungsgebiet_id, s.bilanzkreis_id, s.zeitreihentyp,
+                s.abrechnungslauf
+           FROM submission_series s
+           JOIN submission_runs r ON r.id = s.run_id
+          WHERE r.tenant = $1 AND s.mabis_zp_id = $2
+            AND r.period_from = $3 AND r.period_to = $4 AND r.version = $5",
+    )
+    .bind(tenant)
+    .bind(r.mabis_zp_id)
+    .bind(r.period_from)
+    .bind(r.period_to)
+    .bind(r.version)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Record the Datenstatus the BIKO assigned to a filed series.
 ///
 /// # Errors
 ///
 /// Propagates database errors.
 pub async fn record_datenstatus(
-    pool: &PgPool,
-    tenant: &str,
-    bilanzierungsgebiet_id: &str,
-    period_from: Date,
-    period_to: Date,
-    version: OffsetDateTime,
+    conn: &mut PgConnection,
+    series_id: Uuid,
     status: Datenstatus,
-) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
-        "UPDATE submission_runs
-            SET datenstatus = $1, datenstatus_at = now()
-          WHERE tenant = $2 AND bilanzierungsgebiet_id = $3
-            AND period_from = $4 AND period_to = $5 AND version = $6",
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE submission_series SET datenstatus = $2, datenstatus_at = now() WHERE id = $1",
     )
+    .bind(series_id)
     .bind(status.as_str())
-    .bind(tenant)
-    .bind(bilanzierungsgebiet_id)
-    .bind(period_from)
-    .bind(period_to)
-    .bind(version)
-    .execute(pool)
+    .execute(conn)
     .await?;
-    Ok(res.rows_affected())
+    Ok(())
 }
 
-/// Record an inbound Prüfmitteilung (IFTSTA PID 21000/21001).
+/// Record a Prüfmitteilung the BIKO forwarded (IFTSTA PID 21003).
 ///
 /// Takes a connection so a negative Prüfmitteilung's record and the
 /// `de.mako.mabis.korrekturbedarf.opened` outbox row commit in one transaction.
@@ -398,17 +902,10 @@ pub async fn record_datenstatus(
 /// # Errors
 ///
 /// Propagates database errors.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate input of this operation; a parameter struct would exist for this one call"
-)]
 pub async fn record_pruefmitteilung(
-    conn: &mut sqlx::PgConnection,
+    conn: &mut PgConnection,
     tenant: &str,
-    bilanzierungsgebiet_id: &str,
-    period_from: Date,
-    period_to: Date,
-    version: OffsetDateTime,
+    series_id: Uuid,
     positiv: bool,
     sender_mp_id: &str,
     pid: i32,
@@ -416,19 +913,11 @@ pub async fn record_pruefmitteilung(
 ) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
         "INSERT INTO pruefmitteilung
-             (run_id, bilanzierungsgebiet_id, period_from, period_to, version,
-              positiv, sender_mp_id, pid, begruendung, tenant)
-         VALUES (
-             (SELECT id FROM submission_runs
-               WHERE tenant = $9 AND bilanzierungsgebiet_id = $1
-                 AND period_from = $2 AND period_to = $3 AND version = $4),
-             $1, $2, $3, $4, $5, $6, $7, $8, $9)
+             (series_id, positiv, sender_mp_id, pid, begruendung, tenant)
+         VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING id",
     )
-    .bind(bilanzierungsgebiet_id)
-    .bind(period_from)
-    .bind(period_to)
-    .bind(version)
+    .bind(series_id)
     .bind(positiv)
     .bind(sender_mp_id)
     .bind(pid)
@@ -438,11 +927,23 @@ pub async fn record_pruefmitteilung(
     .await
 }
 
-/// Negative Prüfmitteilungen with no correcting submission yet.
-///
-/// Kap. 9.8.1: a negative Prüfmitteilung signals Korrekturbedarf, and the ÜNB
-/// answers it with a corrected BG-SZR under a higher version. An entry here is
-/// an unmet obligation, not a historical record.
+/// A negative Prüfmitteilung no corrected series answers yet.
+#[derive(Debug, sqlx::FromRow)]
+pub struct KorrekturbedarfRow {
+    pub pruefmitteilung_id: Uuid,
+    pub run_id: Uuid,
+    pub series_id: Uuid,
+    pub mabis_zp_id: String,
+    pub bilanzierungsgebiet_id: String,
+    pub bilanzkreis_id: String,
+    pub zeitreihentyp: String,
+    pub period_from: Date,
+    pub period_to: Date,
+    pub version: OffsetDateTime,
+}
+
+/// Negative Prüfmitteilungen with no correcting submission yet, the earliest
+/// received first: open work (Kap. 10.10.2), not a historical record.
 ///
 /// # Errors
 ///
@@ -450,242 +951,18 @@ pub async fn record_pruefmitteilung(
 pub async fn open_korrekturbedarf(
     pool: &PgPool,
     tenant: &str,
-) -> Result<Vec<(Uuid, String, Date, Date, OffsetDateTime)>, sqlx::Error> {
+) -> Result<Vec<KorrekturbedarfRow>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, bilanzierungsgebiet_id, period_from, period_to, version
-           FROM pruefmitteilung
-          WHERE tenant = $1 AND NOT positiv AND corrected_by_run_id IS NULL
-          ORDER BY received_at ASC",
-    )
-    .bind(tenant)
-    .fetch_all(pool)
-    .await
-}
-
-/// Close the Korrekturbedarf raised against `corrected_run_id`.
-///
-/// Kap. 9.8.1: the corrected BG-SZR *is* the answer to the negative Prüfmitteilung.
-/// Without this the obligation stays open on `/korrekturbedarf` even after the
-/// correction has been filed and acked.
-///
-/// Returns the number of Prüfmitteilungen closed.
-///
-/// # Errors
-///
-/// Propagates database errors.
-pub async fn close_korrekturbedarf(
-    pool: &PgPool,
-    corrected_run_id: Uuid,
-    correcting_run_id: Uuid,
-) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
-        "UPDATE pruefmitteilung
-            SET corrected_by_run_id = $2
-          WHERE run_id = $1 AND NOT positiv AND corrected_by_run_id IS NULL",
-    )
-    .bind(corrected_run_id)
-    .bind(correcting_run_id)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected())
-}
-
-/// `true` when a run for this period already exists that has not failed.
-///
-/// Both entry points need it. The scheduler wakes every 5 minutes and its
-/// due-date test is true for the whole `run_hour`, so without this it would
-/// file the same binding Summenzeitreihe a dozen times over. On
-/// `POST /api/v1/mabis/sync`, two clicks, or a client retrying a request whose
-/// response was lost, would file the month twice — and a Summenzeitreihe the
-/// BIKO has acked cannot be withdrawn.
-///
-/// # Errors
-///
-/// Propagates database errors.
-pub async fn has_live_run_for_period(
-    pool: &PgPool,
-    tenant: &str,
-    bilanzierungsgebiet_id: &str,
-    period_from: Date,
-    period_to: Date,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (
-             SELECT 1 FROM submission_runs
-              WHERE tenant = $1 AND bilanzierungsgebiet_id = $2
-                AND period_from = $3 AND period_to = $4
-                AND status <> 'failed'
-         )",
-    )
-    .bind(tenant)
-    .bind(bilanzierungsgebiet_id)
-    .bind(period_from)
-    .bind(period_to)
-    .fetch_one(pool)
-    .await
-}
-
-// ── Per-territory submission records ──────────────────────────────────────────
-
-/// One territory's MSCONS 13003 within a run.
-#[derive(Debug, sqlx::FromRow)]
-pub struct SeriesRow {
-    pub id: Uuid,
-    pub bilanzierungsgebiet_id: String,
-    pub mabis_zp_id: String,
-    pub malo_count: i32,
-    pub interval_count: i32,
-    pub total_kwh: Option<String>,
-    /// `pending` · `acked` · `failed`.
-    pub status: String,
-    pub message_ref: Option<String>,
-    pub process_id: Option<Uuid>,
-    pub error_msg: Option<String>,
-    pub submitted_at: Option<OffsetDateTime>,
-}
-
-/// Record a territory's series before it is submitted.
-///
-/// # Errors
-///
-/// Propagates database errors.
-pub async fn insert_series(
-    pool: &PgPool,
-    run_id: Uuid,
-    bilanzierungsgebiet_id: &str,
-    mabis_zp_id: &str,
-    malo_count: i32,
-    interval_count: i32,
-    total_kwh: &Decimal,
-) -> Result<Uuid, sqlx::Error> {
-    sqlx::query_scalar(
-        "INSERT INTO submission_series
-         (run_id, bilanzierungsgebiet_id, mabis_zp_id, malo_count, interval_count, total_kwh)
-         VALUES ($1,$2,$3,$4,$5,$6)
-         RETURNING id",
-    )
-    .bind(run_id)
-    .bind(bilanzierungsgebiet_id)
-    .bind(mabis_zp_id)
-    .bind(malo_count)
-    .bind(interval_count)
-    .bind(total_kwh.to_string())
-    .fetch_one(pool)
-    .await
-}
-
-/// Record that a territory's MSCONS reached the BIKO.
-///
-/// # Errors
-///
-/// Propagates database errors.
-pub async fn mark_series_acked(
-    pool: &PgPool,
-    series_id: Uuid,
-    message_ref: &str,
-    process_id: Option<Uuid>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE submission_series
-            SET status = 'acked', message_ref = $2, process_id = $3, submitted_at = now()
-          WHERE id = $1",
-    )
-    .bind(series_id)
-    .bind(message_ref)
-    .bind(process_id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// Record that a territory's MSCONS did not go out.
-///
-/// # Errors
-///
-/// Propagates database errors.
-pub async fn mark_series_failed(
-    pool: &PgPool,
-    series_id: Uuid,
-    error_msg: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE submission_series SET status = 'failed', error_msg = $2 WHERE id = $1")
-        .bind(series_id)
-        .bind(error_msg)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
-/// Every territory's series for a run, in territory order.
-///
-/// # Errors
-///
-/// Propagates database errors.
-pub async fn list_series(pool: &PgPool, run_id: Uuid) -> Result<Vec<SeriesRow>, sqlx::Error> {
-    sqlx::query_as::<_, SeriesRow>(
-        "SELECT id, bilanzierungsgebiet_id, mabis_zp_id, malo_count, interval_count,
-                total_kwh, status, message_ref, process_id, error_msg, submitted_at
-           FROM submission_series WHERE run_id = $1 ORDER BY bilanzierungsgebiet_id",
-    )
-    .bind(run_id)
-    .fetch_all(pool)
-    .await
-}
-
-/// The territories of this **filing** the BIKO has already acknowledged, for the
-/// Bilanzierungsmonat `period_from..=period_to`.
-///
-/// # Why this is not keyed on the run
-///
-/// It was, and the skip list it produced was always empty: a retry is a *new*
-/// run, and a run that has not submitted anything yet has no `submission_series`
-/// rows of its own. So every retry re-filed the territories the BIKO had already
-/// acked — and an acked Summenzeitreihe cannot be withdrawn, which makes that a
-/// second binding filing for a period that is already settled, not a harmless
-/// duplicate.
-///
-/// Acknowledgement is a property of the **(Bilanzierungsgebiet,
-/// Bilanzierungsmonat)** — it is what the BIKO holds, and it survives whichever
-/// of our runs happened to file it. Hence the period key.
-///
-/// # Why `corrects_run_id` is part of the key
-///
-/// Re-filing an acked territory under a new version is exactly what a
-/// correction is (Kap. 9.8.1), so a correction must *not* skip it. The lineage is
-/// what tells the two apart: every run answering the same negative
-/// Prüfmitteilung — the first correction and any retry of it — carries the same
-/// `corrects_run_id`, and a first filing and its retries carry `NULL`. Matching
-/// it with `IS NOT DISTINCT FROM` therefore reads as "what this filing has
-/// already put on the wire", which is the set a retry must not send twice and a
-/// correction is entitled to send again.
-///
-/// # Errors
-///
-/// Propagates database errors. The caller must **not** treat a failure as an
-/// empty skip list: "I could not find out what was filed" and "nothing was
-/// filed" lead to opposite actions.
-pub async fn acked_territories_for_period(
-    pool: &PgPool,
-    tenant: &str,
-    period_from: Date,
-    period_to: Date,
-    corrects_run_id: Option<Uuid>,
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT DISTINCT s.bilanzierungsgebiet_id
-           FROM submission_series s
+        "SELECT p.id AS pruefmitteilung_id, s.run_id, s.id AS series_id, s.mabis_zp_id,
+                s.bilanzierungsgebiet_id, s.bilanzkreis_id, s.zeitreihentyp,
+                r.period_from, r.period_to, r.version
+           FROM pruefmitteilung p
+           JOIN submission_series s ON s.id = p.series_id
            JOIN submission_runs r ON r.id = s.run_id
-          WHERE r.tenant = $1
-            AND r.period_from = $2
-            AND r.period_to = $3
-            AND r.corrects_run_id IS NOT DISTINCT FROM $4
-            AND s.status = 'acked'
-          ORDER BY 1",
+          WHERE p.tenant = $1 AND NOT p.positiv AND p.corrected_by_series_id IS NULL
+          ORDER BY p.received_at ASC",
     )
     .bind(tenant)
-    .bind(period_from)
-    .bind(period_to)
-    .bind(corrects_run_id)
     .fetch_all(pool)
     .await
 }

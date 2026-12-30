@@ -312,7 +312,8 @@ pub struct Delivery {
     pub attempts: i16,
     /// The HTTP status of the last attempt; absent when it got no answer.
     pub last_status: Option<i16>,
-    /// The last attempt's failure.
+    /// Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+    /// `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
     pub last_error: Option<String>,
     /// How long the last answered attempt took, in milliseconds.
     pub latency_ms: Option<i32>,

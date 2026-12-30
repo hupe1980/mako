@@ -8,7 +8,10 @@ use axum::{
     http::StatusCode,
 };
 use mako_markt::bo4e::Bo4e;
-use mako_service::{ApiError, ApiResult, Json, oidc::Claims};
+use mako_service::{
+    ApiError, ApiResult, Json,
+    oidc::{Claims, CustomerClaims},
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -234,11 +237,12 @@ pub async fn list_kunden(
     )
 )]
 pub async fn get_kunde_by_sub(
-    claims: Claims,
+    CustomerClaims(claims): CustomerClaims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(oidc_sub): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let claims = Claims(claims);
     if oidc_sub == claims.sub() {
         authorize(&enforcer, &claims, "read-own-portal-identity", ctx.tenant())?;
     } else {
@@ -267,6 +271,11 @@ pub struct AuthenticateQuery {
 /// The `sub` comes from the **verified** token, then this answers whether that
 /// customer owns `malo_id` within their site scope.
 ///
+/// `supplies` are the customer's own supply periods at the Marktlokation, ended
+/// ones included, and `sole_occupant` says that nobody else was ever supplied
+/// there. A Marktlokation outlives its customers, so data keyed by `malo_id`
+/// alone is the caller's only inside these periods.
+///
 /// ## Anti-enumeration
 ///
 /// Every "not authorized" outcome — unknown sub, sub with no customer, customer
@@ -287,11 +296,12 @@ pub struct AuthenticateQuery {
     )
 )]
 pub async fn authenticate(
-    claims: Claims,
+    CustomerClaims(claims): CustomerClaims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
     Query(q): Query<AuthenticateQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let claims = Claims(claims);
     authorize(
         &enforcer,
         &claims,
@@ -307,6 +317,15 @@ pub async fn authenticate(
         return Err(ApiError::Forbidden);
     }
     let kunde = view.kunde;
+    let occupancy = pg::fetch_occupancy(
+        &ctx.pool,
+        ctx.tenant(),
+        kunde.id,
+        &q.malo_id,
+        view.standort_filter.as_deref(),
+    )
+    .await
+    .map_err(ApiError::Internal)?;
 
     // Best-effort audit trail: a failed stamp must not deny a valid request.
     if let Err(e) = pg::update_letzter_login(&ctx.pool, view.identity_id, ctx.tenant()).await {
@@ -315,8 +334,11 @@ pub async fn authenticate(
 
     ok(serde_json::json!({
         "customer_id": kunde.id,
+        "kunden_nr": kunde.kunden_nr,
         "kundentyp": kunde.kundentyp,
         "malo_id": q.malo_id,
+        "supplies": occupancy.supplies,
+        "sole_occupant": occupancy.sole_occupant,
     }))
 }
 

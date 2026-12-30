@@ -916,6 +916,19 @@ impl Invoice {
             .chain(other.positions)
             .filter(|p| p.category != crate::position::PositionCategory::Tax)
             .collect();
+        // Every part year of one calendar year carries the § 118 Abs. 5b EnWG
+        // notice; the merged document states it once per year.
+        let mut hinweise: Vec<String> = Vec::new();
+        positions.retain(|p| {
+            if !p.has_tag("netzentgeltzuschuss") {
+                return true;
+            }
+            let neu = !hinweise.contains(&p.description);
+            if neu {
+                hinweise.push(p.description.clone());
+            }
+            neu
+        });
         let steuer = crate::providers::mwst_positions(&positions, None)?;
         let vor_abschlag = positions
             .iter()

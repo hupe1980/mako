@@ -58,8 +58,9 @@ mode = "demo"
 # portald relays the public „Rechnung nachrechnen" page under its own key, so
 # billingd sees User::"portald" — the one principal the token route admits.
 [[oidc.service_keys]]
-name = "portald"
-key  = "dev-portald-key"
+name  = "portald"
+key   = "dev-portald-key"
+roles = ["LF"]
 
 # Rechnung nachrechnen: every issued invoice carries a link — and on the
 # letter a QR code — to portald's public page, which recomputes it line by

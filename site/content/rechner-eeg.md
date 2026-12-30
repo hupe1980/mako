@@ -1,6 +1,6 @@
 +++
 title = "EEG feed-in rate — what does my PV system earn?"
-description = "The anzulegender Wert of a PV system under the EEG 2023 from its size and commissioning date, with the degression, the § 53 deduction and the end of its payment period."
+description = "Calculate the anzulegender Wert of a PV system under the EEG 2023 from size and commissioning date, with degression, § 53 and the payment period."
 template = "validator-tool.html"
 path = "rechner/eeg"
 

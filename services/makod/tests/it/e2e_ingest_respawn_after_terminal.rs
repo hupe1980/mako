@@ -8,8 +8,9 @@ use mako_engine::{
     process::Process,
     registry::ProcessRegistry as _,
     store_slatedb::SlateDbStore,
+    types::MessageRef,
 };
-use mako_gpke::{GpkeSperrungWorkflow, SperrungCommand};
+use mako_gpke::{GpkeSperrungWorkflow, SperrungNbCommand};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
 const NB_MP_ID: &str = "9900357000004";
@@ -58,7 +59,7 @@ async fn state_of(
     store: &Arc<SlateDbStore>,
     tenant: TenantId,
     process_id: ProcessId,
-) -> mako_gpke::SperrungState {
+) -> mako_gpke::SperrungNbState {
     let identity = store
         .as_process_registry()
         .lookup_correlated(tenant, MALO)
@@ -92,8 +93,8 @@ async fn a_settled_process_does_not_block_the_malo_on_the_ingest_path() {
         panic!("the first Sperrauftrag must spawn a process");
     };
 
-    // Drive it to a terminal state, as the NB's field service does after
-    // executing the disconnection.
+    // Drive it to a terminal state: the NB confirms the order and reports the
+    // act as done.
     let identity = store
         .as_process_registry()
         .lookup_correlated(tenant, MALO)
@@ -106,20 +107,27 @@ async fn a_settled_process_does_not_block_the_malo_on_the_ingest_path() {
         Arc::clone(&store),
         identity,
     );
-    if !process.state().await.expect("state replay").is_terminal() {
+    for command in [
+        SperrungNbCommand::SendAntwort {
+            code: "A08".into(),
+            freitext: None,
+            kosten: None,
+            message_ref: MessageRef::new("NB-ORDRSP"),
+        },
+        SperrungNbCommand::ReportAusfuehrung {
+            outcome: mako_gpke::sperrung::Ausfuehrung::Executed {
+                completed_at: time::macros::datetime!(2026-10-02 12:00 UTC),
+                code: "A07".into(),
+                note: None,
+            },
+            message_ref: MessageRef::new("NB-IFTSTA"),
+            msb: None,
+        },
+    ] {
         process
-            .run(
-                SperrungCommand::RecordFieldOutcome {
-                    outcome: mako_gpke::sperrung::FieldOutcome::Executed {
-                        completed_at: time::macros::datetime!(2026-10-02 12:00 UTC),
-                        code: "A07".into(),
-                        note: None,
-                    },
-                },
-                RunOptions::system(),
-            )
+            .run(command, RunOptions::system())
             .await
-            .expect("execution confirmation is a legal transition");
+            .expect("a legal transition");
     }
     assert!(
         state_of(&store, tenant, first).await.is_terminal(),

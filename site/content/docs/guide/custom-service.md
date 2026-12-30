@@ -1,6 +1,6 @@
 +++
 title = "Build a custom service"
-description = "Use mako-service to run an Axum daemon with PostgreSQL, health probes and a transactional outbox."
+description = "Build an energy-market service in Rust with mako-service: Axum routes, PostgreSQL, health probes, access policies and a transactional outbox."
 weight = 8
 +++
 

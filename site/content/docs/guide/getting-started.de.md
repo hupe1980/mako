@@ -5,7 +5,7 @@ weight = 2
 
 [extra]
 translated_from = "content/docs/guide/getting-started.md"
-source_sha256 = "f77b667def70eda04e88f3425d257f62b68edde6b5d32ae843ef0602f34cabc2"
+source_sha256 = "6a39d842add755861b757713b81faeb0fdf76a2d4062302c766f54b65aaa658f"
 
 +++
 Zwei Befehle starten mako. Beide fahren dieselbe Welt hoch — die **Stadtwerke
@@ -102,7 +102,9 @@ Seeder befüllt, Zeilen hat.
 
 Die Demo-Konfigurationen setzen `[oidc] mode = "demo"`: Ein Dienst nimmt Tokens
 an, die mit dem veröffentlichten Entwicklungsschlüssel signiert sind, und seine
-Konfigurationsprüfung meldet das als Warnung. Im Kontomenü des Desks wechselst
+Konfigurationsprüfung meldet das als Warnung. In diesem Modus startet ein Dienst
+nur mit `MAKO_DEMO=1` in seiner Umgebung; `just dev`, `just demo` und
+`just setup` setzen die Variable. Im Kontomenü des Desks wechselst
 du zwischen den Personas; auf der Kommandozeile gibt `just token` eine aus:
 
 | Persona | Marktrollen im Token |

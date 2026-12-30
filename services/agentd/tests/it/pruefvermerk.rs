@@ -48,8 +48,7 @@ impl ToolClient for Dienste {
         Ok(match (tool.server.as_str(), tool.tool.as_str()) {
             ("processd", "list_pending_approvals") => json!({
                 "freigaben": [{ "id": "abgelehnt" }, { "id": "ungeprobt" }, { "id": "bestanden" }, { "id": "stumm" }],
-                "count": 4,
-                "saturated": false,
+                "gesamt": 4,
             }),
             ("processd", "rehearse_decision") => {
                 self.rehearsals.fetch_add(1, Ordering::SeqCst);

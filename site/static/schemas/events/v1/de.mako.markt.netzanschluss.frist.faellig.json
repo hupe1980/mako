@@ -1,0 +1,87 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "begehren_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "nb_mp_id": {
+      "type": "string"
+    },
+    "referenz": {
+      "type": "string"
+    },
+    "pflicht": {
+      "type": "string"
+    },
+    "lfd_nr": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "grundlage": {
+      "type": "string",
+      "description": "Where the duty is written."
+    },
+    "faellig_am": {
+      "type": "string",
+      "format": "date"
+    },
+    "zustand": {
+      "$ref": "#/$defs/Zustand"
+    },
+    "folgen": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What the Anschlussbegehrende may do because the answer is late."
+    }
+  },
+  "required": [
+    "begehren_id",
+    "nb_mp_id",
+    "referenz",
+    "pflicht",
+    "lfd_nr",
+    "grundlage",
+    "faellig_am",
+    "zustand",
+    "folgen"
+  ],
+  "title": "GridConnectionDue",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Zustand": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "offen",
+          "description": "Owed, not yet close to its due date."
+        },
+        {
+          "type": "string",
+          "const": "faellig_bald",
+          "description": "Due within the configured Vorwarnung."
+        },
+        {
+          "type": "string",
+          "const": "versaeumt",
+          "description": "Past its due date and not sent."
+        },
+        {
+          "type": "string",
+          "const": "erfuellt",
+          "description": "Sent in time, or owed without a last day."
+        },
+        {
+          "type": "string",
+          "const": "verspaetet_erfuellt",
+          "description": "Sent after its due date."
+        }
+      ],
+      "description": "How an owed answer stands today."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.netzanschluss.frist.faellig.json"
+}

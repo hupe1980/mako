@@ -4,59 +4,59 @@ import type { Stand } from "./dokument";
 /** Each document the Desk was generated against: its `info.version` and fingerprint. */
 export const STAND: Record<string, Stand> = {
   "accountingd": {
-    "version": "0.60.0",
-    "abdruck": "011349af"
+    "version": "0.61.0",
+    "abdruck": "c07fec74"
   },
   "agentd": {
-    "version": "0.60.0",
-    "abdruck": "a3861907"
+    "version": "0.61.0",
+    "abdruck": "11f67b26"
   },
   "billingd": {
-    "version": "0.60.0",
-    "abdruck": "dfadc076"
+    "version": "0.61.0",
+    "abdruck": "36cfa464"
   },
   "edmd": {
-    "version": "0.60.0",
-    "abdruck": "961fb60a"
+    "version": "0.61.0",
+    "abdruck": "a9718cae"
   },
   "einsd": {
-    "version": "0.60.0",
-    "abdruck": "5b94edf4"
+    "version": "0.61.0",
+    "abdruck": "4d014d43"
   },
   "invoicd": {
-    "version": "0.60.0",
-    "abdruck": "7b978fae"
+    "version": "0.61.0",
+    "abdruck": "6f4455c2"
   },
   "makod": {
-    "version": "0.60.0",
-    "abdruck": "bdfe5f49"
+    "version": "0.61.0",
+    "abdruck": "dadd43b7"
   },
   "marktd": {
-    "version": "0.60.0",
-    "abdruck": "3f40ac9c"
+    "version": "0.61.0",
+    "abdruck": "69138e97"
   },
   "netzbilanzd": {
-    "version": "0.60.0",
-    "abdruck": "4ee31eef"
+    "version": "0.61.0",
+    "abdruck": "3848c8cf"
   },
   "outputd": {
-    "version": "0.60.0",
-    "abdruck": "c28e0f05"
+    "version": "0.61.0",
+    "abdruck": "661a9b16"
   },
   "portald": {
-    "version": "0.60.0",
-    "abdruck": "42f7d310"
+    "version": "0.61.0",
+    "abdruck": "e7f77e1e"
   },
   "processd": {
-    "version": "0.60.0",
-    "abdruck": "579c1525"
+    "version": "0.61.0",
+    "abdruck": "90c49872"
   },
   "productd": {
-    "version": "0.60.0",
-    "abdruck": "05fde556"
+    "version": "0.61.0",
+    "abdruck": "0a66bd04"
   },
   "vertragd": {
-    "version": "0.60.0",
-    "abdruck": "01094b95"
+    "version": "0.61.0",
+    "abdruck": "3defc41d"
   }
 };

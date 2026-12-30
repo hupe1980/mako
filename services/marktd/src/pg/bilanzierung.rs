@@ -1,7 +1,10 @@
 //! PostgreSQL storage: [`PgBilanzierungRepository`] — the first-class,
 //! temporal BO4E `Bilanzierung` resource (BO #3).
 
-use mako_markt::{error::MdmError, repository::BilanzierungRecord};
+use mako_markt::{
+    error::MdmError,
+    repository::{BilanzierungRecord, BilanzierungszuordnungRecord},
+};
 use sqlx::{PgPool, Row, postgres::PgRow};
 use time::OffsetDateTime;
 
@@ -193,6 +196,65 @@ impl PgBilanzierungRepository {
         rows.iter()
             .map(map_row)
             .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| MdmError::Internal(e.to_string()))
+    }
+
+    /// Every Bilanzierung of a Strom MaLo in force at some instant of
+    /// `[von, bis)`, for the first `limit` MaLos after `nach`. A MaLo's rows
+    /// are never split across pages.
+    ///
+    /// # Errors
+    ///
+    /// Propagates database errors.
+    pub async fn zuordnungen(
+        &self,
+        tenant: &str,
+        von: OffsetDateTime,
+        bis: OffsetDateTime,
+        nach: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<BilanzierungszuordnungRecord>, MdmError> {
+        let rows = sqlx::query(
+            r"WITH im_zeitraum AS (
+                  SELECT b.malo_id, m.bilanzierungsgebiet, b.bilanzierungsbeginn,
+                         b.bilanzierungsende, b.bilanzkreis,
+                         b.data->>'zeitreihentyp' AS zeitreihentyp,
+                         b.aggregationszustaendigkeit,
+                         dense_rank() OVER (ORDER BY b.malo_id) AS rang
+                  FROM bilanzierungen b
+                  JOIN malo m ON m.malo_id = b.malo_id AND m.sparte = 'STROM'
+                  WHERE b.tenant = $1
+                    AND b.bilanzierungsbeginn < $3
+                    AND (b.bilanzierungsende IS NULL OR b.bilanzierungsende > $2)
+                    AND ($4::text IS NULL OR b.malo_id > $4)
+              )
+              SELECT malo_id, bilanzierungsgebiet, bilanzierungsbeginn, bilanzierungsende,
+                     bilanzkreis, zeitreihentyp, aggregationszustaendigkeit
+              FROM im_zeitraum
+              WHERE rang <= $5
+              ORDER BY malo_id, bilanzierungsbeginn",
+        )
+        .bind(tenant)
+        .bind(von)
+        .bind(bis)
+        .bind(nach)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| MdmError::Internal(e.to_string()))?;
+        rows.iter()
+            .map(|row| {
+                Ok(BilanzierungszuordnungRecord {
+                    malo_id: row.try_get("malo_id")?,
+                    bilanzierungsgebiet: row.try_get("bilanzierungsgebiet")?,
+                    bilanzierungsbeginn: row.try_get("bilanzierungsbeginn")?,
+                    bilanzierungsende: row.try_get("bilanzierungsende")?,
+                    bilanzkreis: row.try_get("bilanzkreis")?,
+                    zeitreihentyp: row.try_get("zeitreihentyp")?,
+                    aggregationszustaendigkeit: row.try_get("aggregationszustaendigkeit")?,
+                })
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
             .map_err(|e| MdmError::Internal(e.to_string()))
     }
 }

@@ -1,4 +1,5 @@
-//! Guard: no daemon claims a route `mako_service::run` already mounts.
+//! Guard: no daemon claims a route `mako_service::run` already mounts, and none
+//! serves its gauges on the API port.
 //!
 //! The runner assembles the served router as
 //! `ServiceBuilder::new().with_health(…).with_trace_layer().with_metrics().merge(D::build(…))`.
@@ -13,9 +14,11 @@
 //! `GET /metrics` cannot boot. The handler tests build handlers rather than
 //! the assembled router, so nothing else catches it.
 //!
-//! A service that wants its own metrics gives them their own path — `invoicd`
-//! serves `/invoicd/metrics` and `processd` `/obs/metrics`. This holds every
-//! `run::<D>()` daemon to that.
+//! A service with gauges of its own gives them their own path — `invoicd` serves
+//! `/invoicd/metrics` and `processd` `/obs/metrics` — and mounts them in a `fn
+//! operations`, which the runner serves on the operations listener. The routes
+//! carry no token, so on the API port anyone who reaches the service reads its
+//! figures.
 //!
 //! `makod` is exempt and named as such: it predates the runner, drives its own
 //! `main`, and mounts `/metrics` and `/health/*` itself.
@@ -114,6 +117,12 @@ pub fn run(workspace_root: &Path) -> bool {
             let Ok(src) = std::fs::read_to_string(file) else {
                 continue;
             };
+            for n in public_metrics(&src) {
+                findings.push(format!(
+                    "{}:{n} — {name} mounts its gauges outside `fn operations`, on the API port",
+                    file.strip_prefix(workspace_root).unwrap_or(file).display(),
+                ));
+            }
             for (n, line) in src.lines().enumerate() {
                 if line.trim_start().starts_with("//") {
                     continue;
@@ -142,23 +151,45 @@ pub fn run(workspace_root: &Path) -> bool {
 
     if findings.is_empty() {
         println!(
-            "check-runner-routes: {checked} runner-hosted daemon(s) leave the {} runner route(s) alone",
+            "check-runner-routes: {checked} runner-hosted daemon(s) leave the {} runner route(s) \
+             alone and serve their gauges on the operations listener",
             owned.len()
         );
         return true;
     }
     eprintln!(
-        "check-runner-routes: {} route collision(s) — `Router::merge` panics on these at startup:",
+        "check-runner-routes: {} route(s) that collide with the runner's or expose gauges:",
         findings.len()
     );
     for f in &findings {
         eprintln!("  {f}");
     }
     eprintln!(
-        "\nGive the service's own handler its own path — `invoicd` serves\n\
-         `/invoicd/metrics`, `processd` serves `/obs/metrics`."
+        "\nGive the service's own gauges their own path and mount them in\n\
+         `Daemon::operations` — `invoicd` serves `/invoicd/metrics` there."
     );
     false
+}
+
+/// The 1-based lines mounting a `…/metrics` route outside a `fn operations`.
+fn public_metrics(src: &str) -> Vec<usize> {
+    let mut in_operations = false;
+    let mut out = Vec::new();
+    for (n, line) in src.lines().enumerate() {
+        let code = line.trim_start();
+        if code.starts_with("//") {
+            continue;
+        }
+        if let Some((before, after)) = code.split_once("fn ")
+            && (before.is_empty() || before.ends_with(' '))
+        {
+            in_operations = after.starts_with("operations(");
+        }
+        if !in_operations && code.contains("/metrics\"") && !code.contains("/metrics\")") {
+            out.push(n + 1);
+        }
+    }
+    out
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -177,6 +208,17 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gauges_belong_to_the_operations_listener() {
+        let route = ".route(\"/x/metrics\", get(metrics))";
+        let on_api = format!("pub fn router() -> Router {{\n    {route}\n}}");
+        assert_eq!(super::public_metrics(&on_api), [2]);
+        let on_ops = format!("    fn operations(cfg: &C) -> Router {{\n    {route}\n}}");
+        assert!(super::public_metrics(&on_ops).is_empty());
+        let after = format!("{on_ops}\nasync fn build() {{\n{route}");
+        assert_eq!(super::public_metrics(&after), [5]);
+    }
+
     /// A scan that reaches no file has checked nothing, and must say so rather
     /// than report the clean line.
     #[test]

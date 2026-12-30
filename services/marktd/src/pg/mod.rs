@@ -108,7 +108,6 @@ pub fn write_error(e: sqlx::Error) -> MdmError {
 }
 
 pub mod bilanzierung;
-pub mod correlation;
 pub mod device;
 pub mod einwilligung;
 pub mod grundversorger;
@@ -137,7 +136,6 @@ pub mod zuordnungsermaechtigung;
 pub mod zustaendigkeit;
 
 pub use bilanzierung::PgBilanzierungRepository;
-pub use correlation::PgCorrelationIndex;
 pub use device::PgDeviceRepository;
 pub use device::PgSteuerbareRessourceRepository;
 pub use device::PgTechnischeRessourceRepository;

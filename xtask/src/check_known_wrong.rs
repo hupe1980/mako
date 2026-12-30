@@ -120,7 +120,7 @@ const RULES: &[Rule] = &[
         row: "A Netzentgelt component keys on the Lokalitätskomponente",
         pattern: r"(?i)lokalit(ä|ae|a)ts[_ -]?komponente",
         reason: "no published Festlegung or statute names a Lokalitätskomponente; an NNE period \
-                 under AgNes is refused until the Festlegung publishes its parameters",
+                 under AgNes (from 01.01.2029) is refused: mako holds no parameters of it",
     },
     Rule {
         id: "aperak-weekday",
@@ -199,7 +199,7 @@ const RULES: &[Rule] = &[
         id: "asx-sign-only",
         row: "`asx` accepts a sign-only override",
         pattern: r"(?i)asx.{0,30}refuses (a|the) (policy )?layer only when|sign-only (override|overlay).{0,30}(passes|is valid|validates)",
-        reason: "asx 0.24 has no setting that relaxes signing or encryption: \
+        reason: "asx 0.25 has no setting that relaxes signing or encryption: \
                  Profile::bdew() signs and encrypts, build() refuses a client without a \
                  decrypter, and a signed but unencrypted inbound business message is answered EBMS:0103",
     },
@@ -266,7 +266,8 @@ const RULES: &[Rule] = &[
         id: "msbg-29-100kw",
         row: "§29 MsbG mandatory iMSys 7–100 kW band",
         pattern: r"(?i)§ 29 MsbG.{0,80}100 ?kW|\b7 ?[–-] ?100 ?kW",
-        reason: "§ 29 Abs. 1 Nr. 2b MsbG has only a > 7 kW lower bound; no 100 kW cap exists",
+        reason: "§ 29 Abs. 1 Nr. 2b MsbG has only a lower bound (7 kW until 31.12.2026, 2 kW after); \
+                 no 100 kW cap exists",
     },
     Rule {
         id: "enwg-40a-abschlag",

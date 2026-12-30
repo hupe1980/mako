@@ -68,7 +68,15 @@ export async function lesen<P extends GetPfad>(
   } catch (e) {
     throw new ServiceUnavailable(service, e);
   }
-  if (res.ok) return (await res.json()) as Antwort<P>;
+  if (res.ok) {
+    // A 200 whose body does not read is a cut-off answer, not a refusal.
+    try {
+      return (await res.json()) as Antwort<P>;
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new ServiceUnavailable(service, e);
+    }
+  }
   const pr = await problem(res);
   if (res.status >= 500)
     throw new ServiceUnavailable(service, new RestAbgelehnt(res.status, pr.code, sentence(pr)));

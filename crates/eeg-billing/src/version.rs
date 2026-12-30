@@ -219,41 +219,6 @@ impl Default for EegGesetz {
 /// ([`Anspruch`]).
 pub const LETZTE_TABELLIERTE_INBETRIEBNAHME: time::Date = time::macros::date!(2026 - 12 - 31);
 
-// ── § 101 Abs. 1 EEG 2023 — § 100 Abs. 47 under the Genehmigungsvorbehalt ────
-
-/// The day the European Commission's state-aid approval made **§ 100 Abs. 47
-/// EEG 2023** applicable — `None` until it is given.
-///
-/// § 101 Abs. 1 Satz 1 EEG 2023 reserves „§ 100 Absatz 35 und 47" until „der
-/// beihilferechtlichen Genehmigung durch die Europäische Kommission"
-/// (Arbeitsausgabe 23.12.2025, p. 218). Abs. 47 is the opt-in of a
-/// Bestandsanlage into §§ 51 and 51a with the 0,6 ct/kWh uplift
-/// ([`crate::negativpreis::SECT51_OPTIN_ZUSCHLAG_CT_KWH`]); without the
-/// approval a declaration neither earns the uplift nor moves the plant off its
-/// own Fassung's negative-price rule.
-pub const SECT100_ABS47_GENEHMIGT_AB: Option<time::Date> = None;
-
-/// Whether § 100 Abs. 47 EEG 2023 may be applied to the period starting
-/// `periodenbeginn`, given the approval date `genehmigt_ab`.
-///
-/// Keyed on the supply period like [`sect51b_im_zeitraum`]; an unknown period or
-/// an absent approval is `false`.
-#[must_use]
-pub fn sect100_abs47_anwendbar_ab(
-    genehmigt_ab: Option<time::Date>,
-    periodenbeginn: Option<time::Date>,
-) -> bool {
-    matches!((genehmigt_ab, periodenbeginn), (Some(ab), Some(d)) if d >= ab)
-}
-
-/// Whether § 100 Abs. 47 EEG 2023 may be applied to the period starting
-/// `periodenbeginn` — [`sect100_abs47_anwendbar_ab`] at
-/// [`SECT100_ABS47_GENEHMIGT_AB`].
-#[must_use]
-pub fn sect100_abs47_anwendbar(periodenbeginn: Option<time::Date>) -> bool {
-    sect100_abs47_anwendbar_ab(SECT100_ABS47_GENEHMIGT_AB, periodenbeginn)
-}
-
 // ── Error type ────────────────────────────────────────────────────────────────
 
 /// Returned by [`EegGesetz::from_db_year`] when the value is not a known EEG year.

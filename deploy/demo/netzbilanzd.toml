@@ -29,13 +29,12 @@ addr = "0.0.0.0:8680"
 [database]
 url = "postgres://mako:mako@postgres:5432/netzbilanzd"
 
-# MaBiS Summenzeitreihen: the Netzbetreiber filing, the ÜNB receiving, and the
-# Bilanzierungsgebiet the Summenzeitreihen are for — synthetic codes, EIC check
-# character included. Remove the section to run without MaBiS filing.
+# MaBiS Summenzeitreihen: the Netzbetreiber filing and the BIKO receiving —
+# synthetic codes. Which series are filed follows from marktd's Bilanzierungen.
+# Remove the section to run without MaBiS filing.
 [mabis]
-sender_mp_id           = "9900357000004"
-receiver_mp_id         = "9900077000006"
-bilanzierungsgebiet_id = "11YMAKO-TEST-01U"
+sender_mp_id   = "9900357000004"
+receiver_mp_id = "9900077000006"
 
 # Webhook endpoints registered through /api/v1/webhooks/endpoints may name a
 # receiver on this machine (`just dev`). Reported as a warning by `--check-config`.

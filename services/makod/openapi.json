@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -169,7 +169,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DeleteResponse"
+                  "$ref": "#/components/schemas/MaloDeleteResponse"
                 }
               }
             }
@@ -400,7 +400,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DeleteResponse"
+                  "$ref": "#/components/schemas/PartnerDeleteResponse"
                 }
               }
             }
@@ -1241,22 +1241,6 @@
           }
         }
       },
-      "DeleteResponse": {
-        "type": "object",
-        "required": [
-          "mp_id",
-          "deleted"
-        ],
-        "properties": {
-          "deleted": {
-            "type": "boolean"
-          },
-          "mp_id": {
-            "type": "string",
-            "example": "9904829000001"
-          }
-        }
-      },
       "DeliveryKind": {
         "type": "string",
         "description": "How a market message reached its recipient.",
@@ -1678,6 +1662,22 @@
           }
         }
       },
+      "MaloDeleteResponse": {
+        "type": "object",
+        "required": [
+          "malo_id",
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "malo_id": {
+            "type": "string",
+            "example": "10001234558"
+          }
+        }
+      },
       "MarketParty": {
         "type": "object",
         "description": "A participant addressed in one market role.",
@@ -1864,6 +1864,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "PartnerDeleteResponse": {
+        "type": "object",
+        "required": [
+          "mp_id",
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "mp_id": {
+            "type": "string",
+            "example": "9904829000001"
+          }
+        }
       },
       "PartnerResponse": {
         "allOf": [

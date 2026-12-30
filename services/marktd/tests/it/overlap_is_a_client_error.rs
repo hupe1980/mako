@@ -153,7 +153,7 @@ async fn a_self_overlapping_rollenzuordnung_list_is_unprocessable() {
 
 /// A backdated MSB assignment that lands inside an already-closed window.
 ///
-/// `assign_msb` closes the *open* row and ends the new one where the next
+/// `assign_msb_with` closes the *open* row and ends the new one where the next
 /// begins, which handles append and prepend. It does not reopen a closed row,
 /// so an assignment backdated into an existing closed span overlaps it — the
 /// case WiM Teil 2 UC 4.1.1 cares about, since `find_msb_at` must resolve to
@@ -179,16 +179,34 @@ async fn a_backdated_msb_assignment_is_unprocessable() {
         .expect("seed melo");
 
     let repo = PgMeloMsbRepository::new(pool.clone());
-    repo.assign_msb(TENANT, MELO, MSB, date!(2025 - 01 - 01))
-        .await
-        .expect("the first assignment is accepted");
-    repo.assign_msb(TENANT, MELO, NB, date!(2026 - 01 - 01))
-        .await
-        .expect("a later assignment closes the open one and is accepted");
+    repo.assign_msb_with(
+        TENANT,
+        MELO,
+        MSB,
+        date!(2025 - 01 - 01),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("the first assignment is accepted");
+    repo.assign_msb_with(
+        TENANT,
+        MELO,
+        NB,
+        date!(2026 - 01 - 01),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("a later assignment closes the open one and is accepted");
 
     // 2025-06-01 falls inside the now-closed [2025-01-01, 2026-01-01).
     let err = repo
-        .assign_msb(TENANT, MELO, NB, date!(2025 - 06 - 01))
+        .assign_msb_with(
+            TENANT,
+            MELO,
+            NB,
+            date!(2025 - 06 - 01),
+            marktd::pg::MsbDetails::default(),
+        )
         .await
         .expect_err("a backdated assignment inside a closed span must be refused");
     assert_unprocessable(

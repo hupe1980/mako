@@ -1,14 +1,9 @@
-//! Integration tests for GeLi Gas Sperrung / Entsperrung workflows.
-//!
-//! Covers both sides of the gas disconnection / reconnection process:
-//!
-//! - **`geli-gas-sperrung-lf`** — LF side: the LF sends a Sperrauftrag (ORDERS
-//!   17115) or Entsperrauftrag (ORDERS 17117) and awaits the GNB's ORDRSP. The
-//!   state machine is [`mako_engine::sperrung_lf`], which `mako-gpke` exercises
-//!   step by step; the cases here hold what Gas decides — the Sparte its orders
-//!   state, the Entscheidungsbäume a 21039 names, and its window label.
-//! - **`geli-gas-sperrung-nb`** — GNB side: the GNB receives the Anweisung,
-//!   asks the gMSB (ORDERS 17116) and reads its ORDRSP 19118/19119.
+//! The LF side of the Sperrprozess Gas (`geli-gas-sperrung-lf`): the LF sends a
+//! Sperrauftrag (ORDERS 17115) or Entsperrauftrag (ORDERS 17117) and awaits the
+//! GNB's ORDRSP. The state machine is [`mako_engine::sperrung_lf`], which
+//! `mako-gpke` exercises step by step; the cases here hold what Gas decides — the
+//! Sparte its orders state, the Entscheidungsbäume a 21039 names, and its window
+//! label. The GNB side is tested in `sperrung_nb`.
 //!
 //! # Regulatory basis
 //!
@@ -25,11 +20,8 @@ use mako_engine::{
     version::WorkflowId,
     workflow::Workflow as _,
 };
+use mako_geli_gas::GeliGasSperrungLfWorkflow;
 use mako_geli_gas::sperrung_lf::{SperrungLfCommand, SperrungLfState};
-use mako_geli_gas::{
-    GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL, GasSperrungNbCommand, GasSperrungNbState,
-    GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow,
-};
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -38,14 +30,6 @@ fn lf_process() -> Process<GeliGasSperrungLfWorkflow, InMemoryEventStore> {
         InMemoryEventStore::new(),
         TenantId::new(),
         WorkflowId::new("geli-gas-sperrung-lf", "FV2025-10-01"),
-    )
-}
-
-fn nb_process() -> Process<GeliGasSperrungNbWorkflow, InMemoryEventStore> {
-    Process::new(
-        InMemoryEventStore::new(),
-        TenantId::new(),
-        WorkflowId::new("geli-gas-sperrung-nb", "FV2025-10-01"),
     )
 }
 
@@ -185,248 +169,5 @@ async fn lf_timeout_is_a_frist_breach() {
     assert!(
         matches!(state, SperrungLfState::FristAbgelaufen { .. }) && !state.is_terminal(),
         "{state:?}"
-    );
-}
-
-// ── GNB-side tests ────────────────────────────────────────────────────────────
-
-fn receive_sperrung_cmd(validation_passed: bool) -> GasSperrungNbCommand {
-    GasSperrungNbCommand::ReceiveSperrung {
-        document_number: "ORD-1".into(),
-        content_digest: "digest".into(),
-        pid: pid(17115),
-        sender: MarktpartnerCode::new("4012345000023"),
-        receiver: lf_gnb(),
-        location_id: malo(),
-        document_date: "20250601".to_owned(),
-        message_ref: msg("NB-RECV-001"),
-        validation_passed,
-        validation_errors: if validation_passed {
-            vec![]
-        } else {
-            vec!["ORDERS segment BGM missing mandatory reference qualifier".to_owned()]
-        },
-    }
-}
-
-/// New → ValidationPassed: GNB receives a valid Sperrauftrag.
-#[tokio::test]
-async fn nb_receive_valid_sperrauftrag_validation_passed() {
-    let p = nb_process();
-
-    p.run(receive_sperrung_cmd(true), RunOptions::system())
-        .await
-        .expect("ReceiveSperrung (valid) must succeed from New");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungNbState::ValidationPassed(_)),
-        "expected ValidationPassed, got: {state:?}",
-    );
-}
-
-/// New → Rejected: GNB receives an invalid Sperrauftrag (validation failed).
-#[tokio::test]
-async fn nb_receive_invalid_sperrauftrag_transitions_to_rejected() {
-    let p = nb_process();
-
-    p.run(receive_sperrung_cmd(false), RunOptions::system())
-        .await
-        .expect("ReceiveSperrung (invalid) must not return Err — it emits Rejected event");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungNbState::Rejected { .. }),
-        "expected Rejected after failed validation, got: {state:?}",
-    );
-    assert!(state.is_terminal(), "Rejected must be terminal");
-}
-
-/// Happy path: New → ValidationPassed → Ausgefuehrt.
-#[tokio::test]
-async fn nb_happy_path_ausgefuehrt() {
-    let p = nb_process();
-
-    p.run(receive_sperrung_cmd(true), RunOptions::system())
-        .await
-        .expect("receive");
-
-    p.run(
-        GasSperrungNbCommand::BestaetigueSperrung {
-            durchgefuehrt: true,
-            reason: None,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("BestaetigueSperrung must succeed from ValidationPassed");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungNbState::Ausgefuehrt(_)),
-        "expected Ausgefuehrt, got: {state:?}",
-    );
-    assert!(state.is_terminal(), "Ausgefuehrt must be terminal");
-}
-
-/// GNB-side: confirm with `durchgefuehrt = false` → Rejected (non-execution recorded as failure).
-///
-/// When the GNB cannot carry out the Sperrung, the process is rejected — not
-/// considered executed. `Ausgefuehrt` only applies when `durchgefuehrt = true`.
-#[tokio::test]
-async fn nb_bestaetige_nicht_durchgefuehrt_transitions_to_rejected() {
-    let p = nb_process();
-
-    p.run(receive_sperrung_cmd(true), RunOptions::system())
-        .await
-        .expect("receive");
-
-    p.run(
-        GasSperrungNbCommand::BestaetigueSperrung {
-            durchgefuehrt: false,
-            reason: Some("Kundenanlage nicht zugänglich".to_owned()),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("BestaetigueSperrung (nicht durchgeführt) must succeed");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungNbState::Rejected { .. }),
-        "expected Rejected when durchgefuehrt=false, got: {state:?}",
-    );
-    assert!(state.is_terminal(), "Rejected must be terminal");
-}
-
-/// GNB-side: receive gMSB Bestätigung (ORDRSP 19118) is recorded.
-#[tokio::test]
-async fn nb_receive_msb_antwort_bestaetigung() {
-    let p = nb_process();
-
-    p.run(receive_sperrung_cmd(true), RunOptions::system())
-        .await
-        .expect("receive");
-
-    p.run(
-        GasSperrungNbCommand::ReceiveMsbAntwort {
-            pid: pid(19118),
-            is_confirmed: true,
-            message_ref: msg("MSB-ORDRSP-001"),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("ReceiveMsbAntwort (Bestätigung) must succeed from ValidationPassed");
-
-    // After gMSB confirms, GNB must still explicitly BestaetigueSperrung
-    let state = p.state().await.expect("state");
-    assert!(
-        !state.is_terminal(),
-        "process must not be terminal after gMSB Bestätigung alone — GNB must confirm execution",
-    );
-}
-
-/// GNB-side: Stornierung received from LF → Storniert.
-#[tokio::test]
-async fn nb_receive_stornierung_transitions_to_storniert() {
-    let p = nb_process();
-
-    p.run(receive_sperrung_cmd(true), RunOptions::system())
-        .await
-        .expect("receive");
-
-    p.run(
-        GasSperrungNbCommand::ReceiveStornierung {
-            pid: pid(39000),
-            sender: MarktpartnerCode::new("4012345000023"),
-            message_ref: msg("LF-STORNO-NB-001"),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("ReceiveStornierung must succeed from ValidationPassed");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GasSperrungNbState::Storniert(_)),
-        "expected Storniert, got: {state:?}",
-    );
-    assert!(state.is_terminal(), "Storniert must be terminal");
-}
-
-/// GNB-side: its own answer window lapses → `FristAbgelaufen`, a Frist breach
-/// the operator sees; the Sperrauftrag is still owed its answer.
-#[tokio::test]
-async fn nb_timeout_is_a_frist_breach() {
-    let p = nb_process();
-
-    p.run(receive_sperrung_cmd(true), RunOptions::system())
-        .await
-        .expect("receive");
-
-    let label = Box::from(GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL);
-    p.run(
-        GasSperrungNbCommand::TimeoutExpired {
-            deadline_id: DeadlineId::new(),
-            label,
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("TimeoutExpired must succeed from active state");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        state.label() == "FristAbgelaufen" && !state.is_terminal(),
-        "state after TimeoutExpired must be FristAbgelaufen, got: {state:?}",
-    );
-}
-
-/// GNB-side: domain data is preserved through state transitions.
-#[tokio::test]
-async fn nb_domain_data_preserved_in_validation_passed() {
-    let p = nb_process();
-
-    let location = MaLo::new("DE00123456789012345678901234567890");
-    let sender = MarktpartnerCode::new("4012345000023");
-
-    p.run(
-        GasSperrungNbCommand::ReceiveSperrung {
-            document_number: "ORD-1".into(),
-            content_digest: "digest".into(),
-            pid: pid(17115),
-            sender: sender.clone(),
-            receiver: lf_gnb(),
-            location_id: location.clone(),
-            document_date: "20250601".to_owned(),
-            message_ref: msg("NB-RECV-DATA"),
-            validation_passed: true,
-            validation_errors: vec![],
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("receive");
-
-    let state = p.state().await.expect("state");
-    let data = state
-        .sperrung_data()
-        .expect("ValidationPassed must have domain data");
-
-    assert_eq!(data.location_id, location, "location_id preserved");
-    assert_eq!(data.sender, sender, "sender preserved");
-    assert_eq!(data.document_date, "20250601", "document_date preserved");
-}
-
-/// APERAK Frist constant: the GNB-side deadline label matches the 10-WT window.
-#[test]
-fn nb_antwort_window_label_is_correct() {
-    assert!(
-        GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL.contains("geli-gas-sperrung-nb")
-            && !GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL.contains("10wt"),
-        "the Gas Sperrung answer window is 1 Werktag on the Sparte-neutral 17115/17117 \
-         row, not the 10 Werktage the old label advertised from a Festlegung that has \
-         no Sperrprozess in it: {GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL}",
     );
 }

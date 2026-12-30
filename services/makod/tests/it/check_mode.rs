@@ -244,6 +244,9 @@ primary = true
 #[test]
 fn check_accepts_an_authenticated_port_with_credentials() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let signer_ca = dir.path().join("signer-ca.pem");
+    let ca = asx::testkit::pki::TestCa::new("SM-Root", asx::testkit::pki::KeyAlg::EcP256);
+    std::fs::write(&signer_ca, ca.cert_pem()).expect("write");
     let cfg = write_config(
         dir.path(),
         r#"
@@ -269,6 +272,8 @@ primary = true
             "--allow-unauthenticated-webdienste-client",
             "--check",
         ])
+        .arg("--webdienste-signer-ca")
+        .arg(&signer_ca)
         .output()
         .expect("spawn makod");
     assert!(

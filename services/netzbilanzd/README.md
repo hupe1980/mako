@@ -55,8 +55,9 @@ Redispatch location refusals name the affected `tr_id` alongside any quarter-hou
 `edmd_url`/`edmd_api_key`, `inbound_secret`, `[database] url`, `[oidc]` (or
 `allow_insecure_no_auth = true` in dev) and `zahlungsziel_werktage` — required,
 at least 10 (GPKE Teil 2 Kap. 3.3.2 Nr. 1, S. 90). `[mabis]` (`sender_mp_id`,
-`receiver_mp_id`, a Y-type EIC `bilanzierungsgebiet_id`) switches the BIKO
-filing on. `erp_webhook_url`/`erp_webhook_secret` name the webhook endpoint
+`receiver_mp_id`) switches on the filing of the BK-SZR (Kategorie A) with the
+BIKO, one series per Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp; the DBA
+and the VZR are not filed. `erp_webhook_url`/`erp_webhook_secret` name the webhook endpoint
 `default`; `[subscriptions]` sets `retention_days` and, for `just dev`,
 `allow_loopback`. netzbilanzd has no `[policy]` section.
 

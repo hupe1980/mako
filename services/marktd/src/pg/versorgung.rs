@@ -515,7 +515,12 @@ impl PgVersorgungsStatusRepository {
         .map_err(internal)
     }
 
-    /// NB received a Lieferbeginn-Anfrage — record the announced assignment.
+    /// NB received a Lieferbeginn-Anfrage — record the announced assignment
+    /// without touching `lieferstatus` or a running one.
+    ///
+    /// `prozent` is the share the Anmeldung registers — `Decimal::ONE_HUNDRED`
+    /// for an untranchierte Marktlokation, the percentage of a Tranche for a
+    /// partial assignment, whose `tranche_id` is its `SG5 LOC+Z21`.
     ///
     /// The E_0622 check for a competing Anmeldung needs each pending supplier.
     ///
@@ -724,7 +729,10 @@ impl PgVersorgungsStatusRepository {
         Ok(true)
     }
 
-    /// The E/G becomes the sole supplier of record.
+    /// The E/G becomes the sole supplier of record (§§ 36, 38 EnWG).
+    ///
+    /// `eog_seit` anchors the three-month maximum of § 38 Abs. 4 EnWG for
+    /// `Ersatzversorgung`.
     ///
     /// Every announced assignment is preserved — its confirmation is what ends
     /// the fallback supply.
@@ -1026,134 +1034,5 @@ impl PgVersorgungsStatusRepository {
             page,
             size,
         })
-    }
-
-    /// Record an announced incoming Lieferant (partial update).
-    ///
-    /// Called when a UTILMD 55001 / 55077 / 44001 (`de.mako.engine.process.initiated`,
-    /// NB side) is received. Adds one [`ZuordnungsStatus::Angekuendigt`](mako_markt::repository::ZuordnungsStatus::Angekuendigt)
-    /// assignment without touching `lieferstatus` or any running one.
-    ///
-    /// `prozent` is the share the Anmeldung registers — `Decimal::ONE_HUNDRED`
-    /// for an untranchierte Marktlokation, the percentage of a Tranche
-    /// for a partial assignment. `tranche_id` names the Tranche
-    /// (`SG5 LOC+Z21`) when there is one.
-    ///
-    /// Re-announcing the same `(lf_mp_id, tranche_id, process_id)` updates that assignment
-    /// in place, so an at-least-once redelivery is idempotent.
-    ///
-    /// Inserts a new row as `Unbeliefert` if none exists yet for this MaLo.
-    /// Appends to `versorgungsstatus_history` on every successful write.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one assignment carries its full identity"
-    )]
-    pub async fn announce_lf_next(
-        &self,
-        malo_id: &MaloId,
-        tenant: &str,
-        lf_mp_id_next: &str,
-        lf_next_lieferbeginn: Option<Date>,
-        prozent: Decimal,
-        tranche_id: Option<&str>,
-        nb_mp_id: &str,
-        process_id: Option<uuid::Uuid>,
-    ) -> Result<(), MdmError> {
-        let mut tx = self.pool.begin().await.map_err(internal)?;
-        Self::announce_lf_next_tx(
-            &mut tx,
-            malo_id,
-            tenant,
-            lf_mp_id_next,
-            lf_next_lieferbeginn,
-            None,
-            prozent,
-            tranche_id,
-            nb_mp_id,
-            process_id,
-        )
-        .await?;
-        tx.commit().await.map_err(internal)
-    }
-
-    /// Confirm one pending assignment in the originating process.
-    pub async fn confirm_supply(
-        &self,
-        malo_id: &MaloId,
-        tenant: &str,
-        lf_mp_id: Option<&str>,
-        process_id: Option<uuid::Uuid>,
-    ) -> Result<(), MdmError> {
-        let mut tx = self.pool.begin().await.map_err(internal)?;
-        Self::confirm_supply_tx(&mut tx, malo_id, tenant, lf_mp_id, process_id, None, &[]).await?;
-        tx.commit().await.map_err(internal)
-    }
-
-    /// End the named supplier's assignment, preserving pending announcements.
-    pub async fn end_supply(
-        &self,
-        malo_id: &MaloId,
-        tenant: &str,
-        lf_mp_id: &str,
-        nb_mp_id: &str,
-        lieferende: Date,
-        process_id: uuid::Uuid,
-    ) -> Result<(), MdmError> {
-        let mut tx = self.pool.begin().await.map_err(internal)?;
-        Self::end_supply_tx(
-            &mut tx, malo_id, tenant, lf_mp_id, nb_mp_id, lieferende, process_id,
-        )
-        .await?;
-        tx.commit().await.map_err(internal)
-    }
-
-    /// Record the start of the statutory fallback supply (§38/§36 EnWG).
-    ///
-    /// Called when the EoG Zuordnung completes (UTILMD 55013/44013
-    /// `de.mako.engine.process.completed`): the Grundversorger becomes the supplier
-    /// of record. Atomically sets
-    /// - `lieferstatus = Ersatzversorgung` or `Grundversorgung`
-    ///   (`eog_status` must be one of the two; any other value is an error),
-    /// - the running assignment replaced by a single 100 % `gv_mp_id` one
-    ///   beginning at `eog_seit`,
-    /// - `eog_seit = start of the fallback supply` (anchors the §38 Abs. 4
-    ///   3-month maximum for `Ersatzversorgung`),
-    ///
-    /// while preserving every announced assignment — a pending regular supplier
-    /// switch ends the fallback supply on confirmation.
-    /// Appends to `versorgungsstatus_history` on every successful write.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "regulatory transition carries its full context"
-    )]
-    pub async fn begin_eog_supply(
-        &self,
-        malo_id: &MaloId,
-        tenant: &str,
-        gv_mp_id: &str,
-        nb_mp_id: &str,
-        eog_status: LieferStatus,
-        eog_seit: Option<Date>,
-        process_id: Option<uuid::Uuid>,
-    ) -> Result<(), MdmError> {
-        let mut tx = self.pool.begin().await.map_err(internal)?;
-        Self::begin_eog_supply_tx(
-            &mut tx, malo_id, tenant, gv_mp_id, nb_mp_id, eog_status, eog_seit, process_id,
-        )
-        .await?;
-        tx.commit().await.map_err(internal)
-    }
-
-    /// Withdraw one pending assignment in the originating process.
-    pub async fn clear_lf_next(
-        &self,
-        malo_id: &MaloId,
-        tenant: &str,
-        lf_mp_id: Option<&str>,
-        process_id: Option<uuid::Uuid>,
-    ) -> Result<(), MdmError> {
-        let mut tx = self.pool.begin().await.map_err(internal)?;
-        Self::clear_lf_next_tx(&mut tx, malo_id, tenant, lf_mp_id, process_id).await?;
-        tx.commit().await.map_err(internal)
     }
 }

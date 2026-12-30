@@ -227,6 +227,14 @@ pub trait Daemon: Send + 'static {
         async { Ok(Vec::new()) }
     }
 
+    /// Routes for the operations listener, beside `/metrics`: the gauges a
+    /// daemon reads from its store at scrape time. They carry no token, so they
+    /// never belong in [`Daemon::build`], whose port is public;
+    /// `cargo xtask check-runner-routes` holds that. Default: none.
+    fn operations(_cfg: &Arc<Self::Config>, _ctx: &ServiceContext) -> axum::Router {
+        axum::Router::new()
+    }
+
     /// Build the domain [`axum::Router`] and spawn background workers on
     /// `ctx.shutdown`. The runner merges this with the infra routes (health,
     /// metrics, tracing) — do not add those here.
@@ -428,6 +436,7 @@ async fn serve_bound<D: Daemon>(
         .merge(crate::health::operations_routes(move || {
             readiness::<D>(probes.clone())
         }))
+        .merge(D::operations(&cfg, &ready_ctx))
         .with_metrics()
         .with_trace_layer()
         .build();
@@ -485,6 +494,20 @@ async fn serve_all(
 /// `--print-config` and boot all read, from this one function.
 #[must_use]
 pub fn setup_report<D: Daemon>(cfg: &D::Config) -> crate::setup::Einrichtung {
+    #[cfg(feature = "oidc")]
+    let demo = crate::oidc::demo::admitted();
+    #[cfg(not(feature = "oidc"))]
+    let demo = false;
+    setup_report_in::<D>(cfg, demo)
+}
+
+/// [`setup_report`] in a process that may (`demo`) or may not run the demo
+/// sign-in.
+#[cfg_attr(
+    not(feature = "oidc"),
+    expect(unused_variables, reason = "only the `[oidc]` findings read it")
+)]
+fn setup_report_in<D: Daemon>(cfg: &D::Config, demo: bool) -> crate::setup::Einrichtung {
     #[cfg_attr(
         not(feature = "oidc"),
         expect(unused_mut, reason = "only the `[oidc]` findings extend the list")
@@ -492,7 +515,7 @@ pub fn setup_report<D: Daemon>(cfg: &D::Config) -> crate::setup::Einrichtung {
     let mut befunde = D::validate(cfg);
     #[cfg(feature = "oidc")]
     if let Some(oidc) = cfg.oidc() {
-        befunde.extend(oidc.befunde("oidc"));
+        befunde.extend(oidc.befunde("oidc", demo));
     }
     crate::setup::Einrichtung::neu(
         D::NAME,
@@ -511,7 +534,11 @@ pub fn setup_report<D: Daemon>(cfg: &D::Config) -> crate::setup::Einrichtung {
 ///
 /// Every blocking finding, as a [`crate::findings::Verweigerung`].
 pub fn validate_config<D: Daemon>(cfg: &D::Config) -> anyhow::Result<crate::setup::Einrichtung> {
-    let e = setup_report::<D>(cfg);
+    startbar::<D>(setup_report::<D>(cfg))
+}
+
+/// `e`, its findings logged, or the refusal its blocking ones amount to.
+fn startbar<D: Daemon>(e: crate::setup::Einrichtung) -> anyhow::Result<crate::setup::Einrichtung> {
     crate::findings::log(D::NAME, &e.befunde);
     if e.bereit {
         Ok(e)
@@ -595,14 +622,15 @@ fn mount<D: Daemon>(domain: axum::Router, ready_ctx: ServiceContext) -> axum::Ro
 /// A daemon with a database gets a **lazy** pool on an address nothing listens
 /// on: `build` may hand it to workers and routers, and a statement executed
 /// against it fails fast instead of connecting. The shutdown token is cancelled
-/// once the router is built, so the workers `build` spawned stop.
+/// once the router is built, so the workers `build` spawned stop. The demo
+/// sign-in is admitted as under `MAKO_DEMO=1`.
 ///
 /// # Errors
 ///
 /// Whatever [`Daemon::build`] refuses — a config that must not start.
 #[cfg(feature = "testing")]
 pub async fn build_for_test<D: Daemon>(cfg: D::Config) -> anyhow::Result<axum::Router> {
-    let einrichtung = validate_config::<D>(&cfg)?;
+    let einrichtung = startbar::<D>(setup_report_in::<D>(&cfg, true))?;
     crate::policy::export_metric(D::NAME, &einrichtung.policy);
     let pool = match cfg.database() {
         Some(_) => Some(
@@ -631,7 +659,7 @@ pub async fn build_for_test_on<D: Daemon>(
     cfg: D::Config,
     pool: PgPool,
 ) -> anyhow::Result<axum::Router> {
-    let einrichtung = validate_config::<D>(&cfg)?;
+    let einrichtung = startbar::<D>(setup_report_in::<D>(&cfg, true))?;
     crate::policy::export_metric(D::NAME, &einrichtung.policy);
     let db = cfg
         .database()
@@ -899,6 +927,9 @@ mod listener_tests {
         async fn build(_cfg: Arc<Cfg>, _ctx: ServiceContext) -> anyhow::Result<Router> {
             Ok(Router::new())
         }
+        fn operations(_cfg: &Arc<Cfg>, _ctx: &ServiceContext) -> Router {
+            Router::new().route("/twoports/metrics", axum::routing::get(|| async { "x" }))
+        }
         async fn listeners(cfg: Arc<Cfg>, _ctx: ServiceContext) -> anyhow::Result<Vec<Listener>> {
             // The daemon's own layer refuses every request it wraps: a health
             // probe that answers 200 on this port was merged outside it.
@@ -959,6 +990,8 @@ mod listener_tests {
         assert_eq!(get(main, "/metrics").await, 404);
         assert_eq!(get(extra, "/metrics").await, 401);
         assert_eq!(get(ops, "/api/x").await, 404);
+        assert_eq!(get(ops, "/twoports/metrics").await, 200);
+        assert_eq!(get(main, "/twoports/metrics").await, 404);
         for endpoint in ["/livez", "/readyz", "/metrics"] {
             assert_eq!(get(ops, endpoint).await, 200);
         }
@@ -1120,7 +1153,7 @@ mod einrichtung_tests {
             secrecy::SecretString::from("k-1".to_owned()),
             "caller",
             "t1",
-            vec![],
+            vec!["NB".to_owned()],
             vec![],
         )]);
         let cedar = crate::cedar::CedarEnforcer::from_policy_str(

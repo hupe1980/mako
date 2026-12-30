@@ -55,13 +55,17 @@ impl UpstreamClient {
         Self(Upstream::new(name, base_url, api_key, client))
     }
 
-    /// GET a JSON body. `None` on 404.
+    /// GET a JSON body; `query` values are percent-encoded. `None` on 404.
     ///
     /// # Errors
     ///
     /// Transport failure, a non-404 error status, or a body that is not JSON.
-    pub async fn get_json(&self, path: &str) -> Result<Option<serde_json::Value>, UpstreamError> {
-        self.0.json(self.0.get(path)).await
+    pub async fn get_json(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Option<serde_json::Value>, UpstreamError> {
+        self.0.json(self.0.get(path).query(query)).await
     }
 
     /// GET raw bytes with their content type — a PDF, which is neither JSON nor

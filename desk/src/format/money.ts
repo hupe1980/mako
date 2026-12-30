@@ -2,6 +2,7 @@
 // handed to Intl.NumberFormat as a string, which formats it without converting
 // to a binary float, so `0.10000` cannot become `0.1000000000000000055…`.
 
+import { sprache } from "../i18n";
 import type { Decimal } from "./brands";
 import { perSprache } from "./locale";
 
@@ -64,3 +65,23 @@ export function formatExactQuantity(value: string): string {
 export function alsMesswert(v: string): number {
   return Number.parseFloat(v);
 }
+
+/**
+ * A number as the person typed it in the Sprache in force — `1.234,56` — as a
+ * decimal string with at most `stellen` places.
+ */
+export function parseDezimal(eingabe: string, stellen: number): Decimal | null {
+  const [tausend, komma] = sprache() === "en" ? [",", "."] : [".", ","];
+  const [ganz = "", bruch, ...rest] = eingabe.trim().split(komma);
+  const gruppen = ganz.split(tausend);
+  const gruppiert =
+    gruppen.length === 1 ||
+    (/^\d{1,3}$/.test(gruppen[0] ?? "") && gruppen.slice(1).every((g) => /^\d{3}$/.test(g)));
+  const ziffern = gruppen.join("");
+  if (!gruppiert || rest.length > 0 || !/^\d+$/.test(ziffern)) return null;
+  if (bruch !== undefined && (!/^\d+$/.test(bruch) || bruch.length > stellen)) return null;
+  return (bruch === undefined ? ziffern : `${ziffern}.${bruch}`) as Decimal;
+}
+
+/** An amount as the person typed it, to the cent. */
+export const parseBetrag = (eingabe: string): Decimal | null => parseDezimal(eingabe, 2);

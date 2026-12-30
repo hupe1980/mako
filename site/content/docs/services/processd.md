@@ -14,7 +14,8 @@ whatever the tree cannot decide for an operator. Beside the decisions it keeps
 the [process read model](#process-read-model) — one row per process, its
 Antwortfrist, the per-PID KPIs and the § 7a Abs. 5 EnWG Gleichbehandlung
 evidence — and, in an NB build, the
-[Sperr-/Entsperrauftrag queue](#sperr-entsperrauftrag-queue-nb-role). Terms are defined in the
+[Sperr-/Entsperrauftrag queue](#sperr-entsperrauftrag-queue-nb-role). Other work
+on site leaves an NB or MSB build as a [Feldauftrag](#feldauftraege). Terms are defined in the
 [glossary](@/docs/architecture/domain-model.md#glossary); which PID belongs to
 which process is the [process map](@/docs/reference/processes.md).
 
@@ -23,7 +24,7 @@ graph TB
     marktd["marktd :8180<br/>fan-out"]
     processd["processd :8580<br/>(this service)"]
     makod["makod :8080"]
-    pg["PostgreSQL<br/>anmeldung_decisions · abmeldeanfragen<br/>approval_queue · eog_activations<br/>neuanlage_faelle · process_projections<br/>sperr_orders"]
+    pg["PostgreSQL<br/>anmeldung_decisions · abmeldeanfragen<br/>approval_queue · eog_activations<br/>neuanlage_faelle · process_projections<br/>sperr_orders · feldauftraege"]
 
     marktd -->|"de.mako.engine.* · de.mako.markt.versorgung.*<br/>HMAC POST /webhook"| processd
 
@@ -158,7 +159,7 @@ and policy to each other in both directions.
 | `POST /api/v1/klaerfaelle/{id}/dispatch` | `dispatch-case`, then `decide-queue` in the Freigabe's Marktrolle | `NB`, `LF` or `MSB` |
 | `GET /api/v1/eog` | `read-eog` | any caller of the tenant |
 | `GET /api/v1/neuanlage` | `read-neuanlage` | any caller of the tenant |
-| `POST /api/v1/queue/{id}/approve` · `/reject` | `decide-queue` | `NB`, `LF` or `MSB` |
+| `POST /api/v1/queue/{id}/approve` · `/reject` | `decide-queue`, in the entry's Marktrolle (`GNB` counts as `NB`, `LFG` as `LF`) | `NB`, `LF` or `MSB` |
 | `GET /api/v1/counterparties` · `/{mp_id}/{rolle}` | `read-counterparty` | `NB`, `LF` or `MSB`; rows kept to the caller's Marktrollen |
 | `PUT /api/v1/neuanlage/{id}/identifikation` | `identify-neuanlage` | `NB` |
 | `POST /api/v1/start-supply[-gas]` · `end-supply[-gas]` · `kuendigung[-gas]` | `initiate-supply` | `LF` |
@@ -166,11 +167,15 @@ and policy to each other in both directions.
 | `GET /obs/kpis` · `GET /api/v1/audit/gleichbehandlung` | `read-kpi` | any caller of the tenant |
 | `GET /obs/overdue` | `read-overdue` | any caller of the tenant |
 | `POST /api/v1/obs/rebuild` | `rebuild-projection` | `ADMIN` |
-| `GET /obs/metrics` | — (restrict at the ingress) | scraper |
+| `GET /obs/metrics` | — (operations listener only) | scraper |
 | `GET /api/v1/sperr-orders` · `/{id}` · `/stats` | `read-sperr-order` | `NB` |
 | `POST /api/v1/sperr-orders` | `create-sperr-order` | `NB` |
+| `PUT /api/v1/sperr-orders/{id}/answer` · `/cancellation-answer` | `answer-sperr-order` | `NB` |
 | `PUT /api/v1/sperr-orders/{id}/execute` · `/fail` · `/external-ref` | `execute-sperr-order` | `NB` |
 | `PUT /api/v1/sperr-orders/{id}/cancel` | `cancel-sperr-order` | `NB` |
+| `GET /api/v1/feldauftraege` · `/{id}` · `/arten` | `read-feldauftrag` | `NB` or `MSB`; orders kept to the caller's Marktrollen |
+| `POST /api/v1/feldauftraege` · `PUT /{id}/stornierung` | `create-feldauftrag` | `NB` or `MSB` |
+| `PUT /api/v1/feldauftraege/{id}/planung` · `POST /{id}/ergebnis` | `report-feldauftrag` | `NB` or `MSB` |
 | `/api/v1/webhooks/**` | `manage-subscription` | `ADMIN` |
 | `GET /api/v1/events` | `read-events` | `ADMIN` |
 | `GET /api/v1/openapi.json` | — | anyone who reaches the port |
@@ -255,7 +260,20 @@ roles and MP-IDs must match the announcement.
 
 The **Heute** list shows the original document and transaction on a Klärfall when available. Open the case to copy the identifiers, check both market parties and see which direction the message travelled. For an IFTSTA 21029, the answer context distinguishes a decision you owe, a reply you expect, an informational copy and an unresolved obligation. REST and MCP apply the same tenant and role checks.
 
-The original Klärfall keeps the two delivery legs visible after it closes. Find it from the process by business key or original process ID in the Desk, or pass its process UUID as `originating_process_id` to `list_klaerfaelle` or `GET /api/v1/klaerfaelle`. On its detail endpoint or `get_klaerfall`, `delivery_receipts.status` is `available` when makod returns valid evidence for the intended parties. The `parties` field identifies the applicant and incumbent from the recorded decision even while a receipt is outstanding or the reader is unavailable. Each populated leg identifies the PID, recipient, originating event, outbox entry, transport message and receipt time. An external AS4 leg includes the signed receipt ID. A local leg records acceptance by the addressed local party. An empty leg still awaits evidence. If the reader fails, the case returns its history with `status: unavailable`. The Desk refreshes the evidence while you keep the case open. With a site Cedar policy, grant the principal behind processd’s makod key `ReadProcess` on the NB workflow `gpke-supplier-change` for this tenant.
+The Klärfall keeps the two delivery legs after it closes. Find it in the Desk by
+business key or process ID, or pass the process UUID as `originating_process_id`
+to `GET /api/v1/klaerfaelle` or `list_klaerfaelle`.
+
+| `delivery_receipts` | Meaning |
+|---|---|
+| `status: available` | makod returned valid evidence for the intended parties |
+| `status: unavailable` | the reader failed; the case still returns its history |
+| `parties` | applicant and incumbent from the recorded decision, stated even without a receipt |
+| a filled leg | PID, recipient, event, outbox entry, transport message and receipt time; an AS4 leg adds the signed receipt ID, a local leg the acceptance by the addressed party |
+| an empty leg | the receipt is outstanding |
+
+With a site Cedar policy, grant the principal behind processd's makod key
+`ReadProcess` on the NB workflow `gpke-supplier-change` for this tenant.
 
 
 For an earlier end reported by the Gas incumbent, the NB counts from receipt
@@ -736,10 +754,21 @@ The ESA Werteanfrage dispatches its refusal only; its Angebot goes through the
 The 45-minute APERAK window is a separate clock, owned by `makod`.
 
 ```
-GET  /api/v1/queue                → list entries, the earliest expires_at first
+GET  /api/v1/queue                → pending entries, the earliest expires_at first
 POST /api/v1/queue/{id}/approve   → dispatch the approve command via makod, mark Approved
 POST /api/v1/queue/{id}/reject    → dispatch the reject command via makod, mark Rejected
 ```
+
+`GET /api/v1/queue` answers `{ freigaben, gesamt, weiter }`: 50 entries, or
+`limit` (1 to 200). `gesamt` counts every match, not the page. Pass `weiter`
+back as `nach` for the next page; it is absent on the last. Without `status` you
+get the pending entries. `marktrolle`, `process_id`, `malo_id` and `pid` narrow
+the list, and a filter that does not parse is `400 invalid_queue_filter`.
+
+Each entry says why it waits in `grund`: a stable `code`
+(`affiliate_held`, `device_master_data_required`, …), its `params` and, where a
+check produced a text, the English `finding`. Render the sentence from the
+`code`; the document's `ApprovalReasonCode` lists every value.
 
 A decision may carry an `Idempotency-Key` (the Desk sends one with every
 held decision), as may `POST /api/v1/klaerfaelle/{id}/dispatch`: a resend with
@@ -1143,15 +1172,32 @@ warning; a sweep returning a full batch reports `saturated`.
 
 ## Sperr-/Entsperrauftrag queue (NB role)
 
-An NB build manages physical Sperrung and Entsperrung orders. Operators can create
-orders directly. A verified `de.mako.engine.process.initiated` with the facts of a
-17115 or 17117 also opens a work order, keyed on its source `process_id`. The
-field team records the outcome with `/execute` or `/fail`. For a market order,
-processd queues the report to makod, which records it on the NB process. Physical
-execution at the LF requires the NB’s separate IFTSTA 21039.
+An NB build works the Sperr- and Entsperraufträge of both Sparten: Strom under
+GPKE Teil 2 Kap. 3.5, Gas under the BDEW-AWH Sperrprozesse Gas V1.0. A market
+order moves through the queue in three steps:
+
+1. **It arrives.** A verified `de.mako.engine.process.initiated` with the facts
+   of a 17115 or 17117 opens the order, keyed on its `process_id`.
+2. **It is answered.** Until a person confirms it, the order is no field work:
+   it stays off `?due=true` and out of `de.mako.sperr.auftrag.faellig`. See
+   [Answering the Lieferant](#sperr-answer).
+3. **It is carried out and reported.** `/execute` or `/fail` records the
+   outcome, and makod sends the Lieferant an IFTSTA 21039. A successful visit is
+   also reported to the MSB marktd names for the Marktlokation on that day.
+
+An operator can create an order of its own. Nobody waits for its answer, and it
+closes locally.
+
+| `status` | Meaning |
+|---|---|
+| `pending` | Waiting for its answer, for its day, or for the visit |
+| `rejected` | The NB refused it with an ORDRSP 19117 |
+| `executed` · `failed` | Ended by the field report |
+| `cancelled` | Withdrawn by a confirmed Stornierung, or by the operator who created it |
 
 | Column | EDIFACT | Meaning |
 |---|---|---|
+| `sparte` | — | `STROM` or `GAS`; picks the Entscheidungsbäume. Required on `POST` |
 | `order_type` | `BGM+Z51` / `Z52` | Sperrung / Entsperrung |
 | `ausfuehrung_am` | `DTM+203` | A **fixed** date the LF requires (hint [533]: a Gerichtsvollzieher may have set it) |
 | `fruehestens_am` | `DTM+469` | Execute at the next opportunity, but **not before** this date |
@@ -1162,24 +1208,102 @@ execution at the LF requires the NB’s separate IFTSTA 21039.
 `ausfuehrung_am` and `fruehestens_am` are alternatives (AHB conditions
 [55]/[56]), enforced in the API and by a `CHECK`.
 
-### Timing — three clocks, all published
+### The next step
 
-BK6-24-174 GPKE Teil 2 Kap. 3.5.1.2 / 3.5.2.2 state three deadlines, counted in
+`GET /api/v1/sperr-orders` answers `{orders, saturated}`; `saturated: true`
+means the `limit` cut the list. An order that is not settled names its next step in
+`schritt` and that step's Frist in `schritt_faellig_at`, and
+`?schritt=` lists the orders of one step:
+
+| `schritt` | What is open |
+|---|---|
+| `stornierung` | The Stornierung waits for its answer |
+| `antwort` | The Lieferant's order waits for its answer |
+| `ausfuehrung` | The visit |
+| `bericht` | The outcome is on its way to the Lieferant |
+
+`GET /api/v1/sperr-orders/{id}` adds what each open step may say, so a client
+holds no code list of its own:
+
+| Field | Holds |
+|---|---|
+| `antwort_codeliste`, `antworten` | The Entscheidungsbaum and its codes with their wording, the proposed one marked, and whether a code asks for a reason or costs |
+| `stornierungsantworten` | The same for a waiting Stornierung |
+| `ergebnisse` | The outcomes a visit can have, each with its `pruefschritt_code` |
+| `weiterer_versuch_moeglich` | Whether an unsuccessful visit leaves the order open |
+| `darf_antworten`, `darf_berichten` | Whether the caller may answer or report (Cedar) |
+
+### Answering the Lieferant {#sperr-answer}
+
+`PUT /api/v1/sperr-orders/{id}/answer` takes the `antwortcode` of the published
+Entscheidungsbaum, which decides between Bestätigung (ORDRSP 19116) and
+Ablehnung (19117):
+
+| Order | Strom | Gas |
+|---|---|---|
+| Sperrauftrag 17115 | `E_0470` | `E_1000` |
+| Entsperrauftrag 17117 | `E_0497` | `E_1004` |
+| Stornierung 39000 | `E_0468` | `E_1006` |
+
+```bash
+curl -X PUT "$PROCESSD/api/v1/sperr-orders/$ID/answer" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"antwortcode": "A09", "kosten": {"beschreibung": "Sperrung außerhalb der Regelarbeitszeit",
+       "spanne": {"mindestbetrag": "80.00", "hoechstbetrag": "120.00"}}}'
+```
+
+- `bemerkung` goes with `A05` of a Sperrauftrag and with `A99`, `kosten` with
+  `A09` of a Sperrauftrag. Beside any other code each is refused.
+- A Sperrauftrag that came too late carries `antwort_vorschlag`: `A06` for a
+  termingebundener order, `A07` for any other. It is a proposal: the tree asks
+  questions before that one which only a person can answer.
+- makod sends the message before the route answers. A refusal by makod comes
+  back as `422 makod_refused`, and after a `502` the same answer can be sent
+  again.
+- `409 no_answer_owed` means the order is answered, has ended, or was created
+  by an operator. `422 answer_not_in_tree` means the tree does not hold the
+  code, or the code does not go with the reason or costs beside it.
+
+A Stornierung holds the order back from the field until
+`PUT /api/v1/sperr-orders/{id}/cancellation-answer` answers it. A confirmation
+(19128) ends the order as `cancelled`; a refusal (19129) returns it to the
+field. An order from the market has no other way to `cancelled`: `/cancel`
+answers it with `409 order_from_market`.
+
+- With a fixed Sperrtermin the day decides between the two confirmations of a
+  Sperrauftrag: `A03` for a Stornierung received at latest the day before,
+  `A04` for a later one (EBD 4.3 Kap. 6.14.1, Prüfschritte 4 and 5). Only the
+  fitting code is offered and taken.
+- While a reported outcome is on its way to makod, a confirmation answers
+  `409 report_under_way`; a refusal is taken.
+- A confirmation given at makod directly in that time ends the order as
+  `cancelled`. An execution is kept beside it, as described under *An execution
+  after the withdrawal*.
+
+An answer given at makod directly moves the queue the same way, because the
+queue follows makod's notices.
+
+### Timing — four clocks, all published
+
+GPKE Teil 2 Kap. 3.5.1.2 / 3.5.2.2 (BK6-24-174 Anlage 1b) and, for Gas,
+AWH Sperrprozesse Gas V1.0 Kap. 3.2.2 / 3.3.2 state these deadlines, counted in
 Werktagen on the BDEW-MaKo calendar:
 
 | Clock | Frist | Tracked by |
 |---|---|---|
-| **ORDRSP** 19116 / 19117 answering the order | „spätester ÜT ist der 1. WT nach dem ÜT" (Prozessschritt 2) | `makod`, from `mako_fristen::antwort` |
+| **ORDRSP** 19116 / 19117 answering the order | „spätester ÜT ist der 1. WT nach dem ÜT" (Prozessschritt 2) | `antwort_faellig_at` |
+| **ORDRSP** 19128 / 19129 answering a Stornierung | 1 WT | `storno_faellig_at` |
 | **The physical act** | „…spätestens innerhalb von 6 WT nach dem frühestmöglichen Sperrtermin" (Prozessschritt 1) | `ausfuehrung_faellig_am` |
 | **IFTSTA 21039** | „spätester ÜT ist der 1. WT nach dem Abschluss des Sperrauftrags" (Prozessschritt 5) | `iftsta_faellig_am` |
 
-`/stats` reports `overdue_pending` for the Lieferant's own `DTM+203` / `DTM+469`
+`/stats` reports `antwort_offen`, `antwort_ueberfaellig` and
+`stornierung_offen` for the answers, `overdue_pending` for the Lieferant's own `DTM+203` / `DTM+469`
 and `frist_ueberschritten` for the regulatory window; a pending order past its
 6 WT is announced once as `de.mako.sperr.ausfuehrung.ueberfaellig`. The
 Vorlauffristen the *Lieferant* owes — 6 WT before the frühestmöglicher
 Sperrtermin, **12 WT** before a termingebundener one (Prozessschritt 1) — are
 recorded as `vorlauffrist_eingehalten` and counted as `vorlauffrist_verletzt`,
-never refused: Prozessschritt 2's checks do not include them. For a market order, `created_at` is the original CloudEvent occurrence. Both the recorded finding and the MSB window use its Berlin date, including when the webhook arrives late or is delivered again.
+and proposed as the Antwortcode, never refused on their own. For a market order, `created_at` is the original CloudEvent occurrence. Both the recorded finding and the MSB window use its Berlin date, including when the webhook arrives late or is delivered again.
 
 ### `[policy] msb_vorlauf_lesart` {#policy-msb-vorlauf-lesart}
 
@@ -1200,15 +1324,20 @@ Sperrauftrag as `msb_fenster`: the date asked for, `fruehester_sperrtermin`,
 field is stated, not enforced.
 
 „Der NB führt bis zu zwei Sperrversuche innerhalb eines Sperrauftrags durch"
-(Prozessschritt 5): `PUT .../fail` records the first unsuccessful visit and
-leaves the order `pending`; the second closes it, as does `endgueltig: true` for a
-legal or factual impossibility. A report may name whom the visit is put down
-to — `responsible`: `customer`, `contractor`, `operator` or `nobody` — and the
-order shows it with `letzter_versuch_grund` while it is still open. An
-Entsperrauftrag stays open across further visits until restoration succeeds or
-a legal or factual impediment is confirmed (GPKE Teil 2 ch. 3.5.2.2, step 4,
-p. 111). Supply the actual `executed_at` on success and the matching EBD
-`pruefschritt_code` for the terminal outcome of a market-linked order.
+(Prozessschritt 5). `PUT .../fail` records the first unsuccessful visit and
+leaves the order `pending`; the second closes it, as does `endgueltig: true` for
+a legal or factual impossibility. An Entsperrauftrag stays open across further
+visits until restoration succeeds or an impediment is confirmed (GPKE Teil 2
+ch. 3.5.2.2, step 4, p. 111).
+
+| Field of a report | Rule |
+|---|---|
+| `bisherige_versuche` | How many visits the reporter saw on the order. Send it with every report: another count answers `409 visit_already_reported`, so a repeat after a lost reply is no second visit. |
+| `executed_at` | The actual time. In the future it answers `422 executed_at_in_future`, before the Lieferant's order (`beauftragt_at`, `DTM+137`) `422 executed_at_before_order`. |
+| `reason` | At most the 2560 characters of the IFTSTA's `FTX+ACB`, else `422 reason_too_long`. Quotation marks, dashes and `€` are sent as `"`, `-` and `EUR`. |
+| `responsible` | Whom the visit is put down to: `customer`, `contractor`, `operator` or `nobody`. The open order shows it with `letzter_versuch_grund`. |
+| `msb_refused: true` | The MSB refused the Sperrung: nobody goes, and the Lieferant is told `Z32`. |
+| `pruefschritt_code` | The EBD code of the terminal outcome of a market-linked order. |
 
 ### Carried out by another system
 
@@ -1220,10 +1349,10 @@ same routes and events; nothing here knows which.
   the market with `PUT /api/v1/sperr-orders/{id}/external-ref`. Every
   `de.mako.sperr.*` event of the order echoes it, and
   `GET /api/v1/sperr-orders?external_ref=` finds the order.
-- **When to go.** `de.mako.sperr.auftrag.faellig` is announced once on the day an
-  order may be carried out: its requested date, or at once for an order that
-  names none — an Entsperrauftrag is owed „unverzüglich" (§ 41f Abs. 7 EnWG).
-  It carries the Treffpunkt, both dates, `ausfuehrung_faellig_am` and the
+- **When to go.** `de.mako.sperr.auftrag.faellig` is announced once on the day a
+  confirmed order may be carried out: its requested date, or at once for an order
+  that names none — an Entsperrauftrag is owed „unverzüglich" (§ 41f Abs. 7 EnWG).
+  It carries the Sparte, the Treffpunkt, both dates, `ausfuehrung_faellig_am` and the
   Arbeitszeit, so the visit is planned from the event alone. `?due=true` lists
   the same orders.
 - **Which came first.** A cancel, or a report, that reaches an order no longer
@@ -1252,6 +1381,11 @@ The outbox retries the command with backoff. `iftsta_attempts` and
 `de.mako.sperr.iftsta.ausstehend` when the command is dead-lettered or its
 deadline passes. Inspect the error before requeueing.
 
+Where makod refuses the report for good, report the outcome at makod directly
+(`gpke.sperrung.ausfuehrung.melden`, `geli.sperrung.ausfuehrung.melden`). The
+order takes over the status and time makod reported, and nothing is owed any
+more.
+
 ### Emitted events
 
 All go through the transactional outbox in the transaction of the state change.
@@ -1265,10 +1399,12 @@ notices then reach only the registered endpoints.
 | CloudEvent | Emitted when |
 |---|---|
 | `de.mako.sperr.auftrag.eingegangen` | An order entered the queue, from ORDERS or an operator |
-| `de.mako.sperr.auftrag.faellig` | The day a pending order may be carried out has come; once per order |
+| `de.mako.sperr.auftrag.beantwortet` | The Lieferant has its answer: Bestätigung or Ablehnung, with the code |
+| `de.mako.sperr.stornierung.eingegangen` | The Lieferant asks to cancel; the order is held back until this is answered |
+| `de.mako.sperr.auftrag.faellig` | The day a confirmed order may be carried out has come; once per order |
 | `de.mako.sperr.ausgefuehrt` | Carried out — IFTSTA `Z14` |
 | `de.mako.sperr.versuch.gescheitert` | The **first** Sperrversuch failed and the order stayed `pending` |
-| `de.mako.sperr.fehlgeschlagen` | Not carried out — IFTSTA `Z13`, with the Prüfschritt code |
+| `de.mako.sperr.fehlgeschlagen` | Not carried out — IFTSTA `Z13`, or `Z32` after the MSB's refusal, with the Prüfschritt code |
 | `de.mako.sperr.storniert` | A pending order was withdrawn; no IFTSTA |
 | `de.mako.sperr.ausfuehrung.ueberfaellig` | The 6-WT execution window closed with the order still open. The sweep claims each overdue order once, including across worker replicas. |
 | `de.mako.sperr.ausfuehrung.nach-storno` | An execution was reported for an order withdrawn beforehand |
@@ -1276,10 +1412,139 @@ notices then reach only the registered endpoints.
 
 Each type's `data` has a published schema, linked from the
 [event catalog](@/docs/reference/events.md). `agentd`'s `sperrd-agent`
-subscribes to the `de.mako.sperr.*` glob. All four
+subscribes to the `de.mako.sperr.*` glob. All five
 Sperrauftrag Cedar actions require the `NB` role and a tenant match;
 `tests/it/sperr/authorization_guard.rs` fails the build if a handler loses its
 `Claims` extractor or Cedar check.
+
+## Feldaufträge (NB or MSB role) {#feldauftraege}
+
+A Feldauftrag is work that needs a person on site. Any workforce tool can take
+it: the tool subscribes to `de.mako.feld.*`, reads and plans orders over REST,
+and posts what came of the visit. processd plans no routes and holds no staff.
+A Sperrung has [its own queue](#sperr-entsperrauftrag-queue-nb-role), a meter
+reading [edmd's](@/docs/services/edmd.md).
+
+### Where an order comes from
+
+- **The market.** When the MSB confirms an Auftrag Änderung der Technik
+  (ORDERS 17011) with ORDRSP 19005, processd opens a `technikaenderung` with the
+  Messlokation, the ordered Produkte and the confirmed period. Before the
+  confirmation nobody is sent.
+- **A person or an ERP**, with `POST /api/v1/feldauftraege`. The order needs a
+  MaLo-ID, a MeLo-ID, or a street and a town.
+
+```bash
+curl -X POST "$PROCESSD/api/v1/feldauftraege" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"art": "zaehlerwechsel", "rolle": "MSB", "sparte": "STROM",
+       "einsatzort": {"malo_id": "51238696012", "bundesland": "BY"},
+       "fenster": {"spaetestens_am": "2027-05-27", "quelle": "Eichfrist"},
+       "external_ref": "WT-4711"}'
+```
+
+`external_ref` is the tool's own reference and unique per tenant, so creating
+the same order twice answers `409 external_ref_taken`. `?external_ref=` finds
+the order.
+
+### The next step
+
+Every order says what it waits for in `schritt` and until when in
+`schritt_faellig_at`:
+
+| `schritt` | The order waits for | Due |
+|---|---|---|
+| `planen` | somebody to take it or set an appointment | end of `letzter_arbeitstag`, else of `spaetestens_am` |
+| `besuch` | the visit | end of the appointment, else as above |
+| `melden` | the result: the appointment or the window is over | as `besuch` |
+| `klaeren` | a person: makod refused the report on a market order | – |
+
+The list puts a refused report first, then the earliest due. `?schritt=` narrows
+it to one step, `?zu_tun=true` to the three that wait for a person here, and
+`?rolle=` to one of the caller's Marktrollen. The MCP tool `list_feldauftraege`
+is the same read. In the Desk, the Netzbetreiber and the Messstellenbetreiber
+work them under [**Feldaufträge**](@/docs/guide/desk/index.md).
+
+### Kinds and their results
+
+`GET /api/v1/feldauftraege/arten` lists every kind with the JSON Schema of its
+result. A tool that builds its form from the schema handles a new kind without
+a release.
+
+| `art` | Work | `angaben` of a result `erledigt` |
+|---|---|---|
+| `zaehlereinbau` | A meter where there was none | `eingebaut` |
+| `zaehlerwechsel` | One meter for another | `ausgebaut`, `eingebaut` |
+| `imsys_einbau` | An intelligentes Messsystem | `eingebaut`, `smgw_id`, `gateway_erreichbar`; `ausgebaut` where there was a meter |
+| `inbetriebsetzung` | A connection or plant goes into operation | `in_betrieb_seit` |
+| `technikaenderung` | The metering equipment is changed | `ausgefuehrt`; `geraetenummern` where any was installed |
+
+`eingebaut` and `ausgebaut` name the `geraetenummer` and its `zaehlerstaende`,
+each an `obis` and a `stand` as a decimal string (`"12.5"`).
+
+### Planning the visit
+
+`PUT /api/v1/feldauftraege/{id}/planung` sets `external_ref` and `termin`; an
+absent field is taken back. The status follows: `terminiert` with an
+appointment, `vergeben` with a reference alone, `angelegt` with neither.
+
+`fenster` states the first and last day, what sets them (`quelle`) and
+`letzter_arbeitstag`: the last Monday to Friday in the window that is no public
+holiday in the Land of the visit. Without a `bundesland` a holiday of any Land
+counts. An appointment outside the window answers `422 ausserhalb_fenster`.
+A visit made after the window is still reported, with its real day.
+
+### Reporting the result
+
+```bash
+curl -X POST "$PROCESSD/api/v1/feldauftraege/$ID/ergebnis" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"ausgang": "gescheitert", "besuch_am": "2027-01-05", "bericht": "WT-4711/2",
+       "grund": "kein_zugang"}'
+```
+
+- `gescheitert` means that no further visit is planned. For another try, move
+  the appointment instead.
+- `grund` is `kein_zugang`, `keine_kommunikationsverbindung`,
+  `mapping_nicht_umsetzbar` or `sonstiges`, the last with a `bemerkung`.
+- `besuch_am` is the day somebody was there. On a market order a day before the
+  window answers `422 besuch_vor_fenster`; a later one than its last day is
+  taken as it is.
+- A result that breaks the schema is refused whole: `422 ergebnis_ungueltig`
+  lists every place under `fehler`, as a JSON Pointer and a message.
+- The same result sent again is answered like the first time. A different one
+  answers `409 auftrag_abgeschlossen`.
+
+A result on a market order commits together with the command that tells makod
+(`wim.technik-aenderung.ausfuehrung-melden`). A failure reaches the ordering NB
+or LF as IFTSTA 21027 or 21025. `meldung` says where that report stands:
+`unterwegs`, `zugestellt`, or `abgewiesen` with makod's reason in
+`meldung_fehler`. A report made at makod directly closes the order too.
+
+### Withdrawing an order
+
+`PUT /api/v1/feldauftraege/{id}/stornierung` withdraws an order opened by hand,
+with a `grund`. A market order answers `409 auftrag_vom_markt`; it ends with its
+result.
+
+A result that comes in after the withdrawal is answered `202` and kept in
+`ergebnis_nach_storno` for a person. It reaches no other order at the location
+and no market process.
+
+### Events
+
+`data` is always the order as it stands, as `GET /api/v1/feldauftraege/{id}`
+answers it. Each event commits with its change and goes to every endpoint
+registered at `/api/v1/webhooks/endpoints`.
+
+| CloudEvent | Emitted when |
+|---|---|
+| `de.mako.feld.auftrag.angelegt` | An order was opened |
+| `de.mako.feld.auftrag.geaendert` | Its reference or appointment changed |
+| `de.mako.feld.auftrag.erledigt` | The work is done |
+| `de.mako.feld.auftrag.gescheitert` | It is not done and nobody goes again |
+| `de.mako.feld.auftrag.storniert` | It was withdrawn |
+| `de.mako.feld.ergebnis.nach-storno` | A result came in after the withdrawal |
 
 ---
 
@@ -1291,7 +1556,8 @@ overridden by `PROCESSD_<SECTION>__<KEY>` (e.g. `PROCESSD_DATABASE__URL`).
 Unknown keys are refused, and a config error names every offending field.
 `cargo test -p processd --test it -- published_config` parses the block below.
 `just test-processd-db` runs the DB suites — the approval queue, the read
-model's sweeps and rebuild, the webhook fan-out and the Sperrauftrag queue.
+model's sweeps and rebuild, the webhook fan-out, the Sperrauftrag queue and the
+Feldaufträge.
 
 ### Full `processd.toml` reference
 
@@ -1401,6 +1667,7 @@ parity_window_days  = 90      # parity look-back window
 [subscriptions]                     # endpoints registered at /api/v1/webhooks/endpoints
 retention_days = 7                 # default — how long delivered events stay replayable
 # allow_loopback = true             # `just dev`'s local receivers; never in production
+# proxy = "http://egress:3128"       # the only way out; it must refuse internal addresses
 
 [policy]
 msb_vorlauf_lesart = "additiv"      # or "wortlaut" — the Sperrtermin without MSB-Zustimmung
@@ -1416,6 +1683,7 @@ audience = "api://mako-processd"
 # [[mcp.named_keys]]    # one named key per agent, so audit logs say which
 # name    = "agentd"
 # api_key = "env:AGENTD_MCP_KEY"
+# roles   = ["NB"]      # required
 ```
 
 | Flag / Env var | Default | Description |
@@ -1440,19 +1708,19 @@ and a due date from code tables — never from a model (`src/klaerfall.rs`):
 | `frist_missed` | `de.mako.engine.antwortfrist.abgelaufen` | the lapse | the process |
 | `operator_decision` | an `approval_queue` row, opened in the enqueue's transaction | the Freigabe | the process |
 
-The key is the message and the MP-ID that sent the signal (`partner_mp_id`):
-an APERAK from another partner citing the same reference opens that partner's
-own case and never attaches to this one. A dead letter that names no message
-keys on its reason, so a flood from one partner is one case. A further signal
-for the same key, from any origin, attaches to the open case (`occurrences`,
-`origins`); the first cause stands, and once a case is closed the next signal
-opens a new one. `due_at` is the process's business Antwortfrist from the read
-model, or null — „keine Frist", never a default, never a date the signal
-carries; a Freigabe's `expires_at` (the Frist less an hour of headroom) is the
-separate `operator_window_ends_at`, and an expired Freigabe's case stays open
-and reads `overdue` once its Frist passed. Only codes are stored: a
-counterparty's free text never reaches a case, and `bedeutung` is the BDEW's
-own wording.
+- **Key.** The message and the MP-ID that sent the signal (`partner_mp_id`): an
+  APERAK from another partner citing the same reference opens that partner's own
+  case. A dead letter that names no message keys on its reason, so a flood from
+  one partner is one case.
+- **Further signals.** A signal for the same key, from any origin, attaches to
+  the open case (`occurrences`, `origins`), and the first cause stands. Once the
+  case is closed, the next signal opens a new one.
+- **Frist.** `due_at` is the process's Antwortfrist from the read model, or null
+  for „keine Frist". `operator_window_ends_at` is the Freigabe's `expires_at`,
+  the Frist less an hour. A case whose Freigabe expired stays open and reads
+  `overdue` once its Frist passed.
+- **Content.** Only codes are stored, never a counterparty's free text;
+  `bedeutung` is the BDEW's own wording.
 
 **Correction.** `korrektur` names the correcting command only where mako's
 outbound answer is one a Freigabe sends: a pending Freigabe proposes its
@@ -1460,23 +1728,37 @@ approve command, an answer the counterparty refused by APERAK is re-sent from
 the decided Freigabe; `erlaubt` is the Freigabe's approve/reject pair. Every
 other case has `korrektur: null` and escalates.
 
-**Working a case.** Reads — `GET /api/v1/klaerfaelle`, `GET
-/api/v1/klaerfaelle/{id}` (with its `verlauf`), MCP `list_klaerfaelle`,
-`get_klaerfall` — return a case whose process mako ran in one of the caller's
-Marktrollen, and a case on no process to `ADMIN` alone; another role's case
-reads as absent. `POST …/assign` (`{ "assignee": … }`, null releases) and
-`POST …/resolve` (`{ "begruendung": … }`, required) change no market state.
-`POST …/dispatch` — „korrigieren & senden", `{ "befehl"?, "begruendung"?,
-"antwort"? }` — sends `korrektur.befehl`, or another command of `erlaubt` with
-a `begruendung` (`422 begruendung_required`; outside the pair `422
-command_not_allowed`; no correction `422 no_correction`), through the Freigabe
-decision path: a pending Freigabe is decided by its own approve/reject route,
-a refused answer is rebuilt with `decision_body`, checked against its tree and
-by makod's pre-send check, whose refusal comes back in place (`422
-pruefung_abgelehnt`, the case stays open). Deciding a Freigabe on the queue
-routes closes its case too. Every step appends to `klaerfall_verlauf` with the
-authenticated principal — the proposal beside the command sent, and the reason;
-a body naming `decided_by` is refused as an unknown field.
+**Working a case.**
+
+- **Read.** `GET /api/v1/klaerfaelle`, `GET /api/v1/klaerfaelle/{id}` (with its
+  `verlauf`), MCP `list_klaerfaelle` and `get_klaerfall` return a case whose
+  process mako ran in one of the caller's Marktrollen. Another role's case reads
+  as absent; a case on no process is for `ADMIN` alone.
+- **Find.** The list is paged like the queue (`limit`, `nach` / `weiter`,
+  `gesamt`) and filters by `partner_mp_id`, `ursache_code` and
+  `originating_process_id`; a filter that does not parse is
+  `400 invalid_case_filter`. `gruppen` names the most frequent causes per partner
+  with their `anzahl`.
+- **Assign and close.** `POST …/assign` (`{ "assignee": … }`, null releases) and
+  `POST …/resolve` (`{ "begruendung": … }`, required) change no market state.
+- **Correct and send.** `POST …/dispatch` (`{ "befehl"?, "begruendung"?,
+  "antwort"? }`) sends `korrektur.befehl`, or another command of `erlaubt` with a
+  `begruendung`.
+
+`/dispatch` takes the Freigabe decision path: a pending Freigabe is decided by its
+own approve or reject route, and a refused answer is rebuilt with
+`decision_body` and checked against its tree and by makod before it is sent.
+
+| Refusal of `/dispatch` | Cause |
+|---|---|
+| `422 begruendung_required` | another command of `erlaubt` without a reason |
+| `422 command_not_allowed` | a command outside `erlaubt` |
+| `422 no_correction` | the case has no correction |
+| `422 pruefung_abgelehnt` | makod's check refused the answer; the case stays open |
+
+Deciding a Freigabe on the queue routes closes its case too. Every step appends
+to `klaerfall_verlauf` with the authenticated principal, the proposal beside the
+command sent, and the reason. A body naming `decided_by` is refused.
 
 **Equal treatment.** `GET /api/v1/audit/gleichbehandlung` adds `klaerfaelle`:
 per class of the initiating Lieferant (`affiliate`, `third_party`,
@@ -1518,7 +1800,7 @@ the tool error.
 | `get_stp_rate` | `read-decisions` | Typed `{ stp_rate, window_days, target, compliant }`: the Anmeldung STP rate over N days against processd's own 95 % operating target, `null` when nothing was decided |
 | `get_stp_breakdown_by_erc` | `read-decisions` | Refusals per Entscheidungsbaum and Antwortcode, each with the BDEW wording |
 | `list_affiliate_decisions` | `read-decisions` | Decisions involving affiliated suppliers (Gleichbehandlung evidence) |
-| `list_pending_approvals` | `read-queue` | Typed `{ freigaben, count, saturated }`, earliest `expires_at` first; filters `status`, `limit` (≤ 200), `marktrolle`, `process_id` (one process's Freigaben), paged by `offset`. Each `Freigabe`: `art` (`gehalten` with its frozen `antwort`, or `eskaliert`) and per action the codes its tree allows (`codes_freigeben`, `codes_ablehnen`) |
+| `list_pending_approvals` | `read-queue` | Typed `{ freigaben, gesamt, weiter }`, pending only unless `status` says otherwise, earliest `expires_at` first; filters `marktrolle`, `process_id` (one process's Freigaben), `malo_id`, `pid`; paged by `nach`, `limit` ≤ 200. Each `Freigabe`: `grund` (`code`, `params`, `finding`), `art` (`gehalten` with its frozen `antwort`, or `eskaliert`) and per action the codes its tree allows (`codes_freigeben`, `codes_ablehnen`) |
 | `get_queue_entry` | `read-queue` | One `Freigabe` by UUID |
 | `approve_queue_entry` | `decide-queue` | Dispatch the entry's answer; takes `antwort_code` / `antwort_tree` / `antwort_codeliste` / `bemerkung` for an escalation, and the E/G facts the entry lists as missing |
 | `reject_queue_entry` | `decide-queue` | Dispatch the refusal with the operator's `antwort_code`, or `bemerkung` as the Begründung |
@@ -1531,17 +1813,18 @@ the tool error.
 | `count_open_processes` | `read-process` | The same filter counted: open in total, Fristen ending before the Berlin day does, and the earliest of them |
 | `list_overdue_processes` | `read-overdue` | Past the business Antwortfrist, most urgent first; reports `saturated` |
 | `get_kpi_report` | `read-kpi` | Typed per-PID KPIs for a `YYYY-MM` month, both clocks separately, and `eingriff` — the ended processes by their most human actor, with its `definition` |
-| `list_klaerfaelle` | `read-case` | Typed `{ klaerfaelle, count, saturated }`: the open Klärfälle, the earliest `due_at` first. See [Klärfälle](#klaerfaelle) |
+| `list_klaerfaelle` | `read-case` | Typed `{ klaerfaelle, gesamt, gruppen, weiter }`: the open Klärfälle, the earliest `due_at` first, and the most frequent causes per partner; filters `partner_mp_id`, `ursache_code`, `originating_process_id`; paged by `nach`, `limit` ≤ 200. See [Klärfälle](#klaerfaelle) |
 | `get_klaerfall` | `read-case` | Typed `KlaerfallAkte { klaerfall, verlauf }`: one case with its history |
 | `assign_klaerfall` | `assign-case` | Take a case (`assignee`) or release it, over `POST …/assign` |
 | `resolve_klaerfall` | `resolve-case` | Close a case without a market message, `begruendung` required, over `POST …/resolve` |
 | `dispatch_klaerfall` | `dispatch-case` | „Korrigieren & senden" over `POST …/dispatch`; the route also checks `decide-queue` in the Freigabe's Marktrolle |
 | `get_parity_report` | `read-kpi` | § 7a Abs. 5 parity; `gap_pp` = affiliate − third_party |
 | `get_process_stp_rate` | `read-kpi` | Typed: completions over the processes that **ended** in the window, `null` when none did |
-| `list_sperr_orders` | `read-sperr-order` | The Sperrauftrag queue (NB build) |
-| `get_sperr_order` | `read-sperr-order` | One order, with ORDERS provenance and IFTSTA state |
-| `get_sperr_stats` | `read-sperr-order` | Counters, incl. `iftsta_outstanding` / `iftsta_stuck` |
-| `list_due_orders` | `read-sperr-order` | The field-dispatch list, with the Treffpunkt |
+| `list_feldauftraege` | `read-feldauftrag` | The Feldaufträge of the caller's Marktrollen with each order's next step |
+| `list_sperr_orders` | `read-sperr-order` | The Sperrauftrag queue with each order's next step (NB build) |
+| `get_sperr_order` | `read-sperr-order` | One order, with its answer, its Stornierung and the IFTSTA state |
+| `get_sperr_stats` | `read-sperr-order` | Counters, incl. `antwort_ueberfaellig`, `stornierung_offen` and `iftsta_stuck` |
+| `list_due_orders` | `read-sperr-order` | The field-dispatch list: confirmed, not held by a Stornierung, and due; with the Treffpunkt |
 | `list_webhook_endpoints` | `manage-subscription` | The webhook endpoints, as `GET /api/v1/webhooks/endpoints` lists them; secrets never |
 | `list_webhook_deliveries(id)` | `manage-subscription` | One endpoint's deliveries, as `GET /api/v1/webhooks/endpoints/{id}/deliveries` lists them |
 
@@ -1566,7 +1849,7 @@ These metrics carry `service="processd"`.
 | `mako_process_eog_open` | gauge | Ersatz-/Grundversorgung cases not yet closed (§ 36/§ 38 EnWG) |
 | `mako_process_completions_total{pid,eingriff}` | counter | Processes that ended, once each, by their most human actor (`system`, `freigabe`, `freigabe-geaendert`, `person`) — the share that ran without a person is `eingriff="system"` over all |
 
-`GET /obs/metrics` serves the read model's gauges, computed from the store on
+`GET /obs/metrics` on the operations listener serves the read model's gauges, computed from the store on
 each scrape: `processd_obs_process_projections_total`,
 `processd_obs_open_processes_total`, `processd_obs_overdue_processes_total`
 (open and past their Antwortfrist), and `processd_obs_db_pool_size` /

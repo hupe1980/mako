@@ -758,7 +758,7 @@ pub fn anomaly_outcome(kind: metering::series::reading::AnomalyKind) -> &'static
         K::BackwardsWithoutRegisterWidth => "BACKWARDS_WITHOUT_REGISTER_WIDTH",
         K::ImplausibleRollover => "IMPLAUSIBLE_ROLLOVER",
         K::ImplausibleDelta => "IMPLAUSIBLE_DELTA",
-        K::ZeroLengthSpan => "ZERO_LENGTH_SPAN",
+        K::ConflictingReadings => "CONFLICTING_READINGS",
         K::NonBillableEndpoint => "NON_BILLABLE_ENDPOINT",
         _ => "IMPLAUSIBLE_DELTA",
     }
@@ -787,7 +787,7 @@ pub struct MeterRead {
     pub pid: u32,
     /// Energy commodity.
     pub sparte: Sparte,
-    /// OBIS-Kennzahl (e.g. `"1-1:1.29.0"` for active energy, `"7-20:3.0.0"` for Gas volume).
+    /// OBIS-Kennzahl (e.g. `"1-1:1.29.0"` for active energy, `"7-20:99.33.17"` for gas energy).
     ///
     /// `None` when the MSCONS source did not include a PIA segment.
     pub obis_code: Option<String>,

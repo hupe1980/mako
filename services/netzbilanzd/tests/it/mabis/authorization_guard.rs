@@ -143,18 +143,15 @@ fn principal(tenant: &str, roles: &[&str]) -> CedarPrincipal {
     }
 }
 
-/// The policy decides the three powers as three: NB and ÜNB file, any caller
+/// The policy decides the three powers as three: the NB files, any role
 /// of the tenant reads and records, and nobody of another tenant does anything.
 #[test]
 fn the_policy_grants_each_power_to_whom_it_belongs() {
     let cedar = CedarEnforcer::from_policy_str(POLICY).expect("netzbilanzd.cedar parses");
     let allowed = |p: &CedarPrincipal, action: &str| cedar.check(p, action, TENANT).is_ok();
 
-    for role in ["NB", "UENB"] {
-        let p = principal(TENANT, &[role]);
-        assert!(allowed(&p, "trigger-mabis-run"), "{role} files");
-    }
-    for roles in [&["LF"][..], &["MSB"], &["ESA"], &[]] {
+    assert!(allowed(&principal(TENANT, &["NB"]), "trigger-mabis-run"));
+    for roles in [&["LF"][..], &["MSB"], &["ESA"], &["UENB"]] {
         let p = principal(TENANT, roles);
         assert!(
             !allowed(&p, "trigger-mabis-run"),

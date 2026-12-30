@@ -168,7 +168,6 @@ mod outbound_conformance;
 mod paket_assignment;
 mod pid_reference_guard;
 mod process_coverage;
-mod projection_prefix_guard;
 mod published_claims;
 mod published_counts;
 mod readme_snippets;

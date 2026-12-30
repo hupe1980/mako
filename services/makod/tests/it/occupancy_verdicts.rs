@@ -57,7 +57,6 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
         1,
     ),
     ("GeliGasSperrungMsbWorkflow", Verdict::OwnReference, 1),
-    ("GeliGasSperrungNbWorkflow", Verdict::OwnReference, 1),
     (
         "GeliGasStammdatenaenderungWorkflow",
         Verdict::OwnReference,
@@ -89,7 +88,6 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ("GpkeNeuanlageWorkflow", Verdict::Trait, 1),
     ("GpkePartinWorkflow", Verdict::Trait, 1),
     ("GpkeSperrungMsbWorkflow", Verdict::OwnReference, 1),
-    ("GpkeSperrungWorkflow", Verdict::OwnReference, 1),
     ("GpkeStammdatenaenderungWorkflow", Verdict::Closure, 1),
     ("GpkeStammdatenaenderungWorkflow", Verdict::OwnReference, 1),
     ("GpkeStornierungWorkflow", Verdict::OwnReference, 1),
@@ -104,6 +102,7 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ("MabisZpLifecycleWorkflow", Verdict::Trait, 1),
     ("MabisZpLifecycleWorkflow", Verdict::OwnReference, 1),
     ("W", Verdict::OwnReference, 1),
+    ("SperrungNbWorkflow", Verdict::OwnReference, 1),
     ("WimCommissioningWorkflow", Verdict::OwnReference, 1),
     ("WimDeviceChangeWorkflow", Verdict::OwnReference, 4),
     ("WimErsteinbauWorkflow", Verdict::Closure, 1),
@@ -145,7 +144,12 @@ fn call_sites() -> Vec<(String, String)> {
             while let Some(at) = src[from..].find(prefix) {
                 let open = from + at + prefix.len();
                 let close = open + src[open..].find('>').expect("type argument ends");
+                // A workflow generic over its Sparte is named without it.
+                let close = close + usize::from(src[close + 1..].starts_with('>'));
                 let workflow = src[open..close]
+                    .split('<')
+                    .next()
+                    .expect("a split yields its head")
                     .trim()
                     .rsplit("::")
                     .next()

@@ -13,28 +13,33 @@
         "sender": "4012345000023",
         "receiver": "9900357000004",
         "location_id": "41373559241",
-        "document_date": "202609302200+00",
+        "document_date": "2026-09-30T22:00:00Z",
         "message_ref": "1",
+        "vorgaben": {
+          "timing": {
+            "court_appointment": "2026-09-30T22:00:00Z"
+          }
+        },
         "validation_passed": true,
         "validation_errors": []
       }
     },
     "events": [
       {
-        "event_id": "f5143bc4-cd3d-48b1-bfaf-307ad12c9e49",
-        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/a2b74a5d-6bb8-44b8-bc6c-9c7da83998dc",
+        "event_id": "b73449e1-4353-4fc2-9388-a46586333c66",
+        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/4e3fd835-486e-4118-a3b9-50330c749db2",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:25:48.760791Z",
-        "correlation_id": "81efed97-ad57-4789-969d-5d1e61b22ace",
+        "timestamp": "2026-12-27T04:30:56.285221Z",
+        "correlation_id": "31668223-a0d4-4869-8c30-f55b7167502d",
         "causation_id": null,
-        "conversation_id": "75048730-c4c7-443a-943b-8cd41481e291",
-        "process_id": "a2b74a5d-6bb8-44b8-bc6c-9c7da83998dc",
+        "conversation_id": "d96e16c7-d3f4-4753-a0ed-cfa6fd3d446d",
+        "process_id": "4e3fd835-486e-4118-a3b9-50330c749db2",
         "tenant_id": "ee60e9f0-b839-58bc-a321-59e05f22beb5",
         "workflow_id": {
           "name": "gpke-sperrung",
           "format_version": "FV2026-10-01"
         },
-        "event_type": "SperrungAnweisungErhalten",
+        "event_type": "SperrungNbAnweisungErhalten",
         "schema_version": 1,
         "payload": {
           "type": "AnweisungErhalten",
@@ -44,9 +49,14 @@
             "receiver": "9900357000004",
             "location_id": "41373559241",
             "sender": "4012345000023",
-            "document_date": "202609302200+00",
+            "document_date": "2026-09-30T22:00:00Z",
             "message_ref": "1",
-            "pruefidentifikator": 17115
+            "pruefidentifikator": 17115,
+            "vorgaben": {
+              "timing": {
+                "court_appointment": "2026-09-30T22:00:00Z"
+              }
+            }
           }
         },
         "verlauf": {
@@ -59,25 +69,26 @@
         }
       },
       {
-        "event_id": "8a0de838-c438-4b3f-bd3b-77970ff20851",
-        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/a2b74a5d-6bb8-44b8-bc6c-9c7da83998dc",
+        "event_id": "37d1e011-a0a9-4fcb-a3e8-423f3beb560c",
+        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/4e3fd835-486e-4118-a3b9-50330c749db2",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:25:48.760791Z",
-        "correlation_id": "81efed97-ad57-4789-969d-5d1e61b22ace",
+        "timestamp": "2026-12-27T04:30:56.285221Z",
+        "correlation_id": "31668223-a0d4-4869-8c30-f55b7167502d",
         "causation_id": null,
-        "conversation_id": "75048730-c4c7-443a-943b-8cd41481e291",
-        "process_id": "a2b74a5d-6bb8-44b8-bc6c-9c7da83998dc",
+        "conversation_id": "d96e16c7-d3f4-4753-a0ed-cfa6fd3d446d",
+        "process_id": "4e3fd835-486e-4118-a3b9-50330c749db2",
         "tenant_id": "ee60e9f0-b839-58bc-a321-59e05f22beb5",
         "workflow_id": {
           "name": "gpke-sperrung",
           "format_version": "FV2026-10-01"
         },
-        "event_type": "SperrungValidationPassed",
+        "event_type": "SperrungNbValidationPassed",
         "schema_version": 1,
         "payload": {
           "type": "ValidationPassed",
           "data": {
-            "message_ref": "1"
+            "message_ref": "1",
+            "anerkannt": true
           }
         },
         "verlauf": {
@@ -91,6 +102,27 @@
       }
     ],
     "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "",
+        "payload": {
+          "pid": 17115,
+          "malo_id": "41373559241",
+          "sparte": "STROM",
+          "own_mp_id": "9900357000004",
+          "own_role": "NB",
+          "partner_mp_id": "4012345000023",
+          "order_reference": "DOK17115",
+          "answer_context": "owed",
+          "document_date": "2026-09-30T22:00:00Z",
+          "ausfuehrung_am": "2026-09-30T22:00:00Z"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
       {
         "message_type": "APERAK",
         "recipient": "4012345000023",
@@ -115,8 +147,14 @@
         "receiver": "9900357000004",
         "location_id": "41373559241",
         "sender": "4012345000023",
-        "document_date": "202609302200+00",
-        "pruefidentifikator": 17115
+        "document_date": "2026-09-30T22:00:00Z",
+        "pruefidentifikator": 17115,
+        "vorgaben": {
+          "timing": {
+            "court_appointment": "2026-09-30T22:00:00Z"
+          }
+        },
+        "stornierung": null
       }
     }
   },
@@ -127,49 +165,216 @@
     },
     "participant": 1,
     "command": {
-      "RecordFieldOutcome": {
-        "outcome": {
-          "status": "executed",
-          "completed_at": "2026-10-02T12:00:00Z",
-          "code": "A07",
-          "note": null
-        }
+      "SendAntwort": {
+        "code": "A08",
+        "freitext": null,
+        "kosten": null,
+        "message_ref": "NB-ORDRSP"
       }
     },
     "events": [
       {
-        "event_id": "d8a33043-ed5c-449e-8e88-1b769714ab56",
-        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/a2b74a5d-6bb8-44b8-bc6c-9c7da83998dc",
+        "event_id": "880e86cd-23ca-4324-9a41-f8caf9c79542",
+        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/4e3fd835-486e-4118-a3b9-50330c749db2",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:25:48.761338Z",
-        "correlation_id": "46e725de-0673-433e-9852-33c5480250a6",
+        "timestamp": "2026-12-27T04:30:56.289782Z",
+        "correlation_id": "076f6cbf-4643-4544-8d69-ca3a636f3205",
         "causation_id": null,
-        "conversation_id": "f386cb0f-b7a5-408d-9881-f6e6d04ef610",
-        "process_id": "a2b74a5d-6bb8-44b8-bc6c-9c7da83998dc",
+        "conversation_id": "ed3e2f45-4466-479d-8535-99f81c60697c",
+        "process_id": "4e3fd835-486e-4118-a3b9-50330c749db2",
         "tenant_id": "ee60e9f0-b839-58bc-a321-59e05f22beb5",
         "workflow_id": {
           "name": "gpke-sperrung",
           "format_version": "FV2026-10-01"
         },
-        "event_type": "SperrungAusfuehrungBestaetigt",
+        "event_type": "SperrungNbAntwortGesendet",
         "schema_version": 1,
         "payload": {
-          "type": "AusfuehrungBestaetigt",
+          "type": "AntwortGesendet",
           "data": {
-            "outcome": {
-              "status": "executed",
-              "completed_at": "2026-10-02T12:00:00Z",
-              "code": "A07",
-              "note": null
-            }
+            "pruefidentifikator": 19116,
+            "antwort_code": "A08",
+            "codeliste": "E_0470",
+            "message_ref": "NB-ORDRSP"
           }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 19116,
+          "message_ref": "NB-ORDRSP"
+        },
+        "antwort": {
+          "code": "A08",
+          "codeliste": "E_0470"
         },
         "akteur": {
           "art": "system"
         }
       }
     ],
-    "outbox": [],
+    "outbox": [
+      {
+        "message_type": "ORDRSP",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 19116,
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "message_ref": "NB-ORDRSP",
+          "document_code": "Z51",
+          "document_id": "NB-ORDRSP",
+          "order_reference": "DOK17115",
+          "antwort_code": "A08",
+          "antwort_codeliste": "E_0470"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessAnswered",
+        "recipient": "",
+        "payload": {
+          "pid": 17115,
+          "malo_id": "41373559241",
+          "sparte": "STROM",
+          "own_mp_id": "9900357000004",
+          "own_role": "NB",
+          "partner_mp_id": "4012345000023",
+          "order_reference": "DOK17115",
+          "answer_context": "owed"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
+    "deadlines": [],
+    "state": {
+      "status": "Bestaetigt",
+      "data": {
+        "document_number": "DOK17115",
+        "content_digest": "4cf4f68d09c19da65c511de86ef7c303a46037993669a514a3d0d81e2d90e4b1",
+        "receiver": "9900357000004",
+        "location_id": "41373559241",
+        "sender": "4012345000023",
+        "document_date": "2026-09-30T22:00:00Z",
+        "pruefidentifikator": 17115,
+        "vorgaben": {
+          "timing": {
+            "court_appointment": "2026-09-30T22:00:00Z"
+          }
+        },
+        "stornierung": null
+      }
+    }
+  },
+  {
+    "workflow_id": {
+      "name": "gpke-sperrung",
+      "format_version": "FV2026-10-01"
+    },
+    "participant": 1,
+    "command": {
+      "ReportAusfuehrung": {
+        "outcome": {
+          "status": "executed",
+          "completed_at": "2026-10-02T12:00:00Z",
+          "code": "A07",
+          "note": null
+        },
+        "message_ref": "NB-IFTSTA",
+        "msb": null
+      }
+    },
+    "events": [
+      {
+        "event_id": "fdf43fc1-d520-49d9-99a5-a2d2d89980f1",
+        "stream_id": "process/ee60e9f0-b839-58bc-a321-59e05f22beb5/4e3fd835-486e-4118-a3b9-50330c749db2",
+        "sequence_number": 4,
+        "timestamp": "2026-12-27T04:30:56.291032Z",
+        "correlation_id": "1254d0da-e832-41f7-ae77-e7eafb18a6af",
+        "causation_id": null,
+        "conversation_id": "6568f11c-3e3f-4431-9a3f-9aa3948451da",
+        "process_id": "4e3fd835-486e-4118-a3b9-50330c749db2",
+        "tenant_id": "ee60e9f0-b839-58bc-a321-59e05f22beb5",
+        "workflow_id": {
+          "name": "gpke-sperrung",
+          "format_version": "FV2026-10-01"
+        },
+        "event_type": "SperrungNbAusfuehrungGemeldet",
+        "schema_version": 1,
+        "payload": {
+          "type": "AusfuehrungGemeldet",
+          "data": {
+            "outcome": {
+              "status": "executed",
+              "completed_at": "2026-10-02T12:00:00Z",
+              "code": "A07",
+              "note": null
+            },
+            "message_ref": "NB-IFTSTA"
+          }
+        },
+        "verlauf": {
+          "richtung": "ausgang",
+          "pid": 21039,
+          "message_ref": "NB-IFTSTA"
+        },
+        "akteur": {
+          "art": "system"
+        }
+      }
+    ],
+    "outbox": [
+      {
+        "message_type": "IFTSTA",
+        "recipient": "4012345000023",
+        "payload": {
+          "pid": 21039,
+          "sender": "9900357000004",
+          "receiver": "4012345000023",
+          "message_ref": "NB-IFTSTA",
+          "document_id": "NB-IFTSTA",
+          "sts_kategorie": "Z37",
+          "sts_code": "Z14",
+          "antwort_code": "A07",
+          "antwort_codeliste": "E_0472",
+          "fertigstellung": "2026-10-02T12:00:00Z",
+          "malo": "41373559241"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      },
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 17115,
+          "malo_id": "41373559241",
+          "sparte": "STROM",
+          "own_mp_id": "9900357000004",
+          "own_role": "NB",
+          "partner_mp_id": "4012345000023",
+          "order_reference": "DOK17115",
+          "answer_context": "owed",
+          "outcome": "executed",
+          "completed_at": "2026-10-02T12:00:00Z"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
     "deadlines": [],
     "state": {
       "status": "Ausgefuehrt",
@@ -179,8 +384,14 @@
         "receiver": "9900357000004",
         "location_id": "41373559241",
         "sender": "4012345000023",
-        "document_date": "202609302200+00",
-        "pruefidentifikator": 17115
+        "document_date": "2026-09-30T22:00:00Z",
+        "pruefidentifikator": 17115,
+        "vorgaben": {
+          "timing": {
+            "court_appointment": "2026-09-30T22:00:00Z"
+          }
+        },
+        "stornierung": null
       }
     }
   }

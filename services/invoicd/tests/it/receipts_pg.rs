@@ -683,11 +683,7 @@ async fn the_invoice_scrape_reads_its_tenant_and_fails_if_the_store_is_unavailab
     use tower::ServiceExt as _;
 
     let (pool, _guard) = super::pg_pool().await;
-    let mut cfg = super::startup::config().await;
-    cfg.identity.tenant = TENANT.to_owned();
-    let app = mako_service::build_for_test_on::<invoicd::server::Invoicd>(cfg, pool.clone())
-        .await
-        .expect("build invoice service");
+    let app = invoicd::server::operations(pool.clone(), TENANT.to_owned());
     let own = receipt(Uuid::new_v4());
     let mut other = receipt(Uuid::new_v4());
     other.tenant = "another-operator".to_owned();

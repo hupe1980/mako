@@ -203,26 +203,6 @@ pub struct AffiliateDecisionsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListQueueParams {
-    /// `Pending` (default), `Approved`, `Rejected` or `Expired`.
-    pub status: Option<String>,
-    /// At most this many entries (default 50, at most 200).
-    pub limit: Option<u32>,
-    /// Only the entries answered under this Marktrolle (`NB`, `LF`, `MSB`);
-    /// every role's when absent.
-    #[serde(default)]
-    pub marktrolle: Option<String>,
-    /// Only the entries of this process (its UUID) — every Freigabe a
-    /// Prozess holds, however long the queue.
-    #[serde(default)]
-    pub process_id: Option<String>,
-    /// Skip this many entries first — the next page starts at the previous
-    /// `offset` plus its `count` (default 0).
-    #[serde(default)]
-    pub offset: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetKlaerfallParams {
     /// UUID of the Klärfall.
     pub id: String,
@@ -650,7 +630,9 @@ first, those without a Frist last. Each names its cause as a code in the list th
 (`ursache_code`, `ursache_liste`), the BDEW's wording where the list publishes one \
 (`bedeutung` — quote it, never paraphrase a code), the tabulated `aktion` with its `hinweis`, the \
 correcting `befehl` where a table names one, and `due_at` (the business Antwortfrist, null is \
-„keine Frist“) with `overdue`. Every field is a table lookup; nothing here is model output. \
+„keine Frist“) with `overdue`. Page with `nach` = the previous page's `weiter`; `gesamt` counts \
+every case the filter (`partner_mp_id`, `ursache_code`) selects and `gruppen` the open cases per \
+partner and cause. Every field is a table lookup; nothing here is model output. \
 Pass `originating_process_id` to retrieve only the process’s operator-decision case in any state. Read-only.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
@@ -664,17 +646,20 @@ Pass `originating_process_id` to retrieve only the process’s operator-decision
         >,
     ) -> Result<CallToolResult, McpError> {
         let rollen = self.state.caller_roles(&parts.headers)?;
-        let limit = params.limit.unwrap_or(50).clamp(1, 200);
         let cases = crate::klaerfall::list(
             &self.state.pool,
             &self.state.tenant,
             &rollen,
-            params.originating_process_id,
-            i64::from(limit),
+            &params,
             time::OffsetDateTime::now_utc(),
         )
         .await
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        .map_err(|e| match e {
+            crate::klaerfall::ListError::Cursor => McpError::invalid_params(e.to_string(), None),
+            crate::klaerfall::ListError::Database(e) => {
+                McpError::internal_error(e.to_string(), None)
+            }
+        })?;
         Ok(CallToolResult::structured(
             serde_json::to_value(cases)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?,
@@ -831,59 +816,31 @@ verified caller. Irreversible: the market message cannot be withdrawn.",
     #[tool(
         description = "Approval-queue entries (Freigaben) of every role, the earliest `expires_at` \
 first (status: Pending by default, or Approved/Rejected/Expired; `marktrolle` narrows to one \
-role, `process_id` to one process's; page with `offset`). Each is `gehalten` — a decided \
+role, `process_id` to one process's, `malo_id` and `pid` likewise; page with `nach` = the \
+previous page's `weiter`). Each is `gehalten` — a decided \
 answer approved exactly as shown in `antwort` — or `eskaliert` — the person states the answer: a code from `zustimmung` to approve, from \
 `ablehnung` to reject, each with its Entscheidungsbaum (`ebd`, state it as `antwort_tree`). \
-Quote `bedeutung`; a code means something only within its tree. `saturated` means at least \
-`limit` entries matched.",
+Quote `bedeutung`; a code means something only within its tree. `gesamt` counts every entry \
+the filter selects. `grund.code` says why the entry waits.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::freigabe::Freigaben>()
     )]
     async fn list_pending_approvals(
         &self,
-        Parameters(params): Parameters<ListQueueParams>,
+        Parameters(params): Parameters<crate::freigabe::ListQueueParams>,
     ) -> Result<CallToolResult, McpError> {
-        use crate::pg::approval::{PgApprovalQueue, QueueStatus};
-        let queue = PgApprovalQueue::new(self.state.pool.clone());
-        let status: Option<QueueStatus> = params
-            .status
-            .as_deref()
-            .map(|s| s.parse().unwrap_or(QueueStatus::Pending))
-            .or(Some(QueueStatus::Pending));
-        let limit = params.limit.unwrap_or(50).clamp(1, 200);
-        let process_id =
-            match params.process_id.as_deref().filter(|p| !p.is_empty()) {
-                Some(p) => Some(p.parse::<uuid::Uuid>().map_err(|_| {
-                    McpError::invalid_params("process_id must be a valid UUID", None)
-                })?),
-                None => None,
-            };
-        let filter = crate::pg::approval::QueueFilter {
-            status,
-            marktrolle: params.marktrolle.clone().filter(|r| !r.is_empty()),
-            process_id,
-        };
-        let entries = queue
-            .list_page(
-                &self.state.tenant,
-                &filter,
-                limit,
-                params.offset.unwrap_or(0),
-            )
+        use crate::freigabe::ListQueueError;
+        let queue = crate::pg::approval::PgApprovalQueue::new(self.state.pool.clone());
+        let page = crate::freigabe::list_queue(&queue, &self.state.tenant, &params)
             .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let freigaben: Vec<crate::freigabe::Freigabe> = entries
-            .iter()
-            .map(crate::freigabe::Freigabe::from_entry)
-            .collect();
+            .map_err(|e| match e {
+                ListQueueError::Invalid(_) => McpError::invalid_params(e.to_string(), None),
+                ListQueueError::Database(e) => McpError::internal_error(e.to_string(), None),
+            })?;
         Ok(CallToolResult::structured(
-            serde_json::to_value(crate::freigabe::Freigaben {
-                count: freigaben.len(),
-                saturated: freigaben.len() >= usize::try_from(limit).unwrap_or(usize::MAX),
-                freigaben,
-            })
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            serde_json::to_value(page)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?,
         ))
     }
 
@@ -1219,9 +1176,9 @@ fn instructions() -> String {
 /// The Cedar action each MCP tool needs, by tool name.
 ///
 /// The blanket `use-mcp` grant is deliberately weak — `processd.cedar` gives it
-/// on tenant alone, with no role — because it gates *reaching* the surface, not
+/// to any role of the tenant — because it gates *reaching* the surface, not
 /// what may be done on it. Without a per-tool action every tool inherits that
-/// one grant, so a role-less token of the right tenant reaches
+/// one grant, so an ESA's token of the right tenant reaches
 /// `approve_queue_entry` and dispatches an irreversible market message.
 ///
 /// A tool missing from this table is refused rather than defaulted: a new tool
@@ -1257,6 +1214,9 @@ fn tool_action(name: &str) -> Option<&'static str> {
         "get_kpi_report" | "get_parity_report" | "get_process_stp_rate" => "read-kpi",
         "get_counterparty_record" | "list_counterparties" => "read-counterparty",
         "list_overdue_processes" => "read-overdue",
+        // Generated from the REST read, which confines the orders to the
+        // caller's Marktrollen.
+        "list_feldauftraege" => "read-feldauftrag",
         // The Sperrauftrag queue — dispatch data naming the household to be
         // disconnected, held to the role its REST reads require.
         #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
@@ -1421,8 +1381,8 @@ mod tests {
     /// Every tool the surface exposes maps to an action, and the two
     /// irreversible ones need more than the blanket `use-mcp` grant.
     ///
-    /// `processd.cedar` grants `use-mcp` on tenant alone with no role. Without
-    /// a per-tool action every tool inherits exactly that, so a role-less token
+    /// `processd.cedar` grants `use-mcp` to any role of the tenant. Without
+    /// a per-tool action every tool inherits exactly that, so an ESA's token
     /// of the right tenant reaches `approve_queue_entry` and dispatches a
     /// market message that cannot be withdrawn.
     #[test]

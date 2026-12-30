@@ -869,6 +869,26 @@ impl As4Evidence {
         format!("local-delivery:{outbox}")
     }
 
+    /// The self-addressed message whose in-process delivery caused `msg`: the
+    /// receipt on the event that queued it names that message.
+    #[must_use = "a cycle is only visible through its cause"]
+    pub(crate) async fn local_cause(
+        &self,
+        msg: &OutboxMessage,
+    ) -> Result<Option<OutboxMessageId>, EngineError> {
+        Ok(self
+            .store
+            .load(&msg.stream_id)
+            .await?
+            .iter()
+            .find(|e| e.event_id == msg.causation_event_id)
+            .and_then(|e| e.receipt_key.as_deref())
+            .and_then(|receipt| receipt.strip_prefix("local-delivery:"))
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            .map(OutboxMessageId::from_uuid))
+    }
+
     /// Recover the local commit even if the sender stopped immediately after receiver dispatch.
     #[must_use = "local delivery must reference the durable recipient commit"]
     pub(crate) async fn record_local_delivery(

@@ -243,7 +243,7 @@ fn every_printed_command_example_is_accepted() {
 fn a_planted_command_example_with_a_top_level_malo_id_and_no_key_is_refused() {
     let md = "```bash\ncurl -X POST http://localhost:8080/api/v1/commands \\\n  \
               -H \"Content-Type: application/json\" \\\n  -d '{\n    \
-              \"command\": \"gpke.sperrung.bestaetigen\",\n    \"marktrolle\": \"NB\",\n    \
+              \"command\": \"gpke.sperrung.beantworten\",\n    \"marktrolle\": \"NB\",\n    \
               \"malo_id\": \"51238696012\",\n    \"payload\": {}\n  }'\n```\n";
     let calls = curl_calls("fixture.md", md);
     assert_eq!(calls.len(), 1);

@@ -59,7 +59,7 @@ Geschäftsprozesses — siehe [unten](#antwortfristen-summary).
 
 | Az. | Gegenstand | Eröffnet |
 |---|---|---|
-| BK6-24-210 | Festlegungsverfahren MaBiS-Hub (Aggregation und Abrechnung bilanzierungsrelevanter Daten) | 02.10.2024 |
+| BK6-24-210-2 | MaBiS-Hub, zweiter Teil — Abrechnung | 02.10.2024 |
 
 **Selected Mitteilungen:**
 
@@ -105,19 +105,33 @@ MPES Festlegung BK6-20-160 was gültig bis 05.06.2025. The erzeugende-MaLo PIDs
 
 | Az. | Gegenstand | Eröffnet |
 |---|---|---|
-| BK6-24-210-1 | MaBiS-Hub — Messwertverarbeitung / Pseudonymisierung | 02.10.2024 |
 | BK6-24-210-2 | MaBiS-Hub — Abrechnung | 02.10.2024 |
 
-> **MaBiS-Hub:** no Beschluss. The BK6-24-210-1 consultation took Stellungnahmen
-> until 17.11.2025. Its Anwendungsfälle are to be **EDIFACT**, not new API-Webdienste:
-> „Bestehende Anwendungsfälle bleiben in EDIFACT und neue Anwendungsfälle aus der
-> ausstehenden Festlegung ‚MaBiS-Hub' werden ebenfalls in EDIFACT ausgeprägt werden"
-> ([Mitteilung Nr. 58](https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/835_mitteilungen_datenformate/Mitteilung_58/Mitteilung_Nr_58.html), 01.10.2026, „Weitere Ergebnisse").
-> The timetable consulted with it (26.09.2025) is the BDEW's proposal, not a
-> binding date: Testsysteme ab 01.07.2028, Schnittstellentests bis 30.09.2028,
-> Parallelbetrieb ab 01.01.2029, Produktivsetzung — „ausschließlich die neue
-> Prozesslandschaft" — zum 01.10.2029 (BDEW, Einführungsszenario zur
-> Produktivsetzung des MaBiS-Hub, Kap. 1–2, S. 1–2).
+#### MaBiS-Hub (BK6-24-210-1, Beschluss vom 16.12.2026) {#mabis-hub}
+
+The Beschluss replaces GPKE Teil 1–4, WiM Teil 1–2 and MaBiS by new editions
+(Tz. 1–3) and assigns two new roles, Messwertverarbeiter (MV) and Bilanzierungs-
+und Aggregierungsverantwortlicher (BA), jointly to the ÜNB (Tz. 4).
+
+| Date | What binds | Source |
+|---|---|---|
+| 01.04.2027 | API-Webdienste of the Marktkommunikation Strom need no AS4 | Tz. 8, 9 e, S. 4 |
+| 01.10.2027 | every Netzlokation has a NeLo-ID: GPKE Teil 1 Kap. 3.6 loses the exception for Netzlokationen not relevant to the Marktkommunikation | Tz. 9 c, S. 4 |
+| 01.10.2027 | GPKE Teil 1 Kap. 3.7 applies in the new edition: the Netzbetreiber assigns the LoBü-ID | Tz. 9 d, S. 4 |
+| 31.12.2027 | the Netzbetreiber submit an Einführungsszenario for the Datenmigration to the BNetzA | Tz. 10 d, S. 5 |
+| 01.04.–30.06.2030 | identification of all Marktteilnehmer and their roles | Tz. 10 a, S. 5 |
+| 01.07.2030 | the new editions enter into force, to prepare the start; interface tests until 30.09.2030 | Tz. 9 a, S. 4; Tz. 10 b, S. 5 |
+| 01.01.–30.09.2031 | Datenmigration by all Marktteilnehmer | Tz. 10 c, S. 5 |
+| **01.10.2031** | the new editions apply „einheitlich und ausschließlich" | Tz. 9 b, S. 4 |
+
+Until 30.09.2031 the editions of BK6-24-174 and BK6-22-024 stay the rules in
+operation. The Netzbetreiber keeps forming and filing its Kategorie A series: the
+BA takes over only the ÜNB's aggregation (Anlage 3 Kap. 1.1, S. 6, and Kap. 3.1,
+S. 8 f.). The use cases are **EDIFACT**, not new API-Webdienste
+([Mitteilung Nr. 58](https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/835_mitteilungen_datenformate/Mitteilung_58/Mitteilung_Nr_58.html),
+01.10.2026, „Weitere Ergebnisse"). mako implements the editions in operation.
+
+[Beschluss BK6-24-210-1](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-210/BK6-24-210-1/Aenderungsfassung/BK6-24-210-1_Beschluss_vom_20261216.pdf)
 
 **Selected Mitteilungen:**
 
@@ -167,7 +181,7 @@ MPES Festlegung BK6-20-160 was gültig bis 05.06.2025. The erzeugende-MaLo PIDs
 
 | Az. | Gegenstand | Eröffnet |
 |---|---|---|
-| BK6-24-210 | Festlegungsverfahren MaBiS-Hub | 02.10.2024 |
+| BK6-24-210-2 | MaBiS-Hub, zweiter Teil — Abrechnung | 02.10.2024 |
 
 **Selected Mitteilungen:**
 
@@ -281,7 +295,8 @@ a plant onto the Jahresmarktwert (Anlage 1 Nr. 2 Satz 3 EEG).
     GNB; 44013–44015 Anmeldung/Zuordnung EoG; 44016–44018 Kündigung Lieferbeginn (LFN ↔ LFA)
 - Sperr-/Entsperrprozess Gas (ORDERS, PIDs 17115–17117) — same PID numbers as
   Strom Sperrung; implemented in `mako-geli-gas` as `geli-gas-sperrung-lf` (LF role)
-  and `geli-gas-sperrung-nb` (GNB role) under BK7-24-01-009
+  and `geli-gas-sperrung-nb` (GNB role) under the BDEW-AWH Sperrprozesse Gas V1.0;
+  GeLi Gas 3.0 itself contains no Sperrprozess
 - APERAK / CONTRL acknowledgements
 - **Does NOT cover** INVOIC billing or Mehr-/Mindermengen Gas — these belong to GaBi Gas (BK7 Bilanzierung)
 

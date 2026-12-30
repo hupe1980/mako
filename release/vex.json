@@ -200,7 +200,7 @@
           "@id": "pkg:github/hupe1980/mako",
           "subcomponents": [
             {
-              "@id": "pkg:cargo/chrono@0.4.45"
+              "@id": "pkg:cargo/chrono@0.4.46"
             }
           ]
         }

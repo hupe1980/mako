@@ -21,7 +21,7 @@
 //   "manage-subscription" — /api/v1/webhooks/* (webhook endpoints, deliveries, replay)
 //   "read-events"         — GET /api/v1/events (the event outbox as a feed)
 
-// Same-tenant read: any authenticated caller may read their own meter data.
+// Same-tenant read: any role may read their own meter data.
 permit(
     principal,
     action in [
@@ -37,7 +37,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // Meter-reading ingest: the MSB delivers readings (iMSys/SMGW direct push,
@@ -82,7 +83,8 @@ permit(
     action == Action::"read-reading-order",
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 permit(

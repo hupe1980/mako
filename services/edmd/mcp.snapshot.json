@@ -804,7 +804,7 @@
               "format": "date-time"
             },
             "quantity_kwh": {
-              "description": "The quantity in the Sparte's billing unit (kWh; m³ for water).",
+              "description": "The quantity in the unit its OBIS-Kennzahl counts: kWh for energy, kvarh for reactive energy, m³ for water and for a gas volume.",
               "type": "string",
               "format": "decimal"
             },
@@ -1164,7 +1164,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The last attempt's failure."
+                "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
               },
               "last_status": {
                 "type": [

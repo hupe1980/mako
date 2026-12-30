@@ -380,7 +380,15 @@ pub async fn run_substitute_values(
     };
 
     let mut policy = if let Some(land) = bundesland {
-        Policy::metering_code(sparte, land, reason)
+        match sparte {
+            metering::Sparte::Strom => Policy::metering_code(land, reason),
+            metering::Sparte::Gas => Policy::gas(land, reason),
+            _ => {
+                return unprocessable(
+                    "no published chain forms substitute values for this commodity".into(),
+                );
+            }
+        }
     } else {
         if sparte != metering::Sparte::Strom
             || series.resolution() != metering::Resolution::QUARTER_HOUR
@@ -413,7 +421,10 @@ pub async fn run_substitute_values(
         return unprocessable("substitution outside the metering calendar".to_owned());
     };
     if req.confirmed_outage {
-        policy = policy.outage(start, end);
+        policy = match policy.outage(start, end) {
+            Ok(p) => p,
+            Err(e) => return unprocessable(e.to_string()),
+        };
     }
 
     // Validate over the calendar periods the gap window falls in, keep only

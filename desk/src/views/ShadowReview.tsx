@@ -9,7 +9,8 @@ import { ListDetail } from "../design/ListDetail";
 import { ListRow } from "../design/ListRow";
 import { Page } from "../design/Page";
 import { formatInstant } from "../format/date";
-import { useT } from "../i18n";
+import { useWorte } from "../i18n";
+import { SCHATTENBETRIEB } from "../i18n/ansichten/schattenbetrieb";
 
 const path = "/svc/processd/api/v1/shadow/review";
 type Review = Antwort<typeof path>;
@@ -27,7 +28,7 @@ function finding(row: Row) {
 }
 
 function Evidence({ row, data, reload }: { row: Row; data: Review; reload: () => Promise<void> }) {
-  const t = useT().shadow;
+  const t = useWorte(SCHATTENBETRIEB);
   const a = row.assessment;
   const previous = data.resolutions.find((r) => r.occurrence === row.id);
   const closed = previous?.generation === data.generation;
@@ -200,7 +201,7 @@ function Evidence({ row, data, reload }: { row: Row; data: Review; reload: () =>
 
 export function ShadowReviewView() {
   const { rolle } = useRolle();
-  const t = useT().shadow;
+  const t = useWorte(SCHATTENBETRIEB);
   const q = useQuery({
     queryKey: [rolle, "processd", "shadow-review"],
     queryFn: () => lesen("processd", path, {}),

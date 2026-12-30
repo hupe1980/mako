@@ -154,7 +154,7 @@ CREATE TABLE zsg_conversion_log (
                             'BACKWARDS_WITHOUT_REGISTER_WIDTH',
                             'IMPLAUSIBLE_ROLLOVER',
                             'IMPLAUSIBLE_DELTA',
-                            'ZERO_LENGTH_SPAN',
+                            'CONFLICTING_READINGS',
                             'NON_BILLABLE_ENDPOINT'
                         )),
     previous_value  NUMERIC(18,5) NOT NULL,

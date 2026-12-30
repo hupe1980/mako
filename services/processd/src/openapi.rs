@@ -28,6 +28,7 @@ use crate::server::{ProcessdState, rest};
         (name = "obs", description = "The process read model"),
         (name = "counterparties", description = "How a Marktpartner answered the processes this operator started"),
         (name = "sperr", description = "Sperr- und Entsperraufträge (ORDERS 17115/17117, IFTSTA 21039)"),
+        (name = "feld", description = "Feldaufträge: work that needs a person on site, for any workforce tool"),
         (name = "webhooks", description = "Webhook endpoints, deliveries, replay and the event feed"),
     ),
 )]
@@ -36,7 +37,8 @@ struct ApiDoc;
 /// Every `/api/v1` route processd serves, each with its document entry, and
 /// the webhook routes of `subs`.
 ///
-/// The Sperrauftrag routes are the NB's and mount only in an NB build. The
+/// The Sperrauftrag routes are the NB's and mount only in an NB build, the
+/// Feldauftrag routes in an NB or MSB build. The
 /// approve/reject and Klärfall action paths are the [`crate::server::QueueRoute`]
 /// constants the MCP loopback calls; `mcp_route_contract` holds the two to
 /// each other.
@@ -73,10 +75,27 @@ pub fn api(subs: &Subscriptions) -> OpenApiRouter<ProcessdState> {
             crate::sperr::handlers::create_order
         ))
         .routes(routes!(crate::sperr::handlers::get_order))
+        .routes(routes!(crate::sperr::handlers::answer_order))
+        .routes(routes!(crate::sperr::handlers::answer_cancellation))
         .routes(routes!(crate::sperr::handlers::execute_order))
         .routes(routes!(crate::sperr::handlers::fail_order))
         .routes(routes!(crate::sperr::handlers::cancel_order))
         .routes(routes!(crate::sperr::handlers::put_external_ref));
+    #[cfg(any(
+        feature = "role-nb-strom",
+        feature = "role-nb-gas",
+        feature = "role-msb"
+    ))]
+    let api = api
+        .routes(routes!(crate::feld::handlers::get_arten))
+        .routes(routes!(
+            crate::feld::handlers::list_auftraege,
+            crate::feld::handlers::create_auftrag
+        ))
+        .routes(routes!(crate::feld::handlers::get_auftrag))
+        .routes(routes!(crate::feld::handlers::put_planung))
+        .routes(routes!(crate::feld::handlers::post_ergebnis))
+        .routes(routes!(crate::feld::handlers::put_stornierung));
     api.merge(subs.router())
 }
 
@@ -117,6 +136,26 @@ mod tests {
     async fn the_openapi_document_matches_the_committed_one() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("openapi.json");
         mako_service::openapi::assert_committed(&super::document(), &path);
+    }
+
+    /// The document lists the words the wire carries, not the Rust names.
+    #[tokio::test]
+    async fn a_feldauftrags_enums_are_documented_as_they_are_sent() {
+        let doc = serde_json::to_value(super::document()).expect("the document serializes");
+        for (name, words) in [
+            ("Rolle", serde_json::json!(["NB", "MSB"])),
+            ("Sparte", serde_json::json!(["STROM", "GAS"])),
+            (
+                "Feldschritt",
+                serde_json::json!(["planen", "besuch", "melden", "klaeren"]),
+            ),
+            (
+                "Schritt",
+                serde_json::json!(["stornierung", "antwort", "ausfuehrung", "bericht"]),
+            ),
+        ] {
+            assert_eq!(doc["components"]["schemas"][name]["enum"], words, "{name}");
+        }
     }
 
     /// The approve/reject and Klärfall action routes are documented under the

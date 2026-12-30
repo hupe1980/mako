@@ -681,6 +681,91 @@ async fn without_the_request_supply_cannot_start_inside_the_widerrufsfrist() {
     assert_eq!(status, 201, "the express request admits it: {body}");
 }
 
+/// A customer switches onto the frozen offer's product: the body carries none,
+/// and neither a Preisgarantie nor today is up for choice.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_customer_switch_takes_its_product_from_the_offer() {
+    use super::dispatch_integration::{activate, make_kunde, vertrag_input};
+    let (pool, _pg) = test_pool().await;
+    let base = serve(
+        pool.clone(),
+        config(
+            "",
+            &fake_productd(OffsetDateTime::now_utc() + time::Duration::days(3)).await,
+        ),
+    )
+    .await;
+    let kunde = make_kunde(&pool, TENANT).await;
+    let heute = mako_fristen::heute();
+    let contract = vertragd::pg::insert_versorgungsvertrag(
+        &pool,
+        kunde,
+        TENANT,
+        TENANT,
+        &vertrag_input("switch"),
+    )
+    .await
+    .unwrap();
+    activate(&pool, contract.id).await;
+    sqlx::query("UPDATE vertragskomponenten SET lieferbeginn=$2 WHERE vertrag_id=$1")
+        .bind(contract.id)
+        .bind(heute - time::Duration::days(30))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let komp: Uuid = sqlx::query_scalar("SELECT id FROM vertragskomponenten WHERE vertrag_id=$1")
+        .bind(contract.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let http = reqwest::Client::new();
+    let post = async |body: Value| {
+        let r = http
+            .post(format!(
+                "{base}/api/v1/vertraege/{}/tarifwechsel/angebot",
+                contract.id
+            ))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (
+            r.status().as_u16(),
+            r.json::<Value>().await.unwrap_or_default(),
+        )
+    };
+    let tag = |n: i64| (heute + time::Duration::days(n)).to_string();
+    let body =
+        |ab: String| json!({ "komp_id": komp, "angebot_id": Uuid::nil(), "wirksamkeit": ab });
+
+    let mut free = body(tag(40));
+    free["new_product_code"] = json!("STROM-MITARBEITER");
+    assert_eq!(post(free).await.0, 422, "a product is not the caller's");
+    let (status, answer) = post(body(tag(0))).await;
+    assert_eq!(status, 422, "{answer}");
+    assert_eq!(answer["code"], "effective_date_not_future");
+
+    sqlx::query("UPDATE versorgungsvertraege SET preisgarantie_bis=$2 WHERE id=$1")
+        .bind(contract.id)
+        .bind(heute + time::Duration::days(60))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(post(body(tag(40))).await.0, 422, "the Preisgarantie holds");
+    let (status, answer) = post(body(tag(61))).await;
+    assert_eq!(status, 200, "{answer}");
+    let slice: (String, String) = sqlx::query_as(
+        "SELECT product_code, initiator FROM komponenten_produkte
+          WHERE komp_id=$1 ORDER BY gueltig_von DESC LIMIT 1",
+    )
+    .bind(komp)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(slice, ("STROM-OEKO-24".to_owned(), "KUNDE".to_owned()));
+}
+
 /// Under `mit_annahme` the contract exists only after the operator's
 /// acceptance, and an order refused closes with its event.
 #[tokio::test]

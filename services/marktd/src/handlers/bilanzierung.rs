@@ -17,6 +17,10 @@
 //! `rubo4e`'s `Bilanzierung::aggregationszustaendigkeit()`, and stored beside
 //! the raw value rather than instead of it.
 //!
+//! `GET /api/v1/bilanzierungen` lists what each Bilanzierung of a period says
+//! about the Summenzeitreihe the energy belongs in; `netzbilanzd` forms its
+//! BK-SZR from it.
+//!
 //! ## Access control
 //! - `GET` — any authenticated caller in the same tenant
 //! - `PUT` — NB/BKV role (`write-bilanzierung` Cedar action)
@@ -30,9 +34,9 @@ use axum::{
     response::IntoResponse,
 };
 use mako_markt::bo4e::Bo4e;
-use mako_markt::repository::BilanzierungRecord;
+use mako_markt::repository::{BilanzierungRecord, BilanzierungszuordnungRecord};
 use mako_service::{ApiError, ApiResult, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::{Iso8601, Rfc3339};
 use tracing::info;
@@ -182,4 +186,84 @@ pub async fn get_bilanzierung_history(
         }
         Err(e) => mdm_error(e).into_response(),
     }
+}
+
+/// Most MaLos one page of [`list_bilanzierungen`] holds.
+const MAX_MALOS: i64 = 5_000;
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct BilanzierungenQuery {
+    /// Start of the period (RFC 3339), inclusive.
+    #[param(value_type = String)]
+    #[serde(with = "time::serde::rfc3339")]
+    pub von: OffsetDateTime,
+    /// End of the period (RFC 3339), exclusive.
+    #[param(value_type = String)]
+    #[serde(with = "time::serde::rfc3339")]
+    pub bis: OffsetDateTime,
+    /// The `weiter` of the previous page.
+    #[serde(default)]
+    pub nach: Option<String>,
+    /// MaLos per page (default and at most 5000).
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// One page of [`list_bilanzierungen`].
+#[derive(Debug, Serialize)]
+pub struct BilanzierungenResponse {
+    /// By MaLo and start; the rows of one MaLo are never split.
+    pub bilanzierungen: Vec<BilanzierungszuordnungRecord>,
+    /// `nach` of the next page, `null` on the last one.
+    pub weiter: Option<String>,
+}
+
+/// `GET /api/v1/bilanzierungen?von=&bis=` — the Strom Bilanzierungen in force
+/// at some instant of the period.
+#[utoipa::path(
+    get,
+    path = "/api/v1/bilanzierungen",
+    tag = "bilanzierung",
+    params(BilanzierungenQuery),
+    responses(
+        (status = 200, description = "A page of Bilanzierungen", body = serde_json::Value),
+        (status = 400, description = "A parameter does not parse", body = ApiError),
+        (status = 401, description = "No valid credentials", body = ApiError),
+        (status = 403, description = "Cedar refused the action", body = ApiError),
+        (status = 422, description = "The period is empty", body = ApiError),
+    )
+)]
+pub async fn list_bilanzierungen(
+    claims: Claims,
+    Extension(enforcer): Extension<Arc<CedarEnforcer>>,
+    Extension(repo): Extension<BilanzierungRepoExt>,
+    Extension(Tenant(tenant)): Extension<Tenant>,
+    Query(q): Query<BilanzierungenQuery>,
+) -> ApiResult<Json<BilanzierungenResponse>> {
+    enforcer
+        .check(&claims.principal(), "read-bilanzierung", &tenant)
+        .map_err(|_| ApiError::Forbidden)?;
+    if q.bis <= q.von {
+        return Err(ApiError::unprocessable("bis must be after von"));
+    }
+    let limit = q.limit.unwrap_or(MAX_MALOS).clamp(1, MAX_MALOS);
+    // One MaLo more than the page holds: whether it exists says whether the
+    // list goes on.
+    let mut rows = repo
+        .zuordnungen(&tenant, q.von, q.bis, q.nach.as_deref(), limit + 1)
+        .await
+        .map_err(mdm_error)?;
+    let mut malos: Vec<String> = rows.iter().map(|r| r.malo_id.clone()).collect();
+    malos.dedup();
+    let page = usize::try_from(limit).unwrap_or(usize::MAX);
+    let weiter = (malos.len() > page).then(|| malos[page - 1].clone());
+    if let Some(last) = &weiter {
+        rows.retain(|r| r.malo_id <= *last);
+    }
+    Ok(Json(BilanzierungenResponse {
+        bilanzierungen: rows,
+        weiter,
+    }))
 }

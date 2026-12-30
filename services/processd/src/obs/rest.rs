@@ -17,9 +17,9 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::obs::domain::ObsQuery;
 use crate::obs::pg::TERMINAL_STATE_SQL;
 use crate::obs::project::ObsState;
-use crate::obs::{domain::ObsQuery, repository::ProcessProjectionRepository};
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
@@ -34,8 +34,14 @@ pub fn router(state: ObsState) -> Router {
         .route("/obs/processes/{process_id}", get(get_process))
         .route("/obs/kpis", get(get_kpis))
         .route("/obs/overdue", get(get_overdue))
-        .route("/obs/metrics", get(metrics))
         .with_state(state)
+}
+
+/// The routes of the operations listener.
+pub fn operations(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route("/obs/metrics", get(metrics))
+        .with_state(pool)
 }
 
 // ── REST handlers ─────────────────────────────────────────────────────────────
@@ -60,12 +66,11 @@ fn query_failed(what: &'static str, err: impl Into<anyhow::Error>) -> ApiError {
 
 /// `GET /obs/metrics` — Prometheus-compatible operational metrics.
 ///
-/// Read-model business gauges (process counts + pool stats); the runner's
-/// generic `/metrics` (request counters) is mounted separately by `run`.
-/// No authentication required; restrict network access at the ingress layer.
-async fn metrics(State(state): State<ObsState>) -> impl IntoResponse {
+/// Read-model business gauges (process counts + pool stats), beside the
+/// runner's own `/metrics` on the operations listener.
+async fn metrics(State(pool): State<sqlx::PgPool>) -> impl IntoResponse {
     let mut out = String::with_capacity(512);
-    let pool = state.repo.pool();
+    let pool = &pool;
 
     let total_processes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM process_projections")
         .fetch_one(pool)
@@ -80,7 +85,8 @@ async fn metrics(State(state): State<ObsState>) -> impl IntoResponse {
     .unwrap_or(0);
     let overdue_processes: i64 = sqlx::query_scalar(mako_service::sql::dynamic(format!(
         "SELECT COUNT(*) FROM process_projections \
-         WHERE state NOT IN ({TERMINAL_STATE_SQL}) AND deadline_at < now()"
+         WHERE state NOT IN ({TERMINAL_STATE_SQL}) \
+           AND answered_at IS NULL AND deadline_at < now()"
     )))
     .fetch_one(pool)
     .await

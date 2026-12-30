@@ -126,6 +126,14 @@ pub struct Deadline {
     /// When this deadline was registered.
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
+
+    /// When the scheduler asks again after a dispatch that failed.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    retry_at: Option<OffsetDateTime>,
 }
 
 impl Deadline {
@@ -157,6 +165,7 @@ impl Deadline {
             label: label.into(),
             due_at,
             created_at: OffsetDateTime::now_utc(),
+            retry_at: None,
         }
     }
 
@@ -181,6 +190,27 @@ impl Deadline {
     #[must_use]
     pub fn is_due(&self, now: OffsetDateTime) -> bool {
         self.due_at <= now
+    }
+
+    /// When the scheduler hands this deadline out: `due_at`, or the instant a
+    /// failed dispatch postponed it to.
+    #[must_use]
+    pub fn fires_at(&self) -> OffsetDateTime {
+        self.retry_at.unwrap_or(self.due_at)
+    }
+
+    /// Whether a dispatch of this deadline has already failed.
+    #[must_use]
+    pub fn is_retry(&self) -> bool {
+        self.retry_at.is_some()
+    }
+
+    /// The same deadline, handed out again at `until`; `due_at` is the Frist
+    /// and stays.
+    #[cfg(any(test, feature = "testing", feature = "slatedb"))]
+    pub(crate) fn postponed(mut self, until: OffsetDateTime) -> Self {
+        self.retry_at = Some(until);
+        self
     }
 
     /// The unique identifier of this deadline.
@@ -298,7 +328,8 @@ pub struct DueNowResult {
 ///
 /// 1. Call [`DeadlineStore::due_now`] to retrieve expired deadlines.
 /// 2. Dispatch a `TimeoutDeadline` command to each owning process.
-/// 3. Call [`DeadlineStore::cancel`] to remove the fired deadline.
+/// 3. Call [`DeadlineStore::cancel`] to remove the fired deadline, or
+///    [`DeadlineStore::postpone`] when the dispatch failed.
 ///
 /// Step 3 is what stops a fired deadline firing twice; it is the only place the
 /// production host cancels. A deadline is **not** cancelled when the process
@@ -339,7 +370,18 @@ pub trait DeadlineStore: Send + Sync {
     #[must_use = "dropping a cancel Result silently hides a storage failure"]
     async fn cancel(&self, id: DeadlineId) -> Result<(), EngineError>;
 
-    /// Return up to `limit` deadlines whose `due_at <= now_utc()`, ordered
+    /// Hand the deadline out again at `until`, leaving its `due_at` as it is.
+    ///
+    /// The scheduler's answer to a dispatch that failed: cancelling would lose
+    /// a Frist nobody decided. No-op when the deadline does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Deadline`] on storage failure.
+    #[must_use = "a deadline that was not postponed is due again at once"]
+    async fn postpone(&self, id: DeadlineId, until: OffsetDateTime) -> Result<(), EngineError>;
+
+    /// Return up to `limit` deadlines whose `fires_at <= now_utc()`, ordered
     /// soonest-first.
     ///
     /// When the store contains more expired deadlines than `limit`, the
@@ -422,6 +464,10 @@ impl<S: DeadlineStore> DeadlineStore for Arc<S> {
         self.as_ref().cancel(id).await
     }
 
+    async fn postpone(&self, id: DeadlineId, until: OffsetDateTime) -> Result<(), EngineError> {
+        self.as_ref().postpone(id, until).await
+    }
+
     async fn due_now(&self, limit: usize) -> Result<DueNowResult, EngineError> {
         self.as_ref().due_now(limit).await
     }
@@ -479,6 +525,10 @@ impl DeadlineStore for NoopDeadlineStore {
     }
 
     async fn cancel(&self, _id: DeadlineId) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    async fn postpone(&self, _id: DeadlineId, _until: OffsetDateTime) -> Result<(), EngineError> {
         Ok(())
     }
 
@@ -550,11 +600,22 @@ impl DeadlineStore for InMemoryDeadlineStore {
         Ok(())
     }
 
+    async fn postpone(&self, id: DeadlineId, until: OffsetDateTime) -> Result<(), EngineError> {
+        if let Some(deadline) = self.inner.write().await.get_mut(&id) {
+            *deadline = deadline.clone().postponed(until);
+        }
+        Ok(())
+    }
+
     async fn due_at(&self, limit: usize, now: OffsetDateTime) -> Result<DueNowResult, EngineError> {
         let map = self.inner.read().await;
-        let mut due: Vec<_> = map.values().filter(|d| d.is_due(now)).cloned().collect();
+        let mut due: Vec<_> = map
+            .values()
+            .filter(|d| d.fires_at() <= now)
+            .cloned()
+            .collect();
         // Soonest-first: the scheduler processes the most urgent deadlines first.
-        due.sort_by_key(|d| d.due_at);
+        due.sort_by_key(Deadline::fires_at);
         // Probe one extra to detect whether more remain.
         let has_more = due.len() > limit;
         due.truncate(limit);

@@ -7,9 +7,22 @@
 
 use serde::{Deserialize, Serialize};
 
+/// It picks the Entscheidungsbäume and the makod process: GPKE Teil 2 Kap. 3.5
+/// (BK6-24-174 Anlage 1b) or BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.2–3.4.
+pub use crate::feld::model::Sparte;
+
 /// What the Netzbetreiber was asked to do — BGM 1001 on the ORDERS.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    schemars::JsonSchema,
+    utoipa::ToSchema,
 )]
 #[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
@@ -23,7 +36,7 @@ pub enum OrderType {
 impl OrderType {
     /// The ORDERS Prüfidentifikator this order type arrives on.
     #[must_use]
-    pub const fn pid(self) -> i32 {
+    pub const fn pid(self) -> u32 {
         match self {
             Self::Sperrung => 17115,
             Self::Entsperrung => 17117,
@@ -44,18 +57,6 @@ impl OrderType {
         }
     }
 
-    /// The IFTSTA `SG15 STS DE9015` qualifier the outcome is reported under:
-    /// `Z37` Auftragsstatus Sperren or `Z38` Auftragsstatus Entsperren. Exactly
-    /// one of the two appears per SG14 (AHB 2.1 conditions \[78\]/\[79\]).
-    #[must_use]
-    pub const fn iftsta_qualifier(self) -> &'static str {
-        match self {
-            Self::Sperrung => "Z37",
-            Self::Entsperrung => "Z38",
-        }
-    }
-
-    /// The `makod` ERP command that starts the order in the NB-role workflow.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -65,46 +66,52 @@ impl OrderType {
     }
 }
 
+impl Sparte {
+    /// The Sparte as the engine names it.
+    #[must_use]
+    pub const fn engine(self) -> mako_engine::types::Sparte {
+        match self {
+            Self::Strom => mako_engine::types::Sparte::Strom,
+            Self::Gas => mako_engine::types::Sparte::Gas,
+        }
+    }
+}
+
 /// Where the order stands in this service.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    schemars::JsonSchema,
+    utoipa::ToSchema,
 )]
 #[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum OrderStatus {
-    /// Waiting for the field team.
+    /// Open: waiting for its answer, or for the field team.
     Pending,
+    /// Refused with ORDRSP 19117. It never became field work.
+    Rejected,
     /// Carried out — IFTSTA `DE4405 = Z14 erfolgreich`.
     Executed,
-    /// Attempted and not carried out — IFTSTA `DE4405 = Z13 gescheitert`.
+    /// Not carried out — IFTSTA `DE4405 = Z13 gescheitert`, or `Z32` where the
+    /// MSB's answer ruled it out.
     Failed,
     /// Withdrawn before execution. No IFTSTA: nothing happened to report.
     Cancelled,
 }
 
 impl OrderStatus {
-    /// The IFTSTA `SG15 STS DE4405` status code, where the outcome has one.
-    ///
-    /// Only completed visits have a field outcome.
-    #[must_use]
-    pub const fn iftsta_code(self) -> Option<&'static str> {
-        match self {
-            Self::Executed => Some("Z14"),
-            Self::Failed => Some("Z13"),
-            Self::Pending | Self::Cancelled => None,
-        }
-    }
-
-    /// Whether the order has a terminal field outcome to report.
-    #[must_use]
-    pub const fn needs_iftsta(self) -> bool {
-        matches!(self, Self::Executed | Self::Failed)
-    }
-
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Rejected => "rejected",
             Self::Executed => "executed",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -117,12 +124,52 @@ impl std::str::FromStr for OrderStatus {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "pending" => Ok(Self::Pending),
+            "rejected" => Ok(Self::Rejected),
             "executed" => Ok(Self::Executed),
             "failed" => Ok(Self::Failed),
             "cancelled" => Ok(Self::Cancelled),
             other => Err(format!(
-                "unknown status {other:?} — expected pending, executed, failed or cancelled"
+                "unknown status {other:?} — expected pending, rejected, executed, failed or cancelled"
             )),
+        }
+    }
+}
+
+/// What an order waits for next, the most urgent first: a Stornierung holds
+/// everything else back, and an unanswered order is no field work.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    schemars::JsonSchema,
+    utoipa::ToSchema,
+)]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum Schritt {
+    /// The answer to the Lieferant's Stornierung, ORDRSP 19128 / 19129.
+    Stornierung,
+    /// The answer to the order, ORDRSP 19116 / 19117.
+    Antwort,
+    /// The visit, and its report.
+    Ausfuehrung,
+    /// makod to accept the field report, the IFTSTA 21039.
+    Bericht,
+}
+
+impl Schritt {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stornierung => "stornierung",
+            Self::Antwort => "antwort",
+            Self::Ausfuehrung => "ausfuehrung",
+            Self::Bericht => "bericht",
         }
     }
 }
@@ -134,7 +181,16 @@ impl std::str::FromStr for OrderStatus {
 /// restoration to be *unverzüglich*, and out-of-hours execution is what the
 /// Lieferant asks for (and pays for) when the customer paid on a Friday evening.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    schemars::JsonSchema,
+    utoipa::ToSchema,
 )]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -192,10 +248,7 @@ mod tests {
     #[test]
     fn pid_and_order_type_round_trip() {
         for t in [OrderType::Sperrung, OrderType::Entsperrung] {
-            assert_eq!(
-                OrderType::from_pid(u32::try_from(t.pid()).unwrap()),
-                Some(t)
-            );
+            assert_eq!(OrderType::from_pid(t.pid()), Some(t));
         }
     }
 
@@ -206,41 +259,6 @@ mod tests {
         // though it were a disconnection order.
         assert_eq!(OrderType::from_pid(17116), None);
         assert_eq!(OrderType::from_pid(0), None);
-    }
-
-    #[test]
-    fn only_terminal_outcomes_carry_an_iftsta_status() {
-        assert_eq!(OrderStatus::Executed.iftsta_code(), Some("Z14"));
-        assert_eq!(OrderStatus::Failed.iftsta_code(), Some("Z13"));
-        // A cancelled order was never executed, so there is no Auftragsstatus.
-        assert_eq!(OrderStatus::Cancelled.iftsta_code(), None);
-        assert_eq!(OrderStatus::Pending.iftsta_code(), None);
-    }
-
-    #[test]
-    fn needs_iftsta_matches_the_status_codes() {
-        for s in [
-            OrderStatus::Pending,
-            OrderStatus::Executed,
-            OrderStatus::Failed,
-            OrderStatus::Cancelled,
-        ] {
-            assert_eq!(
-                s.needs_iftsta(),
-                s.iftsta_code().is_some(),
-                "{s:?}: an outcome with an IFTSTA status code is exactly one that \
-                 has to be reported to the LF",
-            );
-        }
-    }
-
-    #[test]
-    fn sperren_and_entsperren_report_under_different_qualifiers() {
-        // AHB 2.1 [78]/[79]: STS+Z37 and STS+Z38 are mutually exclusive per SG14.
-        assert_ne!(
-            OrderType::Sperrung.iftsta_qualifier(),
-            OrderType::Entsperrung.iftsta_qualifier()
-        );
     }
 
     #[test]

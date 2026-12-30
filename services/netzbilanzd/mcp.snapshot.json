@@ -435,8 +435,28 @@
               "description": "The negative Prüfmitteilung.",
               "type": "string"
             },
+            "run_id": {
+              "description": "The run that filed the refused series; a correction names it as\n`corrects_run_id`.",
+              "type": "string"
+            },
+            "series_id": {
+              "description": "The refused series.",
+              "type": "string"
+            },
+            "mabis_zp_id": {
+              "description": "The MaBiS-Zählpunkt it was filed under.",
+              "type": "string"
+            },
             "bilanzierungsgebiet_id": {
-              "description": "The Bilanzierungsgebiet (EIC) the Summenzeitreihe covers.",
+              "description": "The Bilanzierungsgebiet (EIC) the series covers.",
+              "type": "string"
+            },
+            "bilanzkreis_id": {
+              "description": "The Bilanzkreis (EIC) the series settles.",
+              "type": "string"
+            },
+            "zeitreihentyp": {
+              "description": "Its Zeitreihentyp, e.g. `LGS`.",
               "type": "string"
             },
             "period_from": {
@@ -457,7 +477,12 @@
           },
           "required": [
             "pruefmitteilung_id",
+            "run_id",
+            "series_id",
+            "mabis_zp_id",
             "bilanzierungsgebiet_id",
+            "bilanzkreis_id",
+            "zeitreihentyp",
             "period_from",
             "period_to",
             "version"
@@ -686,7 +711,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The last attempt's failure."
+                "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
               },
               "last_status": {
                 "type": [

@@ -641,7 +641,7 @@ impl Workflow for WimGeraeteubernahmeMsbnWorkflow {
                     document_id: Some(dokumentennummer.clone()),
                     melo: Some(wechsel.melo.as_str().to_owned()),
                     sparte: Some(wechsel.sparte),
-                    ausbauzeitpunkt: Some(ausbau.removed_at),
+                    fertigstellung: Some(ausbau.removed_at),
                     ..Default::default()
                 };
                 Ok(WorkflowOutput::with_outbox(

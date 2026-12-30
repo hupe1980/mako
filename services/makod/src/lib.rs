@@ -58,8 +58,8 @@ pub mod transport;
 // integration-test suite rely on these.
 
 pub use crate::api::{
-    edifact_api, einrichtung_api, invoic_api, malo_admin_api, mcp_server, metrics_api,
-    migration_api, openapi, partner_api,
+    edifact_api, einrichtung_api, invoic_api, malo_admin_api, mcp_server, metrics_api, openapi,
+    partner_api,
 };
 pub use crate::core::{
     cedar_authz, config, deployment, einrichtung, erp_adapter, health, malo_cache, malo_sync,
@@ -67,7 +67,7 @@ pub use crate::core::{
 };
 pub use crate::orchestrator::{
     adapters, commands_api, deadline_dispatch, dvgw_ingest, edifact_renderer, ingest_dispatcher,
-    netzzugang, projection_worker,
+    netzzugang,
 };
 pub use crate::transport::{
     api_bridge, as4_clients, as4_evidence, as4_ingest, as4_sender, contrl_ack, malo_ident_sender,

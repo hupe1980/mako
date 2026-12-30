@@ -82,7 +82,8 @@ pub struct PflichtEinstufung {
 }
 
 impl PflichtEinstufung {
-    /// The §30 Abs. 1 band these facts put the metering point in.
+    /// The §30 Abs. 1 band these facts put the metering point in, for a period
+    /// ending `period_to`.
     ///
     /// The Nummern are walked from the top down, so a metering point that meets
     /// several takes the highest — which is what "**oder**" inside each Nummer
@@ -94,7 +95,7 @@ impl PflichtEinstufung {
     /// a guess, and an unclassifiable point is measured against the strictest
     /// cap rather than escaping the check.
     #[must_use]
-    pub fn band(&self) -> PflichtBand {
+    pub fn band(&self, period_to: time::Date) -> PflichtBand {
         let kwh = self.jahresverbrauch_kwh.unwrap_or(Decimal::ZERO);
         let kw = self.installierte_leistung_kw.unwrap_or(Decimal::ZERO);
 
@@ -108,14 +109,32 @@ impl PflichtEinstufung {
         } else if kwh > dec!(20_000) || kw > dec!(15) {
             PflichtBand::Bis50000
         // Nr. 4 — > 10 000 bis einschließlich 20 000 kWh, eine steuerbare
-        // Verbrauchseinrichtung mit §14a-Vereinbarung, oder > 7 bis
-        // einschließlich 15 kW.
-        } else if kwh > dec!(10_000) || kw > dec!(7) || self.steuerbare_verbrauchseinrichtung {
+        // Verbrauchseinrichtung mit §14a-Vereinbarung, oder über
+        // [`pflichteinbau_ueber_kw`] bis einschließlich 15 kW.
+        } else if kwh > dec!(10_000)
+            || kw > pflichteinbau_ueber_kw(period_to)
+            || self.steuerbare_verbrauchseinrichtung
+        {
             PflichtBand::Bis20000
         // Nr. 5 — > 6 000 bis einschließlich 10 000 kWh.
         } else {
             PflichtBand::Bis10000
         }
+    }
+}
+
+/// The installierte Leistung in kW above which an Anlage makes its metering
+/// point a Pflichteinbaufall, for a period ending `period_to`.
+///
+/// § 29 Abs. 1 Nr. 2 b and the lower bound of § 30 Abs. 1 Nr. 4 MsbG name the
+/// same figure: 7 kW until 31.12.2026, 2 kW from 01.01.2027 („mehr als 2
+/// Kilowatt", BGBl. 2026 I Nr. 426, Art. 4 Nr. 2 and 3, p. 57).
+#[must_use]
+pub fn pflichteinbau_ueber_kw(period_to: time::Date) -> Decimal {
+    if period_to >= time::macros::date!(2027 - 01 - 01) {
+        dec!(2)
+    } else {
+        dec!(7)
     }
 }
 
@@ -132,7 +151,8 @@ impl PflichtEinstufung {
 pub enum PflichtBand {
     /// Nr. 5 — > 6 000 – ≤ 10 000 kWh.
     Bis10000,
-    /// Nr. 4 — > 10 000 – ≤ 20 000 kWh, a steuerbare Verbrauchseinrichtung, or > 7 – ≤ 15 kW.
+    /// Nr. 4 — > 10 000 – ≤ 20 000 kWh, a steuerbare Verbrauchseinrichtung, or
+    /// above [`pflichteinbau_ueber_kw`] – ≤ 15 kW.
     Bis20000,
     /// Nr. 3 — > 20 000 – ≤ 50 000 kWh, or > 15 – ≤ 25 kW.
     Bis50000,
@@ -214,7 +234,7 @@ pub fn preisobergrenze_eur_per_jahr(
     match (kategorie, schuldner) {
         // §30 Abs. 1: the Netzbetreiber's share is 80 EUR in every band.
         (K::Pflichteinbau(_), E::Netzbetreiber) => P::Betrag(dec!(80)),
-        (K::Pflichteinbau(einstufung), E::Letztverbraucher) => match einstufung.band() {
+        (K::Pflichteinbau(einstufung), E::Letztverbraucher) => match einstufung.band(period_to) {
             B::Bis10000 => P::Betrag(dec!(40)),
             B::Bis20000 => P::Betrag(dec!(50)),
             B::Bis50000 => P::Betrag(dec!(110)),
@@ -311,11 +331,12 @@ mod tests {
                 jahresverbrauch_kwh: Some(kwh),
                 ..PflichtEinstufung::default()
             };
-            assert_eq!(einstufung.band(), band, "{kwh} kWh");
+            assert_eq!(einstufung.band(IM_SCHEDULE), band, "{kwh} kWh");
         }
     }
 
-    /// The installierte-Leistung criteria run on their own scale — 7/15/25/100 kW.
+    /// The installierte-Leistung criteria run on their own scale — 7/15/25/100 kW up to
+    /// 2026.
     #[test]
     fn the_capacity_bounds_classify_a_generating_point() {
         for (kw, band) in [
@@ -328,7 +349,25 @@ mod tests {
             (dec!(100), B::Bis100000),
             (dec!(100.1), B::Ueber100000),
         ] {
-            assert_eq!(leistung(kw).band(), band, "{kw} kW");
+            assert_eq!(leistung(kw).band(IM_SCHEDULE), band, "{kw} kW");
+        }
+    }
+
+    /// The Nr. 4 bound steps from 7 to 2 kW on 1 January 2027, and with it the
+    /// Letztverbraucher's ceiling from 40 to 50 EUR; the bounds above do not move.
+    #[test]
+    fn the_lowest_capacity_bound_is_two_kilowatt_from_2027() {
+        let ab_2027 = time::macros::date!(2027 - 01 - 01);
+        assert_eq!(leistung(dec!(5)).band(IM_SCHEDULE), B::Bis10000);
+        assert_eq!(leistung(dec!(5)).band(ab_2027), B::Bis20000);
+        assert_eq!(leistung(dec!(2)).band(ab_2027), B::Bis10000);
+        assert_eq!(leistung(dec!(15.1)).band(ab_2027), B::Bis50000);
+        let k = K::Pflichteinbau(leistung(dec!(5)));
+        for (tag, eur) in [(IM_SCHEDULE, dec!(40)), (ab_2027, dec!(50))] {
+            assert_eq!(
+                preisobergrenze_eur_per_jahr(k, E::Letztverbraucher, tag),
+                Preisobergrenze::Betrag(eur)
+            );
         }
     }
 
@@ -342,7 +381,7 @@ mod tests {
             steuerbare_verbrauchseinrichtung: true,
             ..PflichtEinstufung::default()
         };
-        assert_eq!(einstufung.band(), B::Bis20000);
+        assert_eq!(einstufung.band(IM_SCHEDULE), B::Bis20000);
         assert_eq!(
             preisobergrenze_eur_per_jahr(
                 K::Pflichteinbau(einstufung),
@@ -362,7 +401,7 @@ mod tests {
             steuerbare_verbrauchseinrichtung: true,
         };
         assert_eq!(
-            einstufung.band(),
+            einstufung.band(IM_SCHEDULE),
             B::Bis100000,
             "60 kW is Nr. 2 — the consumption and the §14a fact classify lower"
         );

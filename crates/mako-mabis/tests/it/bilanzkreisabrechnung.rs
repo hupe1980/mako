@@ -33,14 +33,13 @@ use mako_engine::{
     event_store::InMemoryEventStore,
     ids::TenantId,
     process::Process,
-    projection::ProjectionRunner,
     types::{BikoId, BillingPeriod, MarktpartnerCode, MessageRef, Pruefidentifikator},
     version::WorkflowId,
 };
 use mako_mabis::{
-    Abrechnungslauf, BillingCommand, BillingProjection, BillingState, Datenstatus, Familie,
-    Kategorie, MabisBillingWorkflow, MabisZaehlpunktId, Pruefergebnis, SUMMENZEITREIHE_PID,
-    SzrVersion, Zeitreihe,
+    Abrechnungslauf, BillingCommand, BillingState, Datenstatus, Familie, Kategorie,
+    MabisBillingWorkflow, MabisZaehlpunktId, Pruefergebnis, SUMMENZEITREIHE_PID, SzrVersion,
+    Zeitreihe,
 };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -442,16 +441,11 @@ async fn a_check_on_an_unknown_version_is_refused() {
     );
 }
 
-// ── Projection ───────────────────────────────────────────────────────────────
+// ── Versions ─────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn projection_tracks_the_highest_version_and_its_status() {
-    let store = InMemoryEventStore::new();
-    let process: Process<MabisBillingWorkflow, _> = Process::new(
-        store.clone(),
-        TenantId::new(),
-        WorkflowId::new("mabis-billing", "FV2025-10-01"),
-    );
+async fn a_new_version_supersedes_the_open_korrekturbedarf() {
+    let process = make_process();
 
     process
         .run(receive(1, true), RunOptions::system())
@@ -469,39 +463,27 @@ async fn projection_tracks_the_highest_version_and_its_status() {
         .await
         .expect("negative check");
 
-    let mut projection = BillingProjection::default();
-    ProjectionRunner::run(
-        &mut projection,
-        &store.events_for(process.stream_id()).await,
+    let state = process.state().await.expect("state");
+    assert!(matches!(state, BillingState::Offen(_)));
+    let data = state.data().expect("open");
+    assert_eq!(data.zeitreihe, bg_szr());
+    assert_eq!(data.hoechste_version(), Some(&v(1)));
+    assert_eq!(
+        data.version(&v(1)).unwrap().datenstatus,
+        Some(Datenstatus::Abrechnungsdaten)
     );
+    assert_eq!(data.offener_korrekturbedarf(), vec![&v(1)]);
 
-    let record = projection
-        .records
-        .get(process.stream_id().as_str())
-        .expect("stream recorded");
-    assert_eq!(record.status, "Offen");
-    assert_eq!(record.hoechste_version, Some(v(1)));
-    assert_eq!(record.datenstatus, Some(Datenstatus::Abrechnungsdaten));
-    assert_eq!(record.offene_korrekturen, vec![v(1)]);
-    assert_eq!(record.zeitreihe, Some(bg_szr()));
-
-    // A new version clears the correction need and drops the stale status.
+    // A new version clears the correction need and carries no status yet.
     process
         .run(receive(2, false), RunOptions::system())
         .await
         .expect("V2");
-    let mut projection = BillingProjection::default();
-    ProjectionRunner::run(
-        &mut projection,
-        &store.events_for(process.stream_id()).await,
-    );
-    let record = projection
-        .records
-        .get(process.stream_id().as_str())
-        .expect("stream recorded");
-    assert_eq!(record.hoechste_version, Some(v(2)));
-    assert_eq!(record.datenstatus, None);
-    assert!(record.offene_korrekturen.is_empty());
+    let state = process.state().await.expect("state");
+    let data = state.data().expect("open");
+    assert_eq!(data.hoechste_version(), Some(&v(2)));
+    assert_eq!(data.version(&v(2)).unwrap().datenstatus, None);
+    assert!(data.offener_korrekturbedarf().is_empty());
 }
 
 /// `A06` is „Zeitreihe akzeptiert" in `E_0041` and is not published by

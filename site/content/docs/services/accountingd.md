@@ -267,7 +267,7 @@ the same type.
 | `GET` | `/api/v1/eeg/enfg-zahlungen` | EEG/KWKG payments made in a billing month (`?year=&month=`, both required): `ACSC` payouts, Aufrechnungen, Rückzahlungen (negative) |
 | `POST` | `/api/v1/eeg/aufrechnungen` | Record an Aufrechnung against an EEG claim; `409` on a repeat |
 | `POST` | `/api/v1/jahresabschluss/{malo_id}` | Annual settlement (`?year=`, `?dry_run=true`) |
-| `GET` | `/accountingd/metrics` | Ledger and dunning gauges |
+| `GET` | `/accountingd/metrics` (operations listener) | Ledger and dunning gauges |
 | `GET` | `/health/live` · `/health/ready` | Liveness; readiness |
 | `POST` | `/mcp` | MCP Streamable HTTP |
 
@@ -517,7 +517,7 @@ curl -X POST "http://accountingd:9380/api/v1/accounts/51238696012/interest-charg
 The rate follows the account's `verbraucher` (§ 13 BGB), which vertragd
 writes from the contract and nothing else can: Cedar `sync-verbraucher` is
 granted only to the principal `vertragd` — name vertragd's
-`[[oidc.service_keys]]` entry so — and an operator token is refused. Without
+`[[oidc.service_keys]]` entry so (`roles` is required) — and an operator token is refused. Without
 authentication (`allow_insecure_no_auth`) the caller is `dev-admin`, so the
 status stays unrecorded there.
 
@@ -1349,7 +1349,7 @@ configures the MCP credential layer.
 
 ## Metrics
 
-`GET /accountingd/metrics` — gauges queried on scrape:
+`GET /accountingd/metrics` on the operations listener — gauges queried on scrape:
 `accountingd_open_receivables_ct`, `accountingd_credit_balances_ct`,
 `accountingd_dunning_open{stufe}`, `accountingd_sepa_runs_pending`,
 `accountingd_sepa_collections{status}`, `accountingd_sepa_collections_open_ct`,

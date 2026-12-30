@@ -400,3 +400,32 @@ fn referenzwerte_check_lists_match_the_catalogue() {
         .collect();
     assert_eq!(status, want, "`referenzwerte.status` CHECK vs WertStatus");
 }
+
+/// The Netzanschluss register: a class or duty the leaf crate gains must reach
+/// the `CHECK` lists, or recording it fails at runtime.
+#[test]
+fn the_netzanschluss_lists_mirror_their_enums() {
+    use mako_fristen::netzanschluss::PflichtArt;
+    use marktd::netzanschluss::{Anlagenart, klassen};
+    let sql = migration_sql();
+    assert_check_matches(
+        &sql,
+        "anlagenart",
+        &Anlagenart::VARIANTS.map(Anlagenart::as_str),
+    );
+    assert_check_matches(&sql, "anschluss_klasse", &klassen());
+    assert_check_matches(&sql, "pflicht", &PflichtArt::ALL.map(PflichtArt::as_str));
+}
+
+/// The MaBiS-Zählpunkt table takes exactly the Zeitreihentypen mako files.
+#[test]
+fn the_zeitreihentyp_list_is_the_mabis_enum() {
+    let in_sql: BTreeSet<String> = check_values(&migration_sql(), "zeitreihentyp")
+        .into_iter()
+        .collect();
+    let in_code: BTreeSet<String> = mako_mabis::MaloZeitreihentyp::ALL
+        .into_iter()
+        .map(|z| z.as_str().to_owned())
+        .collect();
+    assert_eq!(in_sql, in_code);
+}

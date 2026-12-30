@@ -88,7 +88,7 @@ deny = [
 [[bans.skip]]
 name    = "bnum"
 version = "0.12"
-reason  = "iceberg 0.11 (meterstore) reaches bnum 0.12 through fastnum 0.7. metering 0.40 uses 0.14."
+reason  = "iceberg 0.11 (meterstore) reaches bnum 0.12 through fastnum 0.7. metering uses 0.14."
 
 [[bans.skip]]
 name    = "rsa"
@@ -195,10 +195,6 @@ reason  = "tungstenite 0.29 (energy-api, makod), aws-config and sqlx-mysql 0.8 u
 name    = "fancy-regex"
 version = "0.16"
 reason  = "syntect (via typst-library) pins fancy-regex 0.16; jsonschema uses 0.19. Syntax highlighting is unreachable from an invoice render."
-
-[[bans.skip]]
-name    = "roxmltree"
-reason  = "fontdb → fontconfig-parser (Typst's font discovery) is on roxmltree 0.20; asx, en16931-formats and usvg use 0.21."
 
 [[bans.skip]]
 name    = "fearless_simd"
@@ -391,14 +387,69 @@ version = "7.3"
 reason  = "Transitive of zstd 0.13 — see the zstd skip."
 
 [[bans.skip]]
+name    = "bit-set"
+version = "0.11"
+reason  = "lalrpop 0.23 (cedar-policy-core's build) uses bit-set 0.11; fancy-regex (syntect under Typst, jsonschema) uses 0.8."
+
+[[bans.skip]]
+name    = "bit-vec"
+version = "0.10"
+reason  = "bit-set 0.11 uses bit-vec 0.10; bit-set 0.8 uses 0.8."
+
+[[bans.skip]]
+name    = "phf_shared"
+version = "0.14"
+reason  = "string_cache 0.11 (lalrpop, cedar-policy-core's build) uses phf_shared 0.14; Typst uses 0.13."
+
+[[bans.skip]]
+name    = "jiff-tzdb-platform"
+version = "1.0"
+reason  = "jiff 1 (bilarem, metering) uses jiff-tzdb-platform 1.0, on Windows only; opendal's jiff 0.2 uses 0.1."
+
+[[bans.skip]]
+name    = "parking_lot"
+version = "0.13"
+reason  = "object_store 0.14 uses parking_lot 0.13; dashmap (governor) and Typst use 0.12."
+
+[[bans.skip]]
+name    = "parking_lot_core"
+version = "0.10"
+reason  = "parking_lot 0.13 uses parking_lot_core 0.10; dashmap 5 uses 0.9."
+
+[[bans.skip]]
+name    = "lock_api"
+version = "0.5"
+reason  = "parking_lot 0.13 uses lock_api 0.5; dashmap 5 uses 0.4."
+
+[[bans.skip]]
+name    = "tower-http"
+version = "0.6"
+reason  = "reqwest 0.12 (iceberg) uses tower-http 0.6; the services and reqwest 0.13 use 0.7."
+
+[[bans.skip]]
+name    = "windows-link"
+version = "0.2"
+reason  = "chrono and backtrace use windows-link 0.2; tokio uses 0.101."
+
+[[bans.skip]]
+name    = "windows-sys"
+version = "0.61"
+reason  = "mio and socket2 use windows-sys 0.61; rustix 1 and object_store use 0.101."
+
+[[bans.skip]]
+name    = "windows-sys"
+version = "0.52"
+reason  = "ring and errno use windows-sys 0.52; mio and socket2 use 0.61."
+
+[[bans.skip]]
 name    = "asyncband"
 version = "=0.6"
-reason  = "opendal 0.58 (iceberg-storage-opendal, edmd cold tier) uses asyncband 0.6; foyer (slatedb) uses 0.7 and reqsign 3.3 uses 0.8."
+reason  = "opendal 0.58 (iceberg-storage-opendal, edmd cold tier) uses asyncband 0.6; foyer (slatedb) uses 0.7 and reqsign uses 0.8."
 
 [[bans.skip]]
 name    = "asyncband"
 version = "=0.7"
-reason  = "foyer 0.22 (slatedb, makod's engine store) uses asyncband 0.7; reqsign-aws-core 3.3 (iceberg-storage-opendal, edmd cold tier) uses 0.8. Resolves when foyer moves to 0.8."
+reason  = "foyer 0.22 (slatedb, makod's engine store) uses asyncband 0.7; reqsign-aws-core (iceberg-storage-opendal, edmd cold tier) uses 0.8. Resolves when foyer moves to 0.8."
 
 [[bans.skip]]
 name    = "aes-gcm"
@@ -578,17 +629,7 @@ reason  = "windows-strings 0.4 travels with windows-core 0.61; 0.5 with windows-
 
 # nix 0.31 comes from object_store (makod, edmd); 0.32 from zip, which only
 # xtask uses to read the BDEW xlsx and docx archives.
-[[bans.skip]]
-name    = "nix"
-version = "0.31"
-reason  = "nix 0.31 via object_store; 0.32 via zip in xtask only."
-
 # ── Single-parent duplicates ─────────────────────────────────────────────────
-[[bans.skip]]
-name    = "constant_time_eq"
-version = "0.4"
-reason  = "blake3 (accountingd's Merkle proofs, datafusion's hash functions) pins constant_time_eq 0.4; zip, used only by the xtask build tool, is on 0.6."
-
 [[bans.skip]]
 name    = "phf_generator"
 reason  = "time-tz's build script (phf_codegen 0.11) and phf_macros 0.13 (typst, tokio-postgres) generate with different majors; build-time only."
@@ -617,11 +658,6 @@ reason  = "Paired with the phf 0.12 skip."
 name    = "arrayvec"
 version = "0.5"
 reason  = "pretty 0.12 (cedar-policy-formatter) depends on arrayvec 0.5; everything else uses 0.7."
-
-[[bans.skip]]
-name    = "petgraph"
-version = "=0.7"
-reason  = "lalrpop (cedar-policy-core's build) uses petgraph 0.7; datafusion uses 0.8."
 
 [[bans.skip]]
 name    = "nom"
@@ -663,7 +699,7 @@ name    = "base64"
 version = "0.23"
 reason  = "reqwest 0.13, rmcp, agentplane, object_store and opendal use base64 0.23; mako's own crates, sqlx and arrow use 0.22."
 
-# ── rustix 0.38 / socket2 0.5 (prometheus, krafka) ───────────────────────────
+# ── rustix 0.38 (prometheus) ─────────────────────────────────────────────────
 [[bans.skip]]
 name    = "rustix"
 version = "0.38"
@@ -675,19 +711,9 @@ version = "0.4"
 reason  = "Companion to rustix 0.38; rustix 1 uses linux-raw-sys 0.12."
 
 [[bans.skip]]
-name    = "socket2"
-version = "0.5"
-reason  = "krafka (edmd Kafka ingest) pins socket2 0.5; tokio uses 0.6."
-
-[[bans.skip]]
-name    = "windows-sys"
-version = "0.52"
-reason  = "socket2 0.5 (krafka) and ring use windows-sys 0.52; the rest of the graph uses 0.59/0.61."
-
-[[bans.skip]]
 name    = "windows-sys"
 version = "0.59"
-reason  = "rustix 0.38 (prometheus) and fs4 use windows-sys 0.59; tokio and rustix 1 use 0.61."
+reason  = "rustix 0.38 (prometheus) and fs4 use windows-sys 0.59; mio and socket2 use 0.61."
 
 [[bans.skip]]
 name    = "windows-link"

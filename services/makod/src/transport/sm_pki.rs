@@ -1,4 +1,6 @@
-//! Path validation of a certificate against the SM-PKI trust anchors.
+//! Path validation of a certificate against the SM-PKI trust anchors: a
+//! directory record's pinned certificate, and the one that signed an inbound
+//! API-Webdienste request ([`SignerTrust`]).
 //!
 //! A counterparty's EMT.API signature certificate is what a Verzeichnisdienst
 //! record is verified against, and „bei der Validierung der Gültigkeit von
@@ -94,9 +96,16 @@ pub fn chains_to(chain: &[Vec<u8>], anchors: &[Vec<u8>], now: SystemTime) -> Res
         }
         let issuer = match certs.get(i + 1) {
             Some(next) => next,
+            // A CA renewed under its name stands beside its predecessor, so the
+            // one whose key signed is preferred over the first of that name.
             None => anchors
                 .iter()
-                .find(|a| a.tbs_certificate.subject == cert.tbs_certificate.issuer)
+                .find(|a| issued_by(cert, a).is_ok())
+                .or_else(|| {
+                    anchors
+                        .iter()
+                        .find(|a| a.tbs_certificate.subject == cert.tbs_certificate.issuer)
+                })
                 .ok_or_else(|| {
                     format!(
                         "{} is issued by {}, which is neither in the file nor a configured \
@@ -130,8 +139,62 @@ pub fn check_emt_api(
 ) -> Result<(), String> {
     let chain = pem_certificates(pem)?;
     chains_to(&chain, anchors, now)?;
-    let leaf =
-        Certificate::from_der(&chain[0]).map_err(|e| format!("not an X.509 certificate: {e}"))?;
+    names_mp_id(&chain[0], mp_id)
+}
+
+/// The certificates that issue EMT.API signature certificates: the SM-PKI root
+/// and its Sub-CAs, as the operator configured them. An inbound request sends
+/// its leaf alone (RFC 9440), so the issuer has to be known here.
+#[derive(Clone, Debug)]
+pub struct SignerTrust(std::sync::Arc<[Vec<u8>]>);
+
+impl SignerTrust {
+    /// Read the root and Sub-CA certificates from `pem`. Every certificate that
+    /// is no root is signed by one in the file: a Sub-CA is not trusted because
+    /// it is listed.
+    ///
+    /// # Errors
+    ///
+    /// A text that does not parse, holds no root, or holds a certificate no
+    /// root in it issued.
+    pub fn from_pem(pem: &str) -> Result<Self, String> {
+        let ders = pem_certificates(pem)?;
+        let certs: Vec<Certificate> = ders
+            .iter()
+            .map(|d| Certificate::from_der(d).map_err(|e| format!("not an X.509 certificate: {e}")))
+            .collect::<Result<_, _>>()?;
+        let (roots, subs): (Vec<&Certificate>, Vec<&Certificate>) = certs
+            .iter()
+            .partition(|c| c.tbs_certificate.issuer == c.tbs_certificate.subject);
+        if roots.is_empty() {
+            return Err("the file holds no SM-PKI root certificate".to_owned());
+        }
+        for sub in subs {
+            if !roots.iter().any(|root| issued_by(sub, root).is_ok()) {
+                return Err(format!(
+                    "{} is not issued by a root in the file",
+                    sub.tbs_certificate.subject
+                ));
+            }
+        }
+        Ok(Self(ders.into()))
+    }
+
+    /// Check that `leaf` is issued under these certificates at `now` and, where
+    /// the caller's MP-ID is known, names it as its OU.
+    ///
+    /// # Errors
+    ///
+    /// What disqualifies it, named.
+    pub fn check(&self, leaf: &[u8], mp_id: Option<&str>, now: SystemTime) -> Result<(), String> {
+        chains_to(&[leaf.to_vec()], &self.0, now)?;
+        mp_id.map_or(Ok(()), |id| names_mp_id(leaf, id))
+    }
+}
+
+/// The certificate's subject carries `mp_id` as its OU.
+fn names_mp_id(leaf: &[u8], mp_id: &str) -> Result<(), String> {
+    let leaf = Certificate::from_der(leaf).map_err(|e| format!("not an X.509 certificate: {e}"))?;
     let subject = leaf.tbs_certificate.subject.to_string();
     if !subject
         .split(',')
@@ -271,7 +334,7 @@ mod tests {
         let chain = vec![der(&leaf.cert_pem), der(sub.cert_pem())];
         let err = chains_to(&chain, &[root.cert_der()], SystemTime::now()).unwrap_err();
         assert!(err.contains("neither in the file nor"), "{err}");
-        let selbst = asx::testkit::pki::KeyPair::self_signed("9900001000002", KeyAlg::EcP256);
+        let selbst = asx::testkit::pki::TestKey::self_signed("9900001000002", KeyAlg::EcP256);
         assert!(
             chains_to(
                 &[der(&selbst.cert_pem)],
@@ -305,6 +368,42 @@ mod tests {
         check_emt_api(&pem, "9900001000002", &anchors, SystemTime::now()).expect("its own");
         let err = check_emt_api(&pem, "9900001000003", &anchors, SystemTime::now()).unwrap_err();
         assert!(err.contains("OU=9900001000003"), "{err}");
+    }
+
+    /// The trust file: a Sub-CA is accepted only beside the root that issued
+    /// it, and a leaf only under one of them, for its own MP-ID.
+    #[test]
+    fn a_request_signer_is_issued_under_the_configured_cas() {
+        use asx::testkit::pki::Nid;
+        let text = |pem: &[u8]| String::from_utf8(pem.to_vec()).unwrap();
+        let root = TestCa::new("SM-Root", KeyAlg::EcBrainpoolP256r1);
+        let sub = root.sub_ca("SM-Sub", KeyAlg::EcBrainpoolP256r1);
+        // The renewed Sub-CA carries the same name over another key.
+        let renewed = root.sub_ca("SM-Sub", KeyAlg::EcBrainpoolP256r1);
+        assert!(SignerTrust::from_pem(&text(sub.cert_pem())).is_err());
+        let other = TestCa::new("Other-Root", KeyAlg::EcBrainpoolP256r1);
+        let foreign = format!("{}{}", text(other.cert_pem()), text(sub.cert_pem()));
+        assert!(SignerTrust::from_pem(&foreign).is_err());
+
+        let trust = SignerTrust::from_pem(&format!(
+            "{}{}{}",
+            text(root.cert_pem()),
+            text(sub.cert_pem()),
+            text(renewed.cert_pem())
+        ))
+        .unwrap();
+        let ou = [(Nid::ORGANIZATIONALUNITNAME, "9900001000002")];
+        let now = SystemTime::now();
+        for ca in [&sub, &renewed] {
+            let leaf = der(&ca.issue_named(&ou, KeyAlg::EcBrainpoolP256r1).cert_pem);
+            trust.check(&leaf, Some("9900001000002"), now).unwrap();
+            trust.check(&leaf, None, now).unwrap();
+            assert!(trust.check(&leaf, Some("9900001000003"), now).is_err());
+        }
+        let stranger = other.issue_named(&ou, KeyAlg::EcBrainpoolP256r1);
+        assert!(trust.check(&der(&stranger.cert_pem), None, now).is_err());
+        let own = asx::testkit::pki::TestKey::self_signed("x", KeyAlg::EcBrainpoolP256r1);
+        assert!(trust.check(&der(&own.cert_pem), None, now).is_err());
     }
 
     /// An expired path is refused.

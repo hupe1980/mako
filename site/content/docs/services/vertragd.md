@@ -52,7 +52,7 @@ selbständigen beruflichen Tätigkeit zugerechnet werden können") is set on
 When the NB confirms a component, a durable outbox command sends it to
 accountingd's `PUT /accounts/{malo_id}/verbraucher`, as `null` when unrecorded;
 accountingd admits that route to the principal `vertragd` alone, so its
-`[[oidc.service_keys]]` entry for vertragd must carry that name. accountingd charges the § 288 Abs. 2
+`[[oidc.service_keys]]` entry for vertragd must carry that name (and its `roles`). accountingd charges the § 288 Abs. 2
 BGB rate (Basiszinssatz + 9 Prozentpunkte) and the Abs. 5 Pauschale only on
 `false`.
 
@@ -146,7 +146,7 @@ check the response PID, Sparte, supplier and result. An Anmeldung or Kündigung 
 they must agree. A refused delivery leaves the ID available for correction.
 
 `billingd` and `portald` read contract data with an `[[oidc.service_keys]]`
-credential.
+credential whose `roles` name `LF`.
 
 ## Authorization
 
@@ -155,7 +155,14 @@ credential.
 or `ADMIN`; **portal customers** carry none. Two actions are customer-scoped and
 need no role: `authenticate-portal-identity` and `read-own-portal-identity`
 (the `by-sub` lookup of the caller's own subject). Every other action needs a
-market role and a matching tenant.
+market role and a matching tenant, and every other route refuses a token without
+a market role before Cedar is asked (`403 market_role_required`).
+
+`GET /kunden/authenticate` answers who the customer is and **when they were
+supplied** at the Marktlokation: `supplies[]` with contract, component and the
+first and last supplied day, and `sole_occupant`, false where another customer
+was ever contracted there. A Marktlokation outlives its customers, so `portald`
+narrows every read to these periods.
 
 > **Deployment invariant: the portal IdP realm must not issue `mako_roles`.** An
 > IdP that puts a market role on a customer token makes that customer an operator
@@ -181,7 +188,7 @@ policy reads only `context.*`. A denial is a `403`.
 | `create-vertrag` | `POST /kunden/{id}/vertraege`, `…/kuendigung-vorversorger/freigeben` — LF and ADMIN only: it queues the Lieferant's Anmeldung and Kündigung beim Vorversorger |
 | `kuendigen-vertrag` | `POST /vertraege/{id}/kuendigen`, `/widerruf-kuendigung` |
 | `stornieren-vertrag` | `POST /vertraege/{id}/stornieren`, `…/kuendigung-vorversorger/zurueckziehen` — LF and ADMIN only: it ends a supply contract and the online order it came from |
-| `tarifwechsel-vertrag` | `POST /vertraege/{id}/tarifwechsel` |
+| `tarifwechsel-vertrag` | `POST /vertraege/{id}/tarifwechsel`, `/tarifwechsel/angebot` |
 | `write-preisgarantie` | `PUT /vertraege/{id}/preisgarantie` |
 | `write-netzentgeltmodule` | `POST /malo/{id}/sect14a` |
 | `read-rahmenvertrag` | `GET /rahmenvertraege[/{id}[/malos]]`, `GET /kunden/{id}/rahmenvertraege` |
@@ -633,23 +640,26 @@ The market bound is shared with processd. An order also applies its frozen offer
 
 `POST /api/v1/vertraege/{id}/widerruf-kuendigung` reverts a Kündigung whose
 Lieferende is still ahead and parks the queued Lieferende UTILMD and
-Schlussablesung in the same transaction; one already sent to `processd` is
+Schlussablesung in the same transaction. One already sent to `processd` is
 cancelled there and listed in `lieferende_bereits_versandt`. The Lieferende task
 is keyed by component **and date**, so a re-issued Kündigung supersedes the old
-one. `POST /api/v1/vertraege/{id}/stornieren` cancels a contract that never went
-into supply. It leaves nothing releasable: a queued Anmeldung and a queued
-Kündigung beim Vorversorger are parked, and an Anmeldung held for the
-Kündigung's answer is dropped. It is the Lieferant's route
-(Cedar `stornieren-vertrag`, LF and ADMIN), and the contract records the
-credential that made it (`storniert_von`, `storniert_am`); the subject stays in
-the table and is on no event. Any other contract status is `409
-vertrag_nicht_stornierbar`. In the same transaction each component it ends is
-announced as `de.mako.vertrag.lieferbeginn.storniert` with `anlass:
-vertragsstornierung` — the event does not claim a market confirmation. A
-component the market already answered keeps that answer, and the contract's
-status is the one its components derive (the table under
-[Contract status](#contract-status)); the response's `status` is the stored one. A
-consumer's Widerruf before supply takes the same path and then sets the
+one.
+
+`POST /api/v1/vertraege/{id}/stornieren` cancels a contract that never went into
+supply (Cedar `stornieren-vertrag`, LF and ADMIN):
+
+- A queued Anmeldung and a queued Kündigung beim Vorversorger are parked, and an
+  Anmeldung held for the Kündigung's answer is dropped.
+- The contract records the credential that made it (`storniert_von`,
+  `storniert_am`); the subject is on no event.
+- Each component it ends is announced in the same transaction as
+  `de.mako.vertrag.lieferbeginn.storniert` with `anlass: vertragsstornierung`,
+  which claims no market confirmation.
+- A component the market already answered keeps that answer, and the stored
+  status is the one the components derive ([Contract status](#contract-status)).
+- Any other contract status is `409 vertrag_nicht_stornierbar`.
+
+A consumer's Widerruf before supply takes the same path and then sets the
 contract `WIDERRUFEN` and completed, whatever its components derive.
 
 The Stornierung withdraws no market process that already left for `processd`,
@@ -864,6 +874,16 @@ An operator bypass of the price guarantee needs a documented customer waiver and
 is logged in `preisgarantie_override_log`. A retroactive correction
 (`wirksamkeit ≤ today`) applies immediately and is exempt from the notice rules.
 Either way the change is one slice write in the contract's transaction.
+
+**The customer's own switch** goes through `POST …/tarifwechsel/angebot` with
+`{"komp_id", "angebot_id", "wirksamkeit", "grund"}`. It names the frozen
+Endkunden-Angebot of `productd` and no product: the product code comes from the
+offer, which must be this supplier's, unexpired and price exactly the component's
+Marktlokation. `wirksamkeit` lies after today; the price guarantee cannot be
+overridden. A refusal is a `422` with a `code`: `angebot_unbekannt`,
+`angebot_abgelaufen`, `offer_identity_mismatch`, `offer_commodity_mismatch`,
+`malo_id_abweichend`, `effective_date_not_future`, `lieferbeginn_zu_frueh`,
+`supply_not_active`.
 
 ### BO4E payloads cross the gate
 
@@ -1318,6 +1338,7 @@ audience = "vertragd"
 
 # [subscriptions]                # see Webhooks
 # retention_days = 7
+# proxy = "http://egress:3128"    # the only way out; it must refuse internal addresses
 
 # [policy]                       # see [policy] vertragsschluss
 # vertragsschluss = "mit_bestellung"

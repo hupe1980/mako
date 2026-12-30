@@ -168,3 +168,13 @@ export function Angabe({ name, children }: { name: string; children: ReactNode }
     </div>
   );
 }
+
+/** One part of a detail under its own head. */
+export function Abschnitt({ titel, children }: { titel: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-1">
+      <h3 className="m-0 text-headline">{titel}</h3>
+      {children}
+    </section>
+  );
+}

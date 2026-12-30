@@ -59,8 +59,8 @@ use mako_gabi_gas::{
 };
 use mako_geli_gas::{
     GeliGasDatenabrufWorkflow, GeliGasLfAnmeldungWorkflow, GeliGasMsconsWorkflow,
-    GeliGasPartinWorkflow, GeliGasSperrprozesseInvoicWorkflow, GeliGasSperrungNbWorkflow,
-    GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow,
+    GeliGasPartinWorkflow, GeliGasSperrprozesseInvoicWorkflow, GeliGasStornierungWorkflow,
+    GeliGasSupplierChangeWorkflow,
 };
 use mako_gpke::{
     GpkeAbrechnungWorkflow, GpkeAllokationslisteWorkflow, GpkeAnfrageBestellungWorkflow,
@@ -68,8 +68,8 @@ use mako_gpke::{
     GpkeDatenabrufMsbWorkflow, GpkeDatenabrufWorkflow, GpkeGeschaeftsdatenanfrageWorkflow,
     GpkeKonfigurationAenderungWorkflow, GpkeLfAbmeldungWorkflow, GpkeLfAnmeldungWorkflow,
     GpkeMesswerteLieferungWorkflow, GpkeNeuanlageWorkflow, GpkePartinWorkflow,
-    GpkeSperrungMsbWorkflow, GpkeSperrungWorkflow, GpkeStornierungWorkflow,
-    GpkeSupplierChangeWorkflow, GpkeUtiltsWorkflow,
+    GpkeSperrungMsbWorkflow, GpkeStornierungWorkflow, GpkeSupplierChangeWorkflow,
+    GpkeUtiltsWorkflow,
 };
 use mako_mabis::{MabisBillingWorkflow, MabisClearinglisteWorkflow};
 use mako_wim::{
@@ -377,34 +377,25 @@ fn fehlermeldung_of(
         sender,
         msg.message_ref(),
         first.code,
-        ftx_text(&first.reason),
+        aperak_text(&first.reason),
     );
-    payload.ortsangabe = first.ortsangabe.as_deref().map(ftx_text);
+    payload.ortsangabe = first.ortsangabe.as_deref().map(aperak_text);
     payload.weitere_fehler = fehler
         .map(|f| mako_engine::payload::AperakFehler {
             error_code: f.code.to_owned(),
-            reason: Some(ftx_text(&f.reason)),
-            ortsangabe: f.ortsangabe.as_deref().map(ftx_text),
+            reason: Some(aperak_text(&f.reason)),
+            ortsangabe: f.ortsangabe.as_deref().map(aperak_text),
         })
         .collect();
     Some((payload, sender))
 }
 
-/// A finding's text as an APERAK `FTX` DE 4440 carries it: `an..512` (APERAK
-/// MIG), in the UNOC repertoire the interchange declares — ISO 8859-1, which
-/// holds the umlauts but not the typographic quotes and dashes the
-/// validator's messages use. Those become their ASCII forms and anything else
-/// outside the repertoire `?`, so the Fehlermeldung renders instead of being
-/// refused by the writer.
-fn ftx_text(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '„' | '“' | '”' | '‚' | '‘' | '’' | '«' | '»' => '"',
-            '—' | '–' | '−' => '-',
-            '…' => '.',
-            c if u32::from(c) < 0x100 && !c.is_control() => c,
-            _ => '?',
-        })
+/// A finding's text as an APERAK `FTX` carries it: one DE 4440 of `an..512`
+/// (APERAK MIG), in the interchange's repertoire. A validator's message is cut
+/// to it: the code beside it names the error.
+fn aperak_text(text: &str) -> String {
+    mako_engine::payload::ftx_text(text)
+        .chars()
         .take(512)
         .collect()
 }
@@ -2860,6 +2851,7 @@ mod mabis;
 pub(crate) use mabis::{activation_series, match_list_order};
 mod redispatch;
 mod sperrung_lf;
+mod sperrung_nb;
 mod wim;
 
 /// The correlation-index entries that make `process` findable under `keys`,
@@ -3230,7 +3222,7 @@ mod aperak_window_tests {
 
 #[cfg(test)]
 mod fehlerklasse_tests {
-    use super::{Fehlerklasse, ftx_text};
+    use super::{Fehlerklasse, aperak_text};
     use crate::adapters::erc_of;
 
     #[test]
@@ -3280,10 +3272,10 @@ mod fehlerklasse_tests {
     #[test]
     fn a_finding_text_fits_ftx() {
         assert_eq!(
-            ftx_text("DE 2380 „Datum“ — Prüfschablone"),
+            aperak_text("DE 2380 „Datum“ — Prüfschablone"),
             "DE 2380 \"Datum\" - Prüfschablone"
         );
-        assert_eq!(ftx_text("⊻"), "?");
-        assert_eq!(ftx_text(&"x".repeat(600)).chars().count(), 512);
+        assert_eq!(aperak_text("⊻"), "?");
+        assert_eq!(aperak_text(&"x".repeat(600)).chars().count(), 512);
     }
 }

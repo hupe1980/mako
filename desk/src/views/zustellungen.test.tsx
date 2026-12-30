@@ -71,7 +71,7 @@ function stub(posts: { url: string; body: unknown }[]) {
               attempts: 8,
               last_status: 503,
               latency_ms: 2100,
-              last_error: "service unavailable",
+              last_error: "http_status",
               created_at: "2026-11-03T08:00:00Z",
               next_attempt_at: null,
               ordering_key: null,

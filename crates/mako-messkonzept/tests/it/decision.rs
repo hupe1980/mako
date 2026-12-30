@@ -139,6 +139,29 @@ fn a_plant_above_7_kw_alone_makes_the_duty_conditional() {
     assert!(!d.choices[0].chosen);
 }
 
+/// § 29 Abs. 1 Nr. 2 b from 2027: „mehr als 2 Kilowatt", without a condition.
+/// The day before, the same 5 kW plant has no duty at all.
+#[test]
+fn a_plant_above_2_kw_is_a_pflichteinbau_from_2027() {
+    let n = Netzanschluss {
+        consumption_kwh: Some(dec!(3000)),
+        devices: vec![pv(dec!(5))],
+        ..Default::default()
+    };
+    let am = |today| {
+        n.decisions(today)
+            .into_iter()
+            .find(|d| d.topic == Topic::Messsystem)
+            .unwrap()
+    };
+    let vorher = am(date!(2026 - 12 - 31));
+    assert_eq!(fact(&vorher, "duty").as_deref(), Some("no"));
+    let nachher = am(date!(2027 - 01 - 01));
+    assert_eq!(fact(&nachher, "duty").as_deref(), Some("yes"));
+    assert!(nachher.choices[0].chosen);
+    assert_eq!(eur(&nachher, "pflichteinbau"), Some(dec!(-50)));
+}
+
 #[test]
 fn a_small_household_has_no_duty_and_the_optional_cap() {
     let n = Netzanschluss {

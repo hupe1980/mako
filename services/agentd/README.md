@@ -15,7 +15,7 @@ assistant before the first question and marks generated answers.
 | **Database** | the journal — `redb` (single instance) or PostgreSQL (`[journal]`) |
 | **MCP** | client only: mako's MCP servers publish 54 step-by-step prompts across 11 servers |
 | **Specialists** | 30 manifests in [`agents/`](agents/) — 28 `tool-calling`, 2 model-free coded skills |
-| **Grants** | 157 grants across 30 manifests, all read-only. At startup each remote tool must appear once with `readOnlyHint: true` and `_meta.x-mcp.level = read`. A conflicting `reviewed_authority` blocks startup. |
+| **Grants** | 156 grants across 30 manifests, all read-only. At startup each remote tool must appear once with `readOnlyHint: true` and `_meta.x-mcp.level = read`. A conflicting `reviewed_authority` blocks startup. |
 | **Answers** | All 30 specialists declare a closed `output.schema` |
 | **Emits** | `de.mako.agent.decision.made` to `audit_webhook_url` |
 | **Consumes** | CloudEvents at `POST /webhook`, routed by each specialist's subscription |

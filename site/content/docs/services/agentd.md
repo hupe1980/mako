@@ -107,7 +107,7 @@ different model is a manifest edit.
 
 ### Two properties that matter for a regulated deployment
 
-**The active plane is advisory.** All 150 grants are read-only. Model-backed
+**The active plane is advisory.** All 156 grants are read-only. Model-backed
 specialists collect evidence and return structured findings; terminal findings
 open triage rows. An approved decision becomes an ordinary `makod` command, so
 what goes on the wire is still a pure function of a recorded command.
@@ -566,7 +566,7 @@ The `plane::` suite parses every manifest and refuses:
 outside the backticks, no negation, a tool-shaped backticked name — because a
 procedure naming an ungranted tool does not crash: agentplane reports the unknown
 tool to the model, which improvises. Run both ways, it holds the grants and the
-procedure to the **same set** — 157 grants across 30 manifests.
+procedure to the **same set** — 156 grants across 30 manifests.
 
 `cargo test -p agentd --test it` runs the suites under `tests/it/` against real
 stores with a fake provider: the golden run and its strict replay, every
@@ -615,7 +615,7 @@ graph TB
         OVERSIGHT["Worklist<br/>triage for terminal findings<br/>bounded and escalating"]
     end
 
-    subgraph tools ["MCP Tools — 11 services, 217 tools"]
+    subgraph tools ["MCP Tools — 11 services, 219 tools"]
         T1["makod · marktd · billingd"]
         T2["edmd · accountingd · processd"]
         T3["einsd · netzbilanzd · ..."]
@@ -702,7 +702,7 @@ procedure by `cargo xtask check-prompt-tools`.
 | `grid-anomaly-agent` | `grid.anomaly` | `tool-calling` | 3 on marktd | `de.mako.markt.nb-contract.updated`, `de.mako.markt.malo.updated` |
 | `tariff-optimization-agent` | `tariff.optimization` | `tool-calling` | 5 on billingd, edmd, productd | `de.mako.billing.rechnung.erstellt`, `de.mako.engine.process.completed` |
 | `vertragd-agent` | `vertragd` | `tool-calling` | 9 on marktd, processd, productd, vertragd | `de.mako.vertrag.*`, `de.mako.engine.aperak.rejected`, `de.mako.engine.process.failed`, `de.mako.vertrag.ablauf.ankuendigung`, `de.mako.vertrag.preisaenderung.ankuendigung` |
-| `productd-agent` | `productd` | `tool-calling` | 6 on productd | `de.mako.tarif.product.updated`, `de.mako.tarif.angebot.abgelaufen`, `de.mako.tarif.epex.missing` |
+| `productd-agent` | `productd` | `tool-calling` | 5 on productd | `de.mako.tarif.product.updated` |
 | `processd-agent` | `processd` | `tool-calling` | 7 on marktd, processd | `de.mako.engine.process.initiated`, `de.mako.engine.aperak.rejected`, `de.mako.engine.process.failed` |
 | `sperrd-agent` | `sperrd` | `tool-calling` | 6 on makod, processd | `de.mako.accounting.sperrauftrag`, `de.mako.sperr.*`, `de.mako.engine.process.completed` |
 | `portald-agent` | `portald` | `tool-calling` | 8 on accountingd, billingd, einsd, marktd | `de.mako.billing.rechnung.erstellt`, `de.mako.eeg.anlage.foerderung-auslaufend`, `de.mako.accounting.mahnung.issued`, `de.mako.vertrag.*` |

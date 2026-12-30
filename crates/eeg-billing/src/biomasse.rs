@@ -150,7 +150,7 @@ pub struct BiomassSettlementData {
     /// Bemessungsleistung of 75 kW, 19 ct up to 150 kW.
     pub ist_guellebonusanlage: bool,
 
-    /// § 39i Abs. 1 EEG 2023 — the share of Getreidekorn und Mais in the mass
+    /// § 39i Abs. 1 — the share of Getreidekorn und Mais in the mass
     /// fed to the Biogaserzeugung over the calendar year (0.0–1.0).
     ///
     /// Satz 2 counts Ganzpflanzen, Maiskorn-Spindel-Gemisch, Körnermais and
@@ -162,8 +162,8 @@ pub struct BiomassSettlementData {
     /// awarded.
     ///
     /// § 39i Abs. 1 conditions the claim only for a plant that holds one, and
-    /// the permitted share steps down by the Gebotstermin or the award year
-    /// ([`sect39i_hoechstanteil`]). `None` — a plant whose anzulegender Wert is
+    /// up to 2026 the permitted share steps down by the Gebotstermin or the award
+    /// year ([`sect39i_hoechstanteil`]). `None` — a plant whose anzulegender Wert is
     /// gesetzlich bestimmt — is outside Abs. 1 entirely and has no
     /// Getreide-und-Mais cap.
     pub zuschlag: Option<Zuschlag39>,
@@ -205,35 +205,51 @@ impl BiomassSettlementData {
         }
     }
 
-    /// The § 39i Abs. 1 EEG 2023 Höchstanteil this plant must stay within, and
-    /// whether it does.
+    /// The § 39i Abs. 1 Höchstanteil this plant must stay within in
+    /// `kalenderjahr`.
     ///
     /// `None` where Abs. 1 does not reach the plant: one that burns something
-    /// other than Biogas, one without a Zuschlag, or one awarded outside the
-    /// Gebotstermine the four Nummern name.
+    /// other than Biogas, one without a Zuschlag, or, before 2027, one awarded
+    /// outside the Gebotstermine the four Nummern name.
     #[must_use]
-    pub fn sect39i_hoechstanteil(&self) -> Option<Decimal> {
+    pub fn sect39i_hoechstanteil(&self, kalenderjahr: i32) -> Option<Decimal> {
         if !self.hauptbrennstoff.ist_biogas() {
             return None;
         }
-        self.zuschlag.and_then(sect39i_hoechstanteil)
+        self.zuschlag
+            .and_then(|z| sect39i_hoechstanteil(z, kalenderjahr))
     }
 
-    /// Whether § 39i Abs. 1 EEG 2023 leaves the § 19 Abs. 1 claim standing.
+    /// Whether § 39i Abs. 1 leaves the § 19 Abs. 1 claim standing in
+    /// `kalenderjahr`.
     ///
     /// `true` wherever Abs. 1 does not reach the plant — the condition it states
     /// is the only thing it can fail.
     #[must_use]
-    pub fn sect39i_eingehalten(&self) -> bool {
-        self.sect39i_hoechstanteil()
+    pub fn sect39i_eingehalten(&self, kalenderjahr: i32) -> bool {
+        self.sect39i_hoechstanteil(kalenderjahr)
             .is_none_or(|grenze| self.getreide_mais_anteil <= grenze)
     }
 }
 
-/// § 39i Abs. 1 Satz 1 EEG 2023 — the highest share of Getreidekorn und Mais
-/// a bezuschlagte Biogasanlage may use in a calendar year.
+/// The first calendar year § 39i Abs. 1 Satz 1 EEG 2027 caps
+/// ([`SECT39I_HOECHSTANTEIL_EEG_2027`]).
+pub const SECT39I_EEG_2027_AB: i32 = 2027;
+
+/// § 39i Abs. 1 Satz 1 EEG 2027 — „in jedem Kalenderjahr insgesamt höchstens 60
+/// Masseprozent" (BGBl. 2026 I Nr. 426, p. 26), whatever the Zuschlag's date.
 ///
-/// The current Fassung (Arbeitsausgabe 23.12.2025, pp. 109–110) keys two
+/// It binds the plants already awarded too: § 100 Abs. 11 EEG 2027 (p. 45)
+/// applies it „anstelle von § 39i Absatz 1 Satz 1 des
+/// Erneuerbare-Energien-Gesetzes in der am 31. Dezember 2026 geltenden Fassung
+/// oder einer entsprechenden Bestimmung einer früheren Fassung".
+pub const SECT39I_HOECHSTANTEIL_EEG_2027: Decimal = Decimal::from_parts(60, 0, 0, false, 2);
+
+/// § 39i Abs. 1 Satz 1 — the highest share of Getreidekorn und Mais a
+/// bezuschlagte Biogasanlage may use in `kalenderjahr`.
+///
+/// From 2027 it is [`SECT39I_HOECHSTANTEIL_EEG_2027`] for every Zuschlag. Up to
+/// 2026 the EEG 2023 (Arbeitsausgabe 23.12.2025, pp. 109–110) keys two
 /// Nummern on the year the Zuschlag was granted and two on the Gebotstermin:
 ///
 /// | Wording | Höchstanteil | Nummer |
@@ -261,21 +277,30 @@ impl BiomassSettlementData {
 /// use time::macros::date;
 ///
 /// let z = |gebotstermin, erteilt_am| Zuschlag39 { gebotstermin, erteilt_am };
-/// assert_eq!(sect39i_hoechstanteil(z(date!(2023 - 04 - 01), date!(2023 - 06 - 01))), Some(dec!(0.40)));
-/// assert_eq!(sect39i_hoechstanteil(z(date!(2025 - 10 - 01), date!(2025 - 12 - 10))), Some(dec!(0.30)));
-/// assert_eq!(sect39i_hoechstanteil(z(date!(2026 - 04 - 01), date!(2026 - 06 - 01))), Some(dec!(0.25)));
+/// let nr4 = z(date!(2026 - 04 - 01), date!(2026 - 06 - 01));
+/// assert_eq!(sect39i_hoechstanteil(z(date!(2023 - 04 - 01), date!(2023 - 06 - 01)), 2026), Some(dec!(0.40)));
+/// assert_eq!(sect39i_hoechstanteil(z(date!(2025 - 10 - 01), date!(2025 - 12 - 10)), 2026), Some(dec!(0.30)));
+/// assert_eq!(sect39i_hoechstanteil(nr4, 2026), Some(dec!(0.25)));
 /// // A 2023 Gebotstermin awarded in 2024: the cohort's award-year rule, 35 %.
-/// assert_eq!(sect39i_hoechstanteil(z(date!(2023 - 10 - 01), date!(2024 - 01 - 15))), Some(dec!(0.35)));
+/// assert_eq!(sect39i_hoechstanteil(z(date!(2023 - 10 - 01), date!(2024 - 01 - 15)), 2026), Some(dec!(0.35)));
+/// // One cap for every award from 2027.
+/// assert_eq!(sect39i_hoechstanteil(nr4, 2027), Some(dec!(0.60)));
 /// ```
 #[must_use]
-pub fn sect39i_hoechstanteil(zuschlag: Zuschlag39) -> Option<Decimal> {
+pub fn sect39i_hoechstanteil(zuschlag: Zuschlag39, kalenderjahr: i32) -> Option<Decimal> {
+    if kalenderjahr >= SECT39I_EEG_2027_AB {
+        return Some(SECT39I_HOECHSTANTEIL_EEG_2027);
+    }
     sect39i_nummern(zuschlag).into_iter().min()
 }
 
-/// Whether more than one Nummer of § 39i Abs. 1 Satz 1 names the plant with
-/// different shares.
+/// Whether more than one Nummer of § 39i Abs. 1 Satz 1 EEG 2023 names the plant
+/// with different shares. The EEG 2027 has no Nummern, so never from 2027.
 #[must_use]
-pub fn sect39i_mehrdeutig(zuschlag: Zuschlag39) -> bool {
+pub fn sect39i_mehrdeutig(zuschlag: Zuschlag39, kalenderjahr: i32) -> bool {
+    if kalenderjahr >= SECT39I_EEG_2027_AB {
+        return false;
+    }
     let n = sect39i_nummern(zuschlag);
     n.iter().min() != n.iter().max()
 }
@@ -385,11 +410,11 @@ mod tests {
         };
         for ausserhalb in [B::Holzbiomasse, B::Klaergas, B::Deponiegas, B::Grubengas] {
             assert_eq!(
-                at(ausserhalb).sect39i_hoechstanteil(),
+                at(ausserhalb).sect39i_hoechstanteil(2026),
                 None,
                 "{ausserhalb:?}"
             );
-            assert!(at(ausserhalb).sect39i_eingehalten(), "{ausserhalb:?}");
+            assert!(at(ausserhalb).sect39i_eingehalten(2026), "{ausserhalb:?}");
         }
         for biogas in [
             B::PflanzlicheBiomasse,
@@ -399,11 +424,11 @@ mod tests {
             B::BiogenicWaste,
         ] {
             assert_eq!(
-                at(biogas).sect39i_hoechstanteil(),
+                at(biogas).sect39i_hoechstanteil(2026),
                 Some(dec!(0.25)),
                 "{biogas:?}"
             );
-            assert!(!at(biogas).sect39i_eingehalten(), "{biogas:?}");
+            assert!(!at(biogas).sect39i_eingehalten(2026), "{biogas:?}");
         }
     }
 
@@ -420,8 +445,8 @@ mod tests {
             dec!(120),
             None,
         );
-        assert_eq!(data.sect39i_hoechstanteil(), None);
-        assert!(data.sect39i_eingehalten());
+        assert_eq!(data.sect39i_hoechstanteil(2026), None);
+        assert!(data.sect39i_eingehalten(2026));
     }
 
     /// **§ 39i Abs. 1 steps down by Gebotstermin.** A 28 % share clears the
@@ -440,11 +465,11 @@ mod tests {
                 }),
             )
         };
-        assert!(at(date!(2023 - 04 - 01), date!(2023 - 06 - 01)).sect39i_eingehalten());
-        assert!(at(date!(2024 - 10 - 01), date!(2024 - 12 - 10)).sect39i_eingehalten());
-        assert!(at(date!(2025 - 10 - 01), date!(2025 - 12 - 10)).sect39i_eingehalten());
+        assert!(at(date!(2023 - 04 - 01), date!(2023 - 06 - 01)).sect39i_eingehalten(2026));
+        assert!(at(date!(2024 - 10 - 01), date!(2024 - 12 - 10)).sect39i_eingehalten(2026));
+        assert!(at(date!(2025 - 10 - 01), date!(2025 - 12 - 10)).sect39i_eingehalten(2026));
         assert!(
-            !at(date!(2026 - 04 - 01), date!(2026 - 06 - 01)).sect39i_eingehalten(),
+            !at(date!(2026 - 04 - 01), date!(2026 - 06 - 01)).sect39i_eingehalten(2026),
             "Nr. 4 caps a 2026 award at 25 Masseprozent"
         );
     }
@@ -459,17 +484,51 @@ mod tests {
         };
         // Gebotstermin 01.10.2025 awarded in 2026: Nr. 3 (30 %) and Nr. 4 (25 %).
         let beide = z(date!(2025 - 10 - 01), date!(2026 - 01 - 20));
-        assert!(sect39i_mehrdeutig(beide));
-        assert_eq!(sect39i_hoechstanteil(beide), Some(dec!(0.25)));
+        assert!(sect39i_mehrdeutig(beide, 2026));
+        assert_eq!(sect39i_hoechstanteil(beide, 2026), Some(dec!(0.25)));
         // Gebotstermin 01.04.2025, after the cohort, awarded in 2025: Nr. 3.
         let nr3 = z(date!(2025 - 04 - 01), date!(2025 - 06 - 10));
-        assert_eq!(sect39i_hoechstanteil(nr3), Some(dec!(0.30)));
-        assert!(!sect39i_mehrdeutig(nr3));
+        assert_eq!(sect39i_hoechstanteil(nr3, 2026), Some(dec!(0.30)));
+        assert!(!sect39i_mehrdeutig(nr3, 2026));
         // The cohort: Gebotstermin 01.10.2023, awarded 2024 → 35 % (award year).
         assert_eq!(
-            sect39i_hoechstanteil(z(date!(2023 - 10 - 01), date!(2024 - 01 - 15))),
+            sect39i_hoechstanteil(z(date!(2023 - 10 - 01), date!(2024 - 01 - 15)), 2026),
             Some(dec!(0.35))
         );
+    }
+
+    /// **From 2027 one cap reaches every award**, § 100 Abs. 11 EEG 2027: the
+    /// 45 % share a 2026 award forfeits its claim over in 2026 keeps it in 2027,
+    /// and two Nummern at odds no longer leave the cap open.
+    #[test]
+    fn sect39i_is_sixty_masseprozent_for_every_award_from_2027() {
+        let mit = |anteil, gebotstermin, erteilt_am| {
+            BiomassSettlementData::new(
+                BiomassBrennstoff::PflanzlicheBiomasse,
+                dec!(0.0),
+                anteil,
+                dec!(500),
+                Some(Zuschlag39 {
+                    gebotstermin,
+                    erteilt_am,
+                }),
+            )
+        };
+        for (g, e) in [
+            (date!(2023 - 04 - 01), date!(2023 - 06 - 01)),
+            (date!(2025 - 10 - 01), date!(2026 - 01 - 20)),
+            (date!(2026 - 04 - 01), date!(2026 - 06 - 01)),
+        ] {
+            assert!(!mit(dec!(0.45), g, e).sect39i_eingehalten(2026));
+            assert!(mit(dec!(0.45), g, e).sect39i_eingehalten(2027));
+            assert!(mit(dec!(0.60), g, e).sect39i_eingehalten(2027));
+            assert!(!mit(dec!(0.61), g, e).sect39i_eingehalten(2027));
+            let z = Zuschlag39 {
+                gebotstermin: g,
+                erteilt_am: e,
+            };
+            assert!(!sect39i_mehrdeutig(z, 2027));
+        }
     }
 }
 

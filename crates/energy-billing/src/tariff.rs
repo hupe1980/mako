@@ -244,9 +244,6 @@ pub struct ElectricityProduct {
     /// MwSt rate as a fraction (e.g. `0.19`) replacing the default rate on this product's positions.
     #[serde(default)]
     pub mwst_rate_override: Option<Decimal>,
-    /// Stromsteuer rate in ct/kWh replacing the period's statutory rate.
-    #[serde(default)]
-    pub stromsteuer_ct_per_kwh_override: Option<Decimal>,
     /// Price guarantee end date — invoice display only (§41 Abs. 1 Nr. 4 EnWG).
     #[serde(default, with = "date_option_serde")]
     pub preisgarantie_bis: Option<time::Date>,
@@ -438,9 +435,18 @@ pub struct HeatProduct {
     pub waerme_co2_kosten_ct_per_kwh: Option<Decimal>,
     /// Specific CO₂ emissions of the delivered heat in g/kWh — the
     /// CO2KostAufG § 3 Abs. 2 figure the cost statement is derived from.
-    /// Disclosure only.
+    /// Disclosure only, and refused without
+    /// [`Self::waerme_ets_anteil_pct`].
     #[serde(default)]
     pub waerme_co2_emission_g_per_kwh: Option<Decimal>,
+    /// Share of the delivered heat from plants in the EU ETS 1, in percent
+    /// (`40` = 40 %, `0` = no such plant).
+    ///
+    /// § 3 Abs. 4 Nr. 4 b CO2KostAufG prices this share by the year the invoice
+    /// is issued and leaves the rest at the § 4 Abs. 1 price of the delivery
+    /// year, so the statement has no price until the share is known.
+    #[serde(default)]
+    pub waerme_ets_anteil_pct: Option<Decimal>,
     /// MwSt rate as a fraction (e.g. `0.19`) replacing the default rate on this product's positions.
     #[serde(default)]
     pub mwst_rate_override: Option<Decimal>,
@@ -915,7 +921,8 @@ impl Product {
         use crate::providers::{
             ControllableLoadProvider, DynamicElectricityProvider, EegProvider, EinspeisungProvider,
             ElectricityProvider, EmobilityProvider, EnergyShareProvider, GasProvider, HeatProvider,
-            HemsProvider, MwStProvider, ServiceProvider, SolarProvider, WaterProvider,
+            HemsProvider, MwStProvider, NetzentgeltzuschussProvider, ServiceProvider,
+            SolarProvider, WaterProvider,
         };
 
         match self {
@@ -924,10 +931,12 @@ impl Product {
                 if p.dynamic_epex {
                     BillingEngine::new()
                         .add(DynamicElectricityProvider::new(p.clone(), grid.clone()))
+                        .add(NetzentgeltzuschussProvider)
                         .add(MwStProvider::new(mwst))
                 } else {
                     BillingEngine::new()
                         .add(ElectricityProvider::new(p.clone(), grid.clone()))
+                        .add(NetzentgeltzuschussProvider)
                         .add(MwStProvider::new(mwst))
                 }
             }
@@ -935,6 +944,7 @@ impl Product {
                 let mwst = rates.effective_mwst_electricity(&p.base);
                 BillingEngine::new()
                     .add(ControllableLoadProvider::new(p.clone(), grid.clone()))
+                    .add(NetzentgeltzuschussProvider)
                     .add(MwStProvider::new(mwst))
             }
             Self::Gas(p) => {
@@ -969,6 +979,7 @@ impl Product {
                 BillingEngine::new()
                     .small_enterprise(p.kleinunternehmer_19_ustg && mwst.is_zero())
                     .add(SolarProvider::new(p.clone(), mwst))
+                    .add(NetzentgeltzuschussProvider)
                     .add(MwStProvider::new(mwst))
             }
             Self::Eeg(p) => {
@@ -1018,6 +1029,7 @@ impl Product {
                         grid.clone(),
                     ))
                     .add(EnergyShareProvider::new(p.clone()))
+                    .add(NetzentgeltzuschussProvider)
                     .add(MwStProvider::new(mwst))
             }
         }

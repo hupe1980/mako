@@ -4,7 +4,8 @@
 //! **Public on purpose.** The private key below is a development literal that
 //! anyone can read, so a token it signs proves nothing about who holds it. It
 //! is trusted only by a service whose `[oidc]` says `mode = "demo"` — what
-//! `deploy/demo/<service>.toml` sets — and a production verifier refuses a
+//! `deploy/demo/<service>.toml` sets — in a process running with `MAKO_DEMO=1`
+//! ([`admitted`]), and a production verifier refuses a
 //! JWKS that carries its public half ([`is_demo_key`]), so an issuer that ever
 //! imported it cannot make these tokens valid in production.
 //!
@@ -31,6 +32,14 @@ pub const TENANT: &str = "stadtwerke-musterstadt";
 /// `exp` of every demo token: 2100-01-01T00:00:00Z. Fixed, so a token is a
 /// pure function of its persona.
 pub const EXP: u64 = 4_102_444_800;
+
+/// Whether this process may run the demo sign-in: `MAKO_DEMO=1` in its
+/// environment, which `just dev`, `just demo` and `just setup` set. A demo
+/// configuration copied to a deployment does not start on its own.
+#[must_use]
+pub fn admitted() -> bool {
+    std::env::var("MAKO_DEMO").is_ok_and(|v| v == "1")
+}
 
 /// The demo key's public modulus (JWK `n`, base64url, no padding).
 pub const JWK_N: &str = "4IgPQldCgWop8g4-CZrXCuVC-t3B2X1y0A3gESIlJE5lwtKv6OJ8sOjklCTt4FwaEYHb3sxIwXNrJ035WfyfKrlYqd2yGwIJc9A8KoLXssvzqSEQ5lU_Xpjp1vzowdTe4TftOpvQAa8kpvA3nAf_h9hcMJNrvkZaswnjdJPceO9E4YBfxoXbfXGuSwNC0DqFy09dA8mvi94_sDQLMGL8OeBX-cQ45vffxmHySNbUXWj0oxibEGR5iOhG7JCodvJvXIoc4FYbezsF451FHnAyB85WFzpKpWGmj1IvclitYHDBXVa0ItC11kg5bYz7iiRf6ghFok1KEwyoYWxQ6vASDQ";
@@ -368,8 +377,8 @@ mod tests {
         let mut c = cfg(OidcMode::Demo, "");
         c.service_keys = vec![crate::oidc::ServiceKeyConfig {
             name: "portald".to_owned(),
-            key: "dev-portald-key".to_owned(),
-            roles: Vec::new(),
+            key: "dev-portald-key".into(),
+            roles: vec!["LF".to_owned()],
             sparte: Vec::new(),
         }];
         let v = OidcConfig::build_verifier(
@@ -404,19 +413,23 @@ mod tests {
     }
 
     #[test]
-    fn demo_mode_is_reported_and_a_production_block_without_an_issuer_blocks() {
-        let demo = cfg(OidcMode::Demo, "").befunde("oidc");
-        assert_eq!(demo.len(), 1);
-        assert!(!demo[0].ist_blockiert(), "demo mode is a warning");
-        assert_eq!(demo[0].pfad, "oidc.mode");
+    fn demo_mode_needs_the_demo_environment_and_production_its_issuer() {
+        let refused = cfg(OidcMode::Demo, "").befunde("oidc", false);
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].ist_blockiert(), "{}", refused[0]);
+        assert_eq!(refused[0].pfad, "oidc.mode");
 
-        let leer = cfg(OidcMode::Production, "").befunde("oidc");
+        let demo = cfg(OidcMode::Demo, "").befunde("oidc", true);
+        assert_eq!(demo.len(), 1);
+        assert!(!demo[0].ist_blockiert(), "an admitted demo is a warning");
+
+        let leer = cfg(OidcMode::Production, "").befunde("oidc", false);
         assert!(
             leer.iter()
                 .any(|b| b.ist_blockiert() && b.pfad == "oidc.issuer")
         );
 
-        let geliehen = cfg(OidcMode::Production, ISSUER).befunde("oidc");
+        let geliehen = cfg(OidcMode::Production, ISSUER).befunde("oidc", true);
         assert!(
             geliehen
                 .iter()
@@ -425,9 +438,37 @@ mod tests {
 
         assert!(
             cfg(OidcMode::Production, "https://idp.example.com")
-                .befunde("oidc")
+                .befunde("oidc", false)
                 .is_empty()
         );
+    }
+
+    /// What a peer service may do is stated beside its key: `roles` is a
+    /// required key, and an empty or misspelt list blocks.
+    #[test]
+    fn a_service_key_states_its_roles() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Block {
+            oidc: OidcConfig,
+        }
+        let parse = |roles: &str| {
+            toml::from_str::<Block>(&format!(
+                "[oidc]\nissuer = \"https://idp.example\"\naudience = \"mako\"\n\
+                 [[oidc.service_keys]]\nname = \"einsd\"\nkey = \"k-geheim\"\n{roles}"
+            ))
+        };
+        assert!(parse("").unwrap_err().to_string().contains("roles"));
+        for falsch in ["roles = []", "roles = [\"lf\"]"] {
+            let b = parse(falsch).unwrap().oidc.befunde("oidc", false);
+            assert!(
+                b.iter()
+                    .any(|b| b.ist_blockiert() && b.pfad == "oidc.service_keys[0].roles"),
+                "{falsch}"
+            );
+        }
+        let gut = parse("roles = [\"LF\"]").unwrap();
+        assert!(gut.oidc.befunde("oidc", false).is_empty());
+        assert!(!format!("{gut:?}").contains("k-geheim"));
     }
 
     #[tokio::test]

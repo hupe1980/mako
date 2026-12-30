@@ -76,6 +76,22 @@ fn the_constant_agrees_with_the_match() {
     let _ = pid_of as fn(&SettlementRequest) -> &'static [u32];
 }
 
+/// The BK-SZR's Zeitreihentypen are the types the module files. A type the
+/// column lacks is a refused INSERT after a month has been aggregated.
+#[test]
+fn the_zeitreihentyp_list_is_the_mabis_enum() {
+    let codes = mako_mabis::MaloZeitreihentyp::ALL.map(mako_mabis::MaloZeitreihentyp::as_str);
+    assert_agrees_in(SCHEMA, "submission_series", "zeitreihentyp", &codes);
+}
+
+/// The Datenstatus the BIKO assigns, per filed series.
+#[test]
+fn the_datenstatus_list_is_the_enum() {
+    use netzbilanzd::mabis::pg::Datenstatus;
+    let values = Datenstatus::ALL.map(Datenstatus::as_str);
+    assert_agrees_in(SCHEMA, "submission_series", "datenstatus", &values);
+}
+
 /// Both Sparten, and only those two.
 #[test]
 fn the_sparte_list_matches_grid_billing() {

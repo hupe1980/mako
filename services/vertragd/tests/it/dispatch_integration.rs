@@ -4142,6 +4142,66 @@ async fn portal_subject_requires_active_supply_on_the_scoped_contract() {
     assert!(read().await.unwrap().is_none());
 }
 
+/// A Marktlokation outlives its customers: the login learns its own supply
+/// periods and that somebody else was supplied there, never whose or when.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_portal_login_learns_only_its_own_supply_periods() {
+    use time::macros::date;
+    let (pool, _db) = test_pool().await;
+    let tenant = "north";
+    let before = make_kunde(&pool, tenant).await;
+    let after = make_kunde(&pool, tenant).await;
+    let supply =
+        async |kunde: Uuid, erp: &str, status: &str, ab: time::Date, bis: Option<time::Date>| {
+            let contract =
+                pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &vertrag_input(erp))
+                    .await
+                    .unwrap();
+            sqlx::query(
+                "UPDATE vertragskomponenten SET status=$2, lieferbeginn=$3, lieferende=$4
+              WHERE vertrag_id=$1",
+            )
+            .bind(contract.id)
+            .bind(status)
+            .bind(ab)
+            .bind(bis)
+            .execute(&pool)
+            .await
+            .unwrap();
+            contract.id
+        };
+    let read = async |kunde: Uuid| {
+        pg::fetch_occupancy(&pool, tenant, kunde, MALO, None)
+            .await
+            .unwrap()
+    };
+    supply(
+        before,
+        "before",
+        "BEENDET",
+        date!(2025 - 01 - 01),
+        Some(date!(2026 - 03 - 31)),
+    )
+    .await;
+    assert!(read(before).await.sole_occupant);
+    let own = supply(after, "after", "AKTIV", date!(2026 - 04 - 01), None).await;
+
+    let view = read(after).await;
+    assert!(!view.sole_occupant);
+    let [s] = view.supplies.as_slice() else {
+        panic!("one own supply: {:?}", view.supplies);
+    };
+    assert_eq!(
+        (s.vertrag_id, s.lieferbeginn, s.lieferende),
+        (own, date!(2026 - 04 - 01), None)
+    );
+    let view = read(before).await;
+    assert!(!view.sole_occupant);
+    assert_eq!(view.supplies.len(), 1);
+    assert_eq!(view.supplies[0].lieferende, Some(date!(2026 - 03 - 31)));
+}
+
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn contract_ownership_includes_the_tenant_on_every_foreign_key() {

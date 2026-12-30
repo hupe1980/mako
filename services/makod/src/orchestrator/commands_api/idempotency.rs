@@ -71,6 +71,47 @@ pub(crate) fn fingerprint(
     hex::encode(Sha256::digest(request))
 }
 
+tokio::task_local! {
+    /// The request running on this task, and how many processes it has spawned.
+    static REQUEST: (uuid::Uuid, std::cell::Cell<u32>);
+}
+
+/// Run `fut` as the request `key` identifies.
+///
+/// The response is recorded only after the command has committed, so a crash
+/// between the two leaves a retry that finds no record. Inside this scope every
+/// spawned process takes its id from the request instead of at random, so that
+/// retry meets the process the first attempt wrote.
+pub(crate) async fn in_request<F: std::future::Future>(
+    tenant: &str,
+    key: &str,
+    fingerprint: &str,
+    fut: F,
+) -> F::Output {
+    const NAMESPACE: uuid::Uuid = uuid::uuid!("6f0a3c1e-2f0d-4c5b-9a56-0d3c8a1f7b42");
+    let request = format!("{}/{fingerprint}", suffix(tenant, key));
+    REQUEST
+        .scope(
+            (
+                uuid::Uuid::new_v5(&NAMESPACE, request.as_bytes()),
+                std::cell::Cell::new(0),
+            ),
+            fut,
+        )
+        .await
+}
+
+/// The id of the next process this request spawns; `None` outside
+/// [`in_request`].
+pub(crate) fn next_process_id() -> Option<mako_engine::ids::ProcessId> {
+    REQUEST
+        .try_with(|(request, spawned)| {
+            let n = spawned.replace(spawned.get() + 1);
+            mako_engine::ids::ProcessId::from_uuid(uuid::Uuid::new_v5(request, &n.to_be_bytes()))
+        })
+        .ok()
+}
+
 /// Consult the store for `key`.
 ///
 /// # Errors

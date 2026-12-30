@@ -59,6 +59,7 @@ pub trait TimeSeriesRepository: Send + Sync + 'static {
     ///
     /// Returns [`EdmError::NoData`] when the period holds no billable reading:
     /// a saldo against nothing measured is not "zero imbalance", it is unknown.
+    /// [`EdmError::IntervalCrossesPeriod`] when an interval crosses its edge.
     async fn imbalance(
         &self,
         malo_id: &str,
@@ -83,7 +84,8 @@ pub trait TimeSeriesRepository: Send + Sync + 'static {
     /// - `spitzenleistung_kw` = MAX over 15-min intervals × 4 (RLM Strom only)
     /// - `brennwert_kwh_per_m3` and `zustandszahl` from latest Gas-specific receipt
     ///
-    /// Returns `None` when no reads exist for the period.
+    /// Returns `None` when no reads exist for the period, and
+    /// [`EdmError::IntervalCrossesPeriod`] when an interval crosses its edge.
     ///
     /// Consumed by `invoicd` for RLM plausibility checks and by
     /// `netzbilanzd` for INVOIC generation.

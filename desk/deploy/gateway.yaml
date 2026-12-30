@@ -4,8 +4,8 @@
 # person's access token as `Authorization: Bearer`.
 #
 # Each service verifies that token as today: its `[oidc] audience` must be in
-# the token's `aud` (an audience mapper at the IdP, or one shared audience for
-# every service). Cedar decides what the person may do.
+# the token's `aud` (an audience mapper on the Desk's client at the IdP, never
+# on a client customers sign in with). Cedar decides what the person may do.
 #
 # Run it with: oauth2-proxy --alpha-config=gateway.yaml --config=oauth2-proxy.cfg
 # Supply the issuer, client ID and mounted client secret path in the environment.

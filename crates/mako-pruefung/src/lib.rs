@@ -34,8 +34,8 @@
 //! The document defines around sixty trees with the LF as prüfende Rolle;
 //! these are its **process** answers, the messages that move a Marktlokation
 //! between suppliers. Rechnungsprüfung (`E_0406`) and Stammdatenänderung
-//! (`E_0408`) are separate obligations — see [`codes::E_0406_CODES`] for what
-//! of `E_0406` is resolved here.
+//! (`E_0408`) are separate obligations: `E_0406` is catalogued
+//! ([`codes::E_0406_CODES`]) and not walked.
 //!
 //! The Netzbetreiber's answer to a refused invoice, COMDIS 29001, is
 //! catalogued without a walk: [`codes::E_0452_CODES`] (`S_0109`),

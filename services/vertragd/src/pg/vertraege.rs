@@ -348,6 +348,22 @@ pub struct TarifwechselInput {
     pub preise: Vec<crate::dokumente::PreisPosition>,
 }
 
+/// Move one component to the product of an offer the customer accepted.
+///
+/// Names no product and no price: both come from the offer as `productd` froze
+/// it, so a caller cannot choose a product nobody offered this customer.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AngebotTarifwechselInput {
+    /// The Vertragskomponente the switch applies to.
+    pub komp_id: Uuid,
+    /// The frozen Endkunden-Angebot in `productd`.
+    pub angebot_id: Uuid,
+    /// When the new tariff takes effect — after today.
+    pub wirksamkeit: Date,
+    pub grund: Option<String>,
+}
+
 // ── Insert results ────────────────────────────────────────────────────────────
 
 /// A component row as it exists after insert — carries the real primary key the

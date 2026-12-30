@@ -45,8 +45,7 @@ records `FristAbgelaufen` rather than inventing an answer.
 ### Modules register drivers
 An `EngineModule` registers each workflow once, by type, in `drivers()`:
 `WorkflowDriver::of::<MyWorkflow>(WORKFLOW_NAME)`. The driver carries the
-labels and — with `slatedb` — the monomorphised `run_timeout` and migration
-entry points, so a host dispatches by name without a name→type table.
+labels and — with `slatedb` — the monomorphised `run_timeout` entry point, so a host dispatches by name without a name→type table.
 
 ### Dual-write atomicity — critical
 Events, outbox entries, deadlines and correlation keys **must** be written together

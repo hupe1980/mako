@@ -221,9 +221,9 @@ fn no_fabricated_regulatory_citations_remain() {
 /// Every Sperrauftrag MCP tool needs the role its REST reads require.
 ///
 /// processd gates each tool by its own Cedar action, and the blanket `use-mcp`
-/// grant is tenant-only. Mapped onto `use-mcp` alone, the queue — which names
+/// grant takes any role. Mapped onto `use-mcp` alone, the queue — which names
 /// the household to be disconnected and where the technician meets them —
-/// would be served to any role-less token of the tenant.
+/// would be served to every role of the tenant.
 #[test]
 fn every_sperrauftrag_tool_is_gated_by_the_read_action() {
     for tool in [

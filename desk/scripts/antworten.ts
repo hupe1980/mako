@@ -14,6 +14,8 @@ import shadowReview from "../fixtures/shadow-review.json" with { type: "json" };
 import supplierChanges from "../fixtures/supplier-change-previews.json" with { type: "json" };
 import type { ProcessProjectionView } from "../src/data/gen/processd.ts";
 import { lesen } from "../src/test-support/aufzeichnung.ts";
+import { FELDAUFTRAEGE, feldSeite } from "../src/test-support/feldauftraege.ts";
+import { AUFTRAEGE, seite } from "../src/test-support/sperrauftraege.ts";
 
 const desk = resolve(import.meta.dirname, "..");
 const FIXTURES = resolve(desk, "fixtures");
@@ -25,7 +27,7 @@ export const FREIGABE = {
   pid: 55001,
   malo_id: "51238696012",
   marktrolle: "NB",
-  grund: "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05)",
+  grund: { code: "affiliate_held", params: { supplier: "9900077000006" } },
   art: "eskaliert",
   antwort: null,
   codes_freigeben: {
@@ -79,7 +81,8 @@ const ANTWORTEN: Record<string, unknown> = {
   },
   einrichtung_checkliste: fixture("einrichtung-checkliste.json"),
   einrichtung_vorschlag: fixture("einrichtung-vorschlag.json"),
-  list_pending_approvals: { freigaben: [FREIGABE], count: 1, saturated: false },
+  list_pending_approvals: { freigaben: [FREIGABE], gesamt: 1 },
+  list_klaerfaelle: { klaerfaelle: [], gesamt: 0, gruppen: [] },
   list_disputes: { disputes: [], count: 0, saturated: false },
   list_review_queue: { records: [], count: 0, saturated: false },
   list_parked_bookings: { buchungen: [], count: 0, saturated: false },
@@ -176,6 +179,8 @@ function antwortAus(run: string): unknown {
 /** One request to a service door, as the stage sees it. */
 export interface Anfrage {
   pathname: string;
+  /** The query string, with or without its `?`. */
+  suche: string;
   method: string;
   body: string | null;
 }
@@ -208,7 +213,7 @@ export function beantworten(anfrage: Anfrage, run: string): Antwort {
     const faelle = run === "klaerfall-lf" && dienst === "processd";
     const fall =
       faelle && name === "list_klaerfaelle"
-        ? { klaerfaelle: [lfAkte.klaerfall], count: 1, saturated: false }
+        ? { klaerfaelle: [lfAkte.klaerfall], gesamt: 1, gruppen: [] }
         : faelle && name === "get_klaerfall" && m.params?.arguments?.id === lfAkte.klaerfall.id
           ? lfAkte
           : undefined;
@@ -275,6 +280,14 @@ export function beantworten(anfrage: Anfrage, run: string): Antwort {
       ],
     });
   if (pathname === "/svc/processd/api/v1/shadow/review") return json(shadowReview);
+  const sperr = "/svc/processd/api/v1/sperr-orders";
+  if (pathname === sperr) return json(seite(new URLSearchParams(anfrage.suche).get("schritt")));
+  const auftrag = AUFTRAEGE.find((o) => pathname === `${sperr}/${o.id}`);
+  if (auftrag) return json(auftrag);
+  const feld = "/svc/processd/api/v1/feldauftraege";
+  if (pathname === feld) return json(feldSeite(new URLSearchParams(anfrage.suche)));
+  const feldauftrag = FELDAUFTRAEGE.find((o) => pathname === `${feld}/${o.id}`);
+  if (feldauftrag) return json(feldauftrag);
   if (pathname in REST) return json(REST[pathname]);
   if (pathname.startsWith("/svc/makod/api/v1/probe/")) {
     const command = pathname.split("/").at(-1);
@@ -328,13 +341,18 @@ export function beantworten(anfrage: Anfrage, run: string): Antwort {
 /** A Connect middleware answering every `/svc/` door but a run's stream from the recording. */
 export function fixturen(run = process.env.MAKO_DESK_FIXTURE ?? "beantwortet") {
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
-    const pathname = (req.url ?? "").split("?")[0] ?? "";
+    const [pathname = "", suche = ""] = (req.url ?? "").split("?");
     if (!pathname.startsWith("/svc/") || pathname.endsWith("/schritte")) return next();
     const teile: Buffer[] = [];
     req.on("data", (c: Buffer) => teile.push(c));
     req.on("end", () => {
       const a = beantworten(
-        { pathname, method: req.method ?? "GET", body: Buffer.concat(teile).toString("utf8") },
+        {
+          pathname,
+          suche,
+          method: req.method ?? "GET",
+          body: Buffer.concat(teile).toString("utf8"),
+        },
         run,
       );
       res.writeHead(a.status, {

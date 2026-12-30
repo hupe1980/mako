@@ -101,6 +101,11 @@ impl Authenticator for OidcAuthenticator {
             return Err(AuthError::Rejected);
         }
 
+        // A customer of the same issuer holds a valid token and no role.
+        if !claims.has_platform_role() {
+            return Err(AuthError::Rejected);
+        }
+
         // The tenant decides *which store* answers, so it comes from the
         // credential like everything else here. A token with no `mako_tenant`
         // cannot be resolved to a plane, and defaulting would serve one

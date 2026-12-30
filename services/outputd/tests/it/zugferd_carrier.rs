@@ -669,11 +669,12 @@ fn write_mahnung_specimen_for_visual_inspection() {
     if let Some(dir) = std::path::Path::new(&out).parent() {
         std::fs::create_dir_all(dir).expect("create dir");
     }
+    let mut data =
+        serde_json::to_value(outputd::document::mahnung::specimen()).expect("serialises");
+    data["anrede"] = "sie".into();
     let rendered = render(&RenderRequest {
         template: outputd::document::REFERENCE_MAHNUNG_TEMPLATE.to_owned(),
-        data: Some(
-            serde_json::to_string(&outputd::document::mahnung::specimen()).expect("serialises"),
-        ),
+        data: Some(data.to_string()),
         attachment: None,
         standard: None,
         date: gate::SPECIMEN_DATE,

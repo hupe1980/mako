@@ -27,13 +27,13 @@
 //!   the [`McpIdentity`][crate::mcp_auth::McpIdentity] extension injected into the request for downstream audit logging.
 //! - A named key is a Cedar principal like any token caller: `User::"<key name>"`
 //!   carrying the roles its configuration declares. A key holder therefore
-//!   reaches only what the policy grants those roles. A role-less key is refused
-//!   by every role-testing `permit` — but not by a tenant-only one, and the
-//!   blanket `use-mcp` gate is tenant-only in most services, so such a key
-//!   reaches the whole MCP read surface there.
-//! - A verified token must carry `mako_tenant` **and** it must be this
-//!   deployment's tenant. The comparison runs before Cedar, so the same-tenant
-//!   clause the policies carry is defence in depth rather than the only line.
+//!   reaches only what the policy grants those roles, and a role-less key
+//!   reaches nothing: every service policy asks for a role
+//!   (`cargo xtask check-cedar-roles`).
+//! - A verified token must carry `mako_tenant`, it must be this deployment's
+//!   tenant, and the token must hold a platform role (a customer's token does
+//!   not). The comparison runs before Cedar, so the clauses the policies carry
+//!   are defence in depth rather than the only line.
 //!
 //! ## Identity propagation
 //!
@@ -141,7 +141,7 @@ pub struct McpAuthConfig {
     ///
     /// When absent and no OIDC verifier is supplied, the server runs in
     /// **dev mode** (all requests accepted — never use in production).
-    pub api_key: Option<String>,
+    pub api_key: Option<SecretString>,
 
     /// Additional named keys for per-agent auditing.
     ///
@@ -163,15 +163,13 @@ pub struct McpAuthNamedKey {
     /// Identity name used in audit logs (e.g. `"agentd"`, `"billing-bot"`).
     pub name: String,
     /// The secret key value (supports `"env:VAR_NAME"` syntax).
-    pub api_key: String,
+    pub api_key: SecretString,
     /// Market roles this key carries, in the same vocabulary as the
     /// `mako_roles` JWT claim (`"NB"`, `"LF"`, `"MSB"`, `"ESA"`, `"ADMIN"`).
     ///
     /// Cedar sees them as `context.principal_roles`, so a key is authorised by
-    /// the same policy text as a token. An empty list is a caller with no
-    /// roles: every role-testing `permit` denies it, which leaves only the
-    /// rules written for the key itself.
-    #[serde(default)]
+    /// the same policy text as a token. Required: a key without a role reaches
+    /// nothing.
     pub roles: Vec<String>,
 }
 
@@ -329,11 +327,9 @@ impl McpAuth {
     /// Multiple keys may be registered by chaining calls.  Keys are checked in
     /// registration order; first match wins.
     ///
-    /// A role-less key is denied by every role-testing `permit` — but the
-    /// blanket `use-mcp` gate is a tenant-only rule in most services, so such a
-    /// key still reaches that service's whole MCP read surface. Use
-    /// [`Self::with_named_key_roles`] to give it the roles its work needs, and
-    /// do not rely on rolelessness as a restriction.
+    /// Every service policy asks for a role, so a role-less key reaches nothing
+    /// where one is loaded. Use [`Self::with_named_key_roles`] to give it the
+    /// roles its work needs.
     ///
     /// # Example
     ///
@@ -405,18 +401,7 @@ impl McpAuth {
     #[must_use]
     pub fn from_auth_config(cfg: &McpAuthConfig, tenant: impl Into<String>) -> Self {
         let tenant = tenant.into();
-        let mut auth = Self::dev(&tenant);
-        if let Some(k) = &cfg.api_key
-            && !k.is_empty()
-        {
-            auth = auth.with_named_key_roles("agentd", k, cfg.api_key_roles.clone());
-        }
-        for nk in &cfg.named_keys {
-            if !nk.api_key.is_empty() {
-                auth = auth.with_named_key_roles(&nk.name, &nk.api_key, nk.roles.clone());
-            }
-        }
-        auth
+        Self::dev(&tenant).with_config_keys(cfg)
     }
 
     /// Build `McpAuth` from a [`McpAuthConfig`] for services **with OIDC**.
@@ -449,18 +434,28 @@ impl McpAuth {
         if let Some(c) = cedar {
             auth = auth.with_cedar(c);
         }
-        if let Some(k) = &cfg.api_key
-            && !k.is_empty()
-        {
-            auth = auth.with_named_key_roles("agentd", k, cfg.api_key_roles.clone());
-        }
-        for nk in &cfg.named_keys {
-            if !nk.api_key.is_empty() {
-                auth = auth.with_named_key_roles(&nk.name, &nk.api_key, nk.roles.clone());
-            }
-        }
+        auth = auth.with_config_keys(cfg);
         auth.warn_role_less_keys();
         auth
+    }
+
+    /// The keys of `cfg`; an empty one is no key.
+    fn with_config_keys(mut self, cfg: &McpAuthConfig) -> Self {
+        let primary = cfg
+            .api_key
+            .iter()
+            .map(|k| ("agentd", k, &cfg.api_key_roles));
+        let named = cfg
+            .named_keys
+            .iter()
+            .map(|k| (k.name.as_str(), &k.api_key, &k.roles));
+        for (name, key, roles) in primary.chain(named) {
+            let key = key.expose_secret();
+            if !key.is_empty() {
+                self = self.with_named_key_roles(name, key, roles);
+            }
+        }
+        self
     }
 
     // ── Auth check ────────────────────────────────────────────────────────────
@@ -551,8 +546,8 @@ impl McpAuth {
                     // (Tenant-less tokens are only meaningful for makod's
                     // sub-based Cedar layer, which does not use McpAuth.)
                     // …and it must be *this* deployment's tenant: see
-                    // `check_token_tenant`.
-                    if let Err(resp) = self.check_token_tenant(claims.mako_tenant.as_deref()) {
+                    // `check_claims`.
+                    if let Err(resp) = self.check_claims(&claims) {
                         return resp;
                     }
                     // Cedar, when configured. The same-tenant clause its rules
@@ -631,10 +626,6 @@ impl McpAuth {
     /// short-circuit with.
     // The `Err` is a fully-formed HTTP response the caller returns as-is; boxing
     // it would add an allocation on every auth failure for no benefit.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error carries the context its caller reports, and the path is not hot"
-    )]
     pub fn authorize(
         &self,
         headers: &axum::http::HeaderMap,
@@ -668,17 +659,19 @@ impl McpAuth {
         let claims = self.oidc.verify(&token).map_err(|_| {
             (StatusCode::UNAUTHORIZED, "401 Unauthorized: invalid token").into_response()
         })?;
-        // This path verifies the token itself, so it owes the same tenant check
+        // This path verifies the token itself, so it owes the same claims check
         // `authenticate` does — a per-tool `authorize` must not be the one door
         // where a foreign tenant is left to the policy.
-        self.check_token_tenant(claims.mako_tenant.as_deref())?;
+        self.check_claims(&claims)?;
         let principal = crate::oidc::Claims(claims).principal();
         self.check_principal(&principal, action)
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
-    /// Refuse a verified token that is not this deployment's tenant.
+    /// Refuse a verified token that is not this deployment's tenant, or that
+    /// carries no platform role ([`crate::oidc::PLATFORM_ROLES`]) — a customer
+    /// of the same issuer, whom a tenant-only rule would admit.
     ///
     /// A single-tenant deployment pins one tenant in configuration, and the
     /// realm that signs its tokens signs every other operator's too. A token
@@ -700,19 +693,23 @@ impl McpAuth {
     /// gets. The caller has already proved membership of the realm, so naming
     /// the tenant this deployment serves would tell them something they came
     /// without.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error carries the context its caller reports, and the path is not hot"
-    )]
-    fn check_token_tenant(&self, claim: Option<&str>) -> Result<(), axum::response::Response> {
-        match claim {
+    fn check_claims(
+        &self,
+        claims: &crate::oidc::JwtClaims,
+    ) -> Result<(), axum::response::Response> {
+        match claims.tenant() {
             // Missing entirely: not an MCP caller. (Tenant-less tokens are only
             // meaningful for makod's sub-based Cedar layer, which does not use
             // `McpAuth`.)
             None => {
                 Err((StatusCode::UNAUTHORIZED, "401 Unauthorized: invalid token").into_response())
             }
-            Some(t) if t == self.tenant => Ok(()),
+            Some(t) if t == self.tenant && claims.has_platform_role() => Ok(()),
+            Some(t) if t == self.tenant => Err((
+                StatusCode::FORBIDDEN,
+                "403 Forbidden: the token carries no platform role in `mako_roles`",
+            )
+                .into_response()),
             Some(_) => Err((
                 StatusCode::FORBIDDEN,
                 "403 Forbidden: token is not valid for this deployment",
@@ -729,22 +726,9 @@ impl McpAuth {
         self.api_keys.iter().find(|key| key.matches(token))
     }
 
-    /// Say so at startup when a key carries no roles and a policy is loaded.
-    ///
-    /// Cedar sees such a key with an empty `principal_roles`, so a rule that
-    /// tests a role denies it. A rule that tests only the tenant does not — and
-    /// in most mako services the blanket `use-mcp` gate is written that way: it
-    /// sits in the same `permit` as the read actions under
-    /// `principal_tenant == resource_tenant` alone. A role-less key therefore
-    /// clears the door and reaches that service's whole MCP **read** surface,
-    /// which is the larger half of it. Only `productd` and `vertragd` hold
-    /// `use-mcp` itself to a role list; only the per-tool `authorize` checks a
-    /// server adds keep a role-less key off the mutating tools.
-    ///
-    /// A key that is not meant to read the tenant's whole register needs the
-    /// deployment to say so somewhere other than here — this warning is the
-    /// only place the posture is visible, since nothing about the caller's
-    /// requests looks wrong afterwards.
+    /// Say so at startup when a key carries no roles and a policy is loaded:
+    /// every request it makes is refused, and the refusal names the policy, not
+    /// the missing setting.
     fn warn_role_less_keys(&self) {
         if self.cedar.is_none() {
             return;
@@ -752,12 +736,8 @@ impl McpAuth {
         for key in self.api_keys.iter().filter(|k| k.roles.is_empty()) {
             tracing::warn!(
                 key = %key.name,
-                "MCP key declares no roles: Cedar sees it with empty \
-                 `principal_roles`. Role-testing rules deny it, but the blanket \
-                 `use-mcp` gate is a tenant-only rule in most services, so the \
-                 key reaches this service's whole MCP read surface — set \
-                 `roles` on the key and narrow the policy if that is more than \
-                 it is meant to see"
+                "MCP key declares no roles, so the policy refuses its every request — \
+                 set `roles` on the key"
             );
         }
     }
@@ -788,10 +768,6 @@ impl McpAuth {
     /// A key is issued by the operator running this deployment, so its principal
     /// tenant is this service's tenant — the same-tenant clause every policy
     /// carries holds, and what remains for the policy to decide is the roles.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error carries the context its caller reports, and the path is not hot"
-    )]
     fn check_key(&self, key: &McpApiKey, action: &str) -> Result<(), axum::response::Response> {
         self.check_principal(
             &crate::cedar::CedarPrincipal {
@@ -804,10 +780,6 @@ impl McpAuth {
     }
 
     /// Run the Cedar check if one is configured.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error carries the context its caller reports, and the path is not hot"
-    )]
     fn check_principal(
         &self,
         principal: &crate::cedar::CedarPrincipal,
@@ -881,8 +853,7 @@ impl McpAuth {
             .and_then(|s| s.strip_prefix("Bearer "))?;
         if OidcVerifier::looks_like_jwt(token) {
             let claims = self.oidc.verify(token).ok()?;
-            self.check_token_tenant(claims.mako_tenant.as_deref())
-                .ok()?;
+            self.check_claims(&claims).ok()?;
             return Some(claims.mako_roles);
         }
         self.try_api_key(token).map(|k| k.roles.clone())
@@ -1152,6 +1123,10 @@ mod tests {
 
     /// Mint a really-signed RS256 token for `tenant`, using the crate's test key.
     fn token_for_tenant(tenant: &str) -> String {
+        token(tenant, &["LF"])
+    }
+
+    fn token(tenant: &str, roles: &[&str]) -> String {
         use jsonwebtoken::{Algorithm, EncodingKey, Header};
         #[derive(serde::Serialize)]
         struct C<'a> {
@@ -1160,6 +1135,7 @@ mod tests {
             aud: &'a str,
             exp: u64,
             mako_tenant: &'a str,
+            mako_roles: &'a [&'a str],
         }
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some(crate::oidc::tests::TEST_KID.to_owned());
@@ -1171,6 +1147,7 @@ mod tests {
                 aud: "mako-mcp",
                 exp: 9_999_999_999,
                 mako_tenant: tenant,
+                mako_roles: roles,
             },
             &EncodingKey::from_rsa_pem(crate::oidc::tests::TEST_RSA_PRIVATE_KEY_PEM.as_bytes())
                 .unwrap(),
@@ -1209,7 +1186,7 @@ mod tests {
             .verify(&token_for_tenant("9900987654321"))
             .expect("the token is validly signed for this realm");
         let err = auth
-            .check_token_tenant(claims.mako_tenant.as_deref())
+            .check_claims(&claims)
             .expect_err("a token minted for another operator must not reach the tools");
         assert_eq!(err.status(), StatusCode::FORBIDDEN);
     }
@@ -1222,10 +1199,7 @@ mod tests {
             .oidc
             .verify(&token_for_tenant("9900357000004"))
             .expect("validly signed");
-        assert!(
-            auth.check_token_tenant(claims.mako_tenant.as_deref())
-                .is_ok()
-        );
+        assert!(auth.check_claims(&claims).is_ok());
     }
 
     /// `authorize` verifies its own token, so it owes the same comparison — a
@@ -1258,7 +1232,7 @@ mod tests {
         use axum::body::to_bytes;
         let auth = tenant_pinned_auth();
         let err = auth
-            .check_token_tenant(Some("9900987654321"))
+            .check_claims(&claims_of(Some("9900987654321")))
             .expect_err("foreign tenant");
         let body = to_bytes(err.into_body(), 4096).await.unwrap();
         let detail = String::from_utf8_lossy(&body);
@@ -1272,13 +1246,37 @@ mod tests {
         );
     }
 
+    fn claims_of(tenant: Option<&str>) -> crate::oidc::JwtClaims {
+        crate::oidc::JwtClaims {
+            sub: "user-1".to_owned(),
+            mako_tenant: tenant.map(ToOwned::to_owned),
+            mako_roles: vec!["LF".to_owned()],
+            mako_sparte: Vec::new(),
+        }
+    }
+
+    /// The policy here permits everything, so only the claims check can refuse
+    /// a customer's token.
+    #[test]
+    fn a_token_without_a_platform_role_is_refused() {
+        let auth = tenant_pinned_auth();
+        let kunde = bearer(&token("9900357000004", &[]));
+        assert_eq!(
+            auth.authorize(&kunde, "use-mcp")
+                .expect_err("a customer is no MCP caller")
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(auth.roles(&kunde), None);
+    }
+
     /// A token with no `mako_tenant` is still a 401 — "absent" is not
     /// "matching".
     #[test]
     fn a_tenant_less_token_is_refused() {
         let auth = tenant_pinned_auth();
         assert_eq!(
-            auth.check_token_tenant(None)
+            auth.check_claims(&claims_of(None))
                 .expect_err("no tenant claim")
                 .status(),
             StatusCode::UNAUTHORIZED
@@ -1289,17 +1287,28 @@ mod tests {
     #[test]
     fn config_roles_reach_the_registered_key() {
         let cfg = McpAuthConfig {
-            api_key: Some("primary".to_owned()),
+            api_key: Some("primary".into()),
             api_key_roles: vec!["ADMIN".to_owned()],
             named_keys: vec![McpAuthNamedKey {
                 name: "billing-bot".to_owned(),
-                api_key: "secondary".to_owned(),
+                api_key: "secondary".into(),
                 roles: vec!["LF".to_owned()],
             }],
         };
         let auth = McpAuth::from_auth_config(&cfg, "t");
         assert_eq!(auth.try_api_key("primary").unwrap().roles, ["ADMIN"]);
         assert_eq!(auth.try_api_key("secondary").unwrap().roles, ["LF"]);
+    }
+
+    /// A config is logged and printed as `Debug`; its keys are not.
+    #[test]
+    fn config_debug_does_not_expose_the_keys() {
+        let cfg: McpAuthConfig = serde_json::from_value(serde_json::json!({
+            "api_key": "geheim-1",
+            "named_keys": [{ "name": "bot", "api_key": "geheim-2", "roles": ["LF"] }],
+        }))
+        .unwrap();
+        assert!(!format!("{cfg:?}").contains("geheim"));
     }
 
     #[test]

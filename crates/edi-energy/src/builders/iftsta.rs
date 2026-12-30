@@ -438,7 +438,7 @@ impl<S, R> IftstaBuilder<S, R> {
         // ── SG25 GID+1 / FTX+ACB — the Sendungsposition's free text ─────────
         if let Some(text) = &self.inner.freitext {
             emit_seg!(w, "GID", "1");
-            emit_comp!(w, "FTX", ["ACB"], [""], [""], [text]);
+            super::write_text(&mut w, "ACB", text)?;
         }
 
         w.finish().map_err(Error::write)
@@ -475,6 +475,35 @@ impl IftstaBuilder<Set, Set> {
 mod tests {
     use super::*;
     use crate::EdiEnergyMessage;
+
+    /// `SG25 FTX+ACB` gives a text five components of `an..512`; one that does
+    /// not fit is refused, never cut.
+    #[test]
+    fn a_free_text_is_split_into_its_components_or_refused() {
+        let mit = |text: String| {
+            IftstaBuilder::new(Release::new("2.1"))
+                .sender("9900000000001")
+                .receiver("9900000000002")
+                .document_code("Z33")
+                .document_id("00021039")
+                .pruefidentifikator(21039)
+                .status("Z37", "Z13")
+                .vorgangsnummer("1")
+                .freitext(text)
+                .serialize()
+        };
+        let wire = String::from_utf8(mit("x".repeat(600)).expect("fits")).unwrap();
+        assert!(
+            wire.contains(&format!(
+                "FTX+ACB+++{}:{}'",
+                "x".repeat(512),
+                "x".repeat(88)
+            )),
+            "{wire}"
+        );
+        assert!(mit("x".repeat(2560)).is_ok());
+        assert!(mit("x".repeat(2561)).is_err());
+    }
 
     /// UC 4.4 „Beendigung durch MSB" (IFTSTA 21042) builds a message that
     /// carries the Prüfidentifikator (SG15 RFF+Z13), the STS Z21/105 status,

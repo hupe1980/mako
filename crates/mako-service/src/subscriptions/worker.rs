@@ -60,8 +60,67 @@ enum Outcome {
     Failed {
         status: Option<u16>,
         latency_ms: Option<i32>,
-        error: String,
+        error: DeliveryError,
     },
+}
+
+/// Why an attempt did not deliver, as the endpoint's owner sees it.
+///
+/// A code and never the client's error text: that names what a host name
+/// resolves to inside the deployment's network, and an endpoint's owner may be
+/// a sales partner. The text is logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryError {
+    /// The URL, or the address its name resolves to, is not a public one.
+    EndpointNotAllowed,
+    /// No connection: name resolution, TCP or TLS.
+    ConnectFailed,
+    /// No answer in time.
+    Timeout,
+    /// The connection broke before an answer.
+    RequestFailed,
+    /// An answer outside 2xx; the status says which.
+    HttpStatus,
+    /// `410 Gone`: the endpoint is deactivated.
+    EndpointGone,
+    /// The service could not encode or sign the event.
+    Internal,
+}
+
+impl DeliveryError {
+    /// The code the wire and `webhook_deliveries.last_error` carry.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::EndpointNotAllowed => "endpoint_not_allowed",
+            Self::ConnectFailed => "connect_failed",
+            Self::Timeout => "timeout",
+            Self::RequestFailed => "request_failed",
+            Self::HttpStatus => "http_status",
+            Self::EndpointGone => "endpoint_gone",
+            Self::Internal => "internal",
+        }
+    }
+
+    /// Classify a transport error; `source` walks to the guarded resolver's
+    /// refusal, which is the source of a connect error.
+    fn of(error: &reqwest::Error) -> Self {
+        let mut source = std::error::Error::source(error);
+        while let Some(s) = source {
+            if s.is::<super::ssrf::NotAllowed>() {
+                return Self::EndpointNotAllowed;
+            }
+            source = s.source();
+        }
+        if error.is_timeout() {
+            Self::Timeout
+        } else if error.is_connect() {
+            Self::ConnectFailed
+        } else {
+            Self::RequestFailed
+        }
+    }
 }
 
 impl Subscriptions {
@@ -257,10 +316,11 @@ impl Subscriptions {
             &self.inner.config_client
         } else {
             if let Err(e) = super::ssrf::check_url(url, self.inner.cfg.allow_loopback) {
+                tracing::warn!(%event_id, error = %e, "subscriptions: endpoint URL refused");
                 return Outcome::Failed {
                     status: None,
                     latency_ms: None,
-                    error: format!("endpoint_url_not_allowed: {e}"),
+                    error: DeliveryError::EndpointNotAllowed,
                 };
             }
             &self.inner.api_client
@@ -268,10 +328,11 @@ impl Subscriptions {
         let body = match serde_json::to_vec(envelope) {
             Ok(b) => b,
             Err(e) => {
+                tracing::error!(%event_id, error = %e, "subscriptions: unencodable envelope");
                 return Outcome::Failed {
                     status: None,
                     latency_ms: None,
-                    error: format!("unencodable envelope: {e}"),
+                    error: DeliveryError::Internal,
                 };
             }
         };
@@ -285,10 +346,11 @@ impl Subscriptions {
             let signature = match crate::webhook::sign_all(secrets, event_id, now, &body) {
                 Ok(signature) => signature,
                 Err(e) => {
+                    tracing::error!(%event_id, error = %e, "subscriptions: signing failed");
                     return Outcome::Failed {
                         status: None,
                         latency_ms: None,
-                        error: format!("webhook signing failed: {e}"),
+                        error: DeliveryError::Internal,
                     };
                 }
             };
@@ -306,20 +368,15 @@ impl Subscriptions {
             Ok(r) => Outcome::Failed {
                 status: Some(r.status().as_u16()),
                 latency_ms: Some(latency_ms),
-                error: format!("HTTP {}", r.status()),
+                error: DeliveryError::HttpStatus,
             },
             Err(e) => {
-                // The guarded resolver's refusal is the source of a connect error.
-                let mut why = e.to_string();
-                let mut source = std::error::Error::source(&e);
-                while let Some(s) = source {
-                    why = format!("{why}: {s}");
-                    source = s.source();
-                }
+                tracing::warn!(%event_id, error = &e as &dyn std::error::Error,
+                    "subscriptions: an attempt got no answer");
                 Outcome::Failed {
                     status: None,
                     latency_ms: None,
-                    error: why,
+                    error: DeliveryError::of(&e),
                 }
             }
         }
@@ -345,7 +402,7 @@ impl Subscriptions {
                 sqlx::query(
                     "UPDATE webhook_deliveries
                         SET dead_lettered_at = now(), last_status = 410, latency_ms = $2,
-                            last_error = 'the endpoint answered 410 Gone and was deactivated'
+                            last_error = 'endpoint_gone'
                       WHERE id = $1",
                 )
                 .bind(c.id)
@@ -374,7 +431,7 @@ impl Subscriptions {
                 let status = status.map(|s| i16::try_from(s).unwrap_or(i16::MAX));
                 if c.attempts >= self.inner.policy.max_attempts {
                     tracing::error!(delivery_id = %c.id, endpoint_id = %c.endpoint_id,
-                        attempts = c.attempts, %error, "subscriptions: attempts spent — dead-lettering");
+                        attempts = c.attempts, error = error.code(), "subscriptions: attempts spent — dead-lettering");
                     sqlx::query(
                         "UPDATE webhook_deliveries
                             SET dead_lettered_at = now(), last_status = $2, latency_ms = $3, last_error = $4
@@ -383,7 +440,7 @@ impl Subscriptions {
                     .bind(c.id)
                     .bind(status)
                     .bind(latency_ms)
-                    .bind(error)
+                    .bind(error.code())
                     .execute(pool)
                     .await?;
                 } else {
@@ -398,7 +455,7 @@ impl Subscriptions {
                     .bind(delay)
                     .bind(status)
                     .bind(latency_ms)
-                    .bind(error)
+                    .bind(error.code())
                     .execute(pool)
                     .await?;
                 }
@@ -570,11 +627,12 @@ pub(crate) async fn send_test(
     ) {
         Ok(e) => e,
         Err(e) => {
+            tracing::error!(error = %e, "subscriptions: unencodable test event");
             return super::routes::TestDelivery {
                 delivered: false,
                 status: None,
                 latency_ms: None,
-                error: Some(format!("unencodable test event: {e}")),
+                error: Some(DeliveryError::Internal),
             };
         }
     };
@@ -600,7 +658,7 @@ pub(crate) async fn send_test(
             delivered: false,
             status: Some(410),
             latency_ms: Some(latency_ms),
-            error: Some("HTTP 410 Gone".to_owned()),
+            error: Some(DeliveryError::EndpointGone),
         },
         Outcome::Failed {
             status,
@@ -612,5 +670,39 @@ pub(crate) async fn send_test(
             latency_ms,
             error: Some(error),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The owner of an endpoint learns that its address is refused, not what
+    /// the name resolves to.
+    #[tokio::test]
+    async fn a_refused_address_is_named_by_its_code() {
+        let client = super::super::ssrf::guarded_client(false, None);
+        let refused = client.get("https://localhost:1/").send().await.unwrap_err();
+        assert_eq!(DeliveryError::of(&refused).code(), "endpoint_not_allowed");
+        let open = super::super::ssrf::guarded_client(true, None);
+        let unreachable = open.get("http://127.0.0.1:1/").send().await.unwrap_err();
+        assert_eq!(DeliveryError::of(&unreachable).code(), "connect_failed");
+    }
+
+    /// The wire carries [`DeliveryError::code`]: one name, whichever door it is
+    /// read at.
+    #[test]
+    fn the_serialised_name_is_the_stored_code() {
+        for e in [
+            DeliveryError::EndpointNotAllowed,
+            DeliveryError::ConnectFailed,
+            DeliveryError::Timeout,
+            DeliveryError::RequestFailed,
+            DeliveryError::HttpStatus,
+            DeliveryError::EndpointGone,
+            DeliveryError::Internal,
+        ] {
+            assert_eq!(serde_json::to_value(e).unwrap(), e.code());
+        }
     }
 }

@@ -3,7 +3,7 @@
 //! Run with `just test-processd-db`, or:
 //! `cargo test -p processd --test it -- db_scenarios:: --include-ignored`
 
-use processd::sperr::model::{Arbeitszeit, OrderStatus, OrderType};
+use processd::sperr::model::{Arbeitszeit, OrderStatus, OrderType, Sparte};
 use processd::sperr::pg::{self, CreateOrderRequest, Treffpunkt};
 use sqlx::PgPool;
 use time::macros::date;
@@ -31,17 +31,74 @@ async fn pending_iftsta_escalations(pool: &PgPool) -> anyhow::Result<Vec<pg::Stu
     Ok(orders)
 }
 
-fn uniq(prefix: &str) -> String {
-    format!("{prefix}-{}", &Uuid::new_v4().simple().to_string()[..12])
+fn prozess() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// The orders a read of the queue returns.
+async fn liste(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    auswahl: &pg::Auswahl<'_>,
+) -> anyhow::Result<Vec<pg::SperrOrderRow>> {
+    pg::list_orders_pg(pool, tenant, auswahl, 100)
+        .await
+        .map(|s| s.orders)
+}
+
+/// Queue `req`, and confirm it to the Lieferant where one ordered it.
+async fn feldauftrag(pool: &PgPool, req: &CreateOrderRequest) -> Uuid {
+    let id = pg::create_order_pg(pool, TENANT, req)
+        .await
+        .unwrap()
+        .expect("inserted");
+    if let Some(process) = &req.process_id {
+        assert_eq!(
+            pg::record_antwort(
+                pool,
+                TENANT,
+                process.parse().unwrap(),
+                true,
+                Some("A08"),
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap(),
+            pg::Vermerkt::Neu
+        );
+    }
+    id
+}
+
+async fn stand(pool: &PgPool, id: Uuid) -> pg::SperrOrderRow {
+    pg::fetch_order_pg(pool, id, TENANT)
+        .await
+        .unwrap()
+        .expect("found")
+}
+
+async fn announced(pool: &PgPool, ce_type: &str, id: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM event_outbox
+          WHERE ce_type = $1 AND envelope->'data'->>'order_id' = $2",
+    )
+    .bind(ce_type)
+    .bind(id.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 fn order(process_id: Option<String>) -> CreateOrderRequest {
     CreateOrderRequest {
         malo_id: "51238696012".to_owned(),
         lf_mp_id: "9900012345678".to_owned(),
+        sparte: Sparte::Strom,
         order_type: OrderType::Sperrung,
         process_id,
+        beauftragt_at: None,
         ausfuehrung_am: Some(date!(2026 - 09 - 01)),
+        ausfuehrung_um: None,
         fruehestens_am: None,
         arbeitszeit: None,
         treffpunkt: Treffpunkt {
@@ -62,7 +119,7 @@ fn order(process_id: Option<String>) -> CreateOrderRequest {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_order_round_trips_with_its_orders_fields() {
     let (pool, _pg) = setup().await;
-    let req = order(Some(uniq("proc")));
+    let req = order(Some(prozess()));
     let id = pg::create_order_pg(&pool, TENANT, &req)
         .await
         .unwrap()
@@ -94,7 +151,7 @@ async fn an_order_round_trips_with_its_orders_fields() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_redelivered_orders_does_not_queue_a_second_disconnection() {
     let (pool, _pg) = setup().await;
-    let process = uniq("proc");
+    let process = prozess();
     let first = pg::create_order_pg(&pool, TENANT, &order(Some(process.clone())))
         .await
         .unwrap();
@@ -129,15 +186,14 @@ async fn a_redelivered_orders_does_not_queue_a_second_disconnection() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_outcome_commits_with_its_iftsta_command() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
     let outcome = pg::Outcome::Failed {
         reason: "Zutritt verweigert",
         pruefschritt_code: Some("A04"),
         endgueltig: true,
+        msb_refused: false,
         responsible: None,
+        bisherige_versuche: None,
     };
     let reported = pg::report_outcome(&pool, id, TENANT, &outcome)
         .await
@@ -164,8 +220,19 @@ async fn an_outcome_commits_with_its_iftsta_command() {
     .fetch_one(&pool)
     .await
     .expect("the IFTSTA is owed in the outbox");
-    assert_eq!(body["payload"]["auftragsstatus_code"], "Z13");
-    assert_eq!(body["payload"]["pruefschritt_code"], "A04");
+    assert_eq!(
+        body["command"],
+        mako_markt::commands::GPKE_SPERRUNG_AUSFUEHRUNG_MELDEN
+    );
+    let payload: mako_markt::commands::SperrungAusfuehrungMelden =
+        serde_json::from_value(body["payload"].clone()).expect("the body makod reads");
+    assert_eq!(
+        payload.ergebnis,
+        mako_engine::sperrung_nb::Ausfuehrung::Failed {
+            code: "A04".into(),
+            reason: "Zutritt verweigert".into(),
+        }
+    );
 }
 
 /// A second outcome for the same order is refused.
@@ -177,10 +244,7 @@ async fn an_outcome_commits_with_its_iftsta_command() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_order_reaches_exactly_one_terminal_outcome() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
 
     let executed = pg::Outcome::Executed {
         at: time::OffsetDateTime::now_utc(),
@@ -198,7 +262,9 @@ async fn an_order_reaches_exactly_one_terminal_outcome() {
         reason: "Zutritt verweigert",
         pruefschritt_code: Some("A04"),
         endgueltig: true,
+        msb_refused: false,
         responsible: None,
+        bisherige_versuche: None,
     };
     assert_eq!(
         pg::report_outcome(&pool, id, TENANT, &failed)
@@ -222,15 +288,12 @@ async fn an_order_reaches_exactly_one_terminal_outcome() {
     assert!(row.fail_reason.is_none());
 }
 
-/// Only `pending` orders can be withdrawn, and the cancellation announces itself.
+/// Only an operator's own `pending` order can be withdrawn, and the cancellation announces itself.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn cancelling_is_pending_only_and_announced() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(None)).await;
 
     let mut tx = pool.begin().await.unwrap();
     let pg::Cancelled::Done(betroffen) = pg::cancel_order_pg(&mut tx, id, TENANT).await.unwrap()
@@ -279,10 +342,7 @@ async fn cancelling_is_pending_only_and_announced() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_cancel_after_the_act_answers_with_the_instant_of_the_act() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(None)).await;
     pg::report_outcome(&pool, id, TENANT, &executed())
         .await
         .unwrap();
@@ -307,17 +367,17 @@ async fn a_cancel_after_the_act_answers_with_the_instant_of_the_act() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_execution_reported_after_the_withdrawal_is_kept_as_a_conflict() {
     let (pool, _pg) = setup().await;
-    let mut req = order(Some(uniq("proc")));
+    let mut req = order(Some(prozess()));
     req.external_ref = Some("JOB-4711".to_owned());
-    let id = pg::create_order_pg(&pool, TENANT, &req)
+    let id = feldauftrag(&pool, &req).await;
+    let process = req.process_id.as_deref().unwrap().parse().unwrap();
+    let at = time::OffsetDateTime::now_utc();
+    pg::record_stornierung(&pool, TENANT, process, at)
         .await
-        .unwrap()
         .unwrap();
-    let mut conn = pool.acquire().await.unwrap();
-    assert!(matches!(
-        pg::cancel_order_pg(&mut conn, id, TENANT).await.unwrap(),
-        pg::Cancelled::Done(_)
-    ));
+    pg::record_stornierungsantwort(&pool, TENANT, process, true, Some("A03"), at)
+        .await
+        .unwrap();
 
     let reported = pg::report_outcome(&pool, id, TENANT, &executed())
         .await
@@ -393,10 +453,7 @@ async fn an_execution_reported_after_the_withdrawal_is_kept_as_a_conflict() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_external_ref_names_one_order_and_is_echoed() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
     assert_eq!(
         pg::set_external_ref(&pool, id, TENANT, "JOB-1")
             .await
@@ -410,17 +467,14 @@ async fn an_external_ref_names_one_order_and_is_echoed() {
         pg::RefSet::NotFound
     );
 
-    let mut second = order(Some(uniq("proc")));
+    let mut second = order(Some(prozess()));
     second.external_ref = Some("JOB-1".to_owned());
     let taken = pg::create_order_pg(&pool, TENANT, &second)
         .await
         .unwrap_err();
     assert!(taken.is::<pg::ExternalRefTaken>(), "{taken:#}");
     second.external_ref = None;
-    let other = pg::create_order_pg(&pool, TENANT, &second)
-        .await
-        .unwrap()
-        .unwrap();
+    let other = feldauftrag(&pool, &second).await;
     assert_eq!(
         pg::set_external_ref(&pool, other, TENANT, "JOB-1")
             .await
@@ -428,16 +482,23 @@ async fn an_external_ref_names_one_order_and_is_echoed() {
         pg::RefSet::Taken
     );
     // Another tenant's reference is its own.
-    let mut foreign = order(Some(uniq("proc")));
+    let mut foreign = order(Some(prozess()));
     foreign.external_ref = Some("JOB-1".to_owned());
     pg::create_order_pg(&pool, "other-tenant", &foreign)
         .await
         .unwrap()
         .unwrap();
 
-    let found = pg::list_orders_pg(&pool, TENANT, None, None, Some("JOB-1"), false, 100)
-        .await
-        .unwrap();
+    let found = liste(
+        &pool,
+        TENANT,
+        &pg::Auswahl {
+            external_ref: Some("JOB-1"),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, id.to_string());
 
@@ -445,7 +506,9 @@ async fn an_external_ref_names_one_order_and_is_echoed() {
         reason: "niemand angetroffen",
         pruefschritt_code: None,
         endgueltig: false,
+        msb_refused: false,
         responsible: Some(processd::sperr::model::Responsible::Nobody),
+        bisherige_versuche: None,
     };
     pg::report_outcome(&pool, id, TENANT, &failed)
         .await
@@ -482,39 +545,30 @@ async fn an_external_ref_names_one_order_and_is_echoed() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_order_becoming_due_is_announced_once_with_where_to_go() {
     let (pool, _pg) = setup().await;
-    let mut past = order(Some(uniq("proc")));
+    let mut past = order(Some(prozess()));
     past.ausfuehrung_am = Some(date!(2020 - 01 - 01));
     past.external_ref = Some("JOB-DUE".to_owned());
-    let due_id = pg::create_order_pg(&pool, TENANT, &past)
-        .await
-        .unwrap()
-        .unwrap();
+    let due_id = feldauftrag(&pool, &past).await;
 
-    let mut future = order(Some(uniq("proc")));
+    let mut future = order(Some(prozess()));
     future.ausfuehrung_am = None;
     future.fruehestens_am = Some(date!(2099 - 01 - 01));
-    let future_id = pg::create_order_pg(&pool, TENANT, &future)
-        .await
-        .unwrap()
-        .unwrap();
+    let future_id = feldauftrag(&pool, &future).await;
 
-    let mut entsperrung = order(Some(uniq("proc")));
+    let mut entsperrung = order(Some(prozess()));
     entsperrung.order_type = OrderType::Entsperrung;
     entsperrung.ausfuehrung_am = None;
     entsperrung.arbeitszeit = Some(Arbeitszeit::AuchAusserhalb);
-    let entsperr_id = pg::create_order_pg(&pool, TENANT, &entsperrung)
-        .await
-        .unwrap()
-        .unwrap();
+    let entsperr_id = feldauftrag(&pool, &entsperrung).await;
 
-    let listed: Vec<String> = pg::list_orders_pg(
+    let listed: Vec<String> = liste(
         &pool,
         TENANT,
-        Some(OrderStatus::Pending),
-        None,
-        None,
-        true,
-        100,
+        &pg::Auswahl {
+            status: Some(OrderStatus::Pending),
+            due: true,
+            ..Default::default()
+        },
     )
     .await
     .unwrap()
@@ -548,6 +602,7 @@ async fn an_order_becoming_due_is_announced_once_with_where_to_go() {
         .find(|(subject, _)| *subject == due_id.to_string())
         .expect("the due order is announced under its own id");
     assert_eq!(data["external_ref"], "JOB-DUE");
+    assert_eq!(data["sparte"], "STROM");
     assert_eq!(data["treffpunkt"]["strasse"], "Musterstraße 12");
     assert_eq!(data["ausfuehrung_am"], "2020-01-01");
     assert_eq!(data["order_type"], "sperrung");
@@ -563,10 +618,7 @@ async fn an_order_becoming_due_is_announced_once_with_where_to_go() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_dead_lettered_iftsta_is_escalated_once() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
     pg::report_outcome(&pool, id, TENANT, &executed())
         .await
         .unwrap();
@@ -618,18 +670,13 @@ async fn ausstehend(pool: &PgPool) -> i64 {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_queue_is_tenant_isolated() {
     let (pool, _pg) = setup().await;
-    let mine = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
-    pg::create_order_pg(&pool, "OTHER", &order(Some(uniq("proc"))))
+    let mine = feldauftrag(&pool, &order(Some(prozess()))).await;
+    pg::create_order_pg(&pool, "OTHER", &order(Some(prozess())))
         .await
         .unwrap()
         .unwrap();
 
-    let rows = pg::list_orders_pg(&pool, TENANT, None, None, None, false, 100)
-        .await
-        .unwrap();
+    let rows = liste(&pool, TENANT, &pg::Auswahl::default()).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, mine.to_string());
     assert!(
@@ -640,7 +687,7 @@ async fn the_queue_is_tenant_isolated() {
         "another tenant cannot read this order by id"
     );
     assert!(
-        pg::list_orders_pg(&pool, "", None, None, None, false, 100)
+        liste(&pool, "", &pg::Auswahl::default())
             .await
             .unwrap()
             .is_empty(),
@@ -657,8 +704,8 @@ async fn the_queue_is_tenant_isolated() {
 async fn the_two_orders_dates_are_mutually_exclusive_in_the_schema() {
     let (pool, _pg) = setup().await;
     let err = sqlx::query(
-        "INSERT INTO sperr_orders (tenant, malo_id, lf_mp_id, order_type, \
-         ausfuehrung_am, fruehestens_am) VALUES ($1, '51238696012', 'LF', 'sperrung', \
+        "INSERT INTO sperr_orders (tenant, malo_id, lf_mp_id, sparte, order_type, \
+         ausfuehrung_am, fruehestens_am) VALUES ($1, '51238696012', 'LF', 'STROM', 'sperrung', \
          DATE '2026-09-01', DATE '2026-09-03')",
     )
     .bind(TENANT)
@@ -672,35 +719,30 @@ async fn the_two_orders_dates_are_mutually_exclusive_in_the_schema() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_due_list_is_the_field_dispatch_list() {
     let (pool, _pg) = setup().await;
-    let mut past = order(Some(uniq("proc")));
+    let mut past = order(Some(prozess()));
     past.ausfuehrung_am = Some(date!(2020 - 01 - 01));
-    let due_id = pg::create_order_pg(&pool, TENANT, &past)
-        .await
-        .unwrap()
-        .unwrap();
+    let due_id = feldauftrag(&pool, &past).await;
 
-    let mut future = order(Some(uniq("proc")));
+    let mut future = order(Some(prozess()));
     future.ausfuehrung_am = None;
     future.fruehestens_am = Some(date!(2099 - 01 - 01));
     pg::create_order_pg(&pool, TENANT, &future).await.unwrap();
 
-    let due = pg::list_orders_pg(
+    let due = liste(
         &pool,
         TENANT,
-        Some(OrderStatus::Pending),
-        None,
-        None,
-        true,
-        100,
+        &pg::Auswahl {
+            status: Some(OrderStatus::Pending),
+            due: true,
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
     assert_eq!(due.len(), 1, "only the order whose date has arrived is due");
     assert_eq!(due[0].id, due_id.to_string());
 
-    let all = pg::list_orders_pg(&pool, TENANT, None, None, None, false, 100)
-        .await
-        .unwrap();
+    let all = liste(&pool, TENANT, &pg::Auswahl::default()).await.unwrap();
     assert_eq!(all.len(), 2);
     assert_eq!(all[0].id, due_id.to_string(), "soonest first");
 
@@ -714,14 +756,11 @@ async fn the_due_list_is_the_field_dispatch_list() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_entsperrauftrag_keeps_its_arbeitszeit() {
     let (pool, _pg) = setup().await;
-    let mut req = order(Some(uniq("proc")));
+    let mut req = order(Some(prozess()));
     req.order_type = OrderType::Entsperrung;
     req.ausfuehrung_am = None;
     req.arbeitszeit = Some(Arbeitszeit::AuchAusserhalb);
-    let id = pg::create_order_pg(&pool, TENANT, &req)
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &req).await;
 
     let row = pg::fetch_order_pg(&pool, id, TENANT)
         .await
@@ -746,16 +785,15 @@ async fn an_entsperrauftrag_keeps_its_arbeitszeit() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_first_sperrversuch_does_not_close_the_order() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("zwei-versuche"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
 
     let versuch = |reason| pg::Outcome::Failed {
         reason,
         pruefschritt_code: Some("A04"),
         endgueltig: false,
+        msb_refused: false,
         responsible: None,
+        bisherige_versuche: None,
     };
 
     let first = pg::report_outcome(&pool, id, TENANT, &versuch("niemand angetroffen"))
@@ -799,24 +837,68 @@ async fn the_first_sperrversuch_does_not_close_the_order() {
     );
 }
 
+/// A report whose reply is lost is sent again. Counted twice, one visit would
+/// use up both Sperrversuche and tell the Lieferant the Sperrung failed.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_visit_reported_twice_counts_once() {
+    let (pool, _pg) = setup().await;
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
+    let besuch = |endgueltig, bisherige| pg::Outcome::Failed {
+        reason: "niemand angetroffen",
+        pruefschritt_code: Some("A04"),
+        endgueltig,
+        msb_refused: false,
+        responsible: None,
+        bisherige_versuche: Some(bisherige),
+    };
+    assert_eq!(
+        pg::report_outcome(&pool, id, TENANT, &besuch(false, 0))
+            .await
+            .unwrap(),
+        pg::Reported::VersuchNotiert { sperrversuche: 1 }
+    );
+    for endgueltig in [false, true] {
+        assert_eq!(
+            pg::report_outcome(&pool, id, TENANT, &besuch(endgueltig, 0))
+                .await
+                .unwrap(),
+            pg::Reported::SchonGemeldet { sperrversuche: 1 }
+        );
+    }
+    let row = pg::fetch_order_pg(&pool, id, TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, processd::sperr::model::OrderStatus::Pending);
+    assert_eq!(row.sperrversuche, 1);
+    assert_eq!(
+        pg::report_outcome(&pool, id, TENANT, &besuch(false, 1))
+            .await
+            .unwrap(),
+        pg::Reported::Recorded {
+            iftsta_queued: true
+        }
+    );
+}
+
 /// GPKE Teil 2 ch. 3.5.2.2, p. 111 permits further restoration visits as necessary.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn restoration_retries_until_reconnected_or_a_final_obstacle_is_reported() {
     let (pool, _pg) = setup().await;
-    let mut req = order(Some(uniq("restore")));
+    let mut req = order(Some(prozess()));
     req.order_type = OrderType::Entsperrung;
     req.ausfuehrung_am = None;
     req.arbeitszeit = Some(Arbeitszeit::Innerhalb);
-    let id = pg::create_order_pg(&pool, TENANT, &req)
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &req).await;
     let mut failure = pg::Outcome::Failed {
         reason: "site inaccessible",
         pruefschritt_code: None,
         endgueltig: false,
+        msb_refused: false,
         responsible: None,
+        bisherige_versuche: None,
     };
     for count in 1..=3 {
         assert_eq!(
@@ -865,10 +947,7 @@ async fn restoration_retries_until_reconnected_or_a_final_obstacle_is_reported()
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_endgueltige_verhinderung_closes_the_order_at_once() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("verfuegung"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
 
     let reported = pg::report_outcome(
         &pool,
@@ -878,7 +957,9 @@ async fn an_endgueltige_verhinderung_closes_the_order_at_once() {
             reason: "gerichtliche Verfügung untersagt die Sperrung",
             pruefschritt_code: Some("A05"),
             endgueltig: true,
+            msb_refused: false,
             responsible: None,
+            bisherige_versuche: None,
         },
     )
     .await
@@ -902,13 +983,10 @@ async fn an_endgueltige_verhinderung_closes_the_order_at_once() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_execution_window_is_stored_and_swept() {
     let (pool, _pg) = setup().await;
-    let mut req = order(Some(uniq("frist")));
+    let mut req = order(Some(prozess()));
     req.fruehestens_am = Some(mako_fristen::heute() - time::Duration::days(30));
     req.ausfuehrung_am = None;
-    let id = pg::create_order_pg(&pool, TENANT, &req)
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &req).await;
 
     let row = pg::fetch_order_pg(&pool, id, TENANT)
         .await
@@ -945,11 +1023,8 @@ async fn the_execution_window_is_stored_and_swept() {
     );
     second.commit().await.unwrap();
 
-    req.process_id = Some(uniq("cancelled-frist"));
-    let other = pg::create_order_pg(&pool, TENANT, &req)
-        .await
-        .unwrap()
-        .unwrap();
+    req.process_id = None;
+    let other = feldauftrag(&pool, &req).await;
     let mut cancel = pool.begin().await.unwrap();
     assert!(matches!(
         pg::cancel_order_pg(&mut cancel, other, TENANT)
@@ -980,10 +1055,7 @@ async fn the_execution_window_is_stored_and_swept() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_overdue_iftsta_is_escalated_while_still_retrying() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
     pg::report_outcome(&pool, id, TENANT, &executed())
         .await
         .unwrap();
@@ -1008,10 +1080,7 @@ async fn an_overdue_iftsta_is_escalated_while_still_retrying() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_operator_order_is_closed_without_an_iftsta() {
     let (pool, _pg) = setup().await;
-    let id = pg::create_order_pg(&pool, TENANT, &order(None))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(None)).await;
     assert_eq!(
         pg::report_outcome(&pool, id, TENANT, &executed())
             .await
@@ -1046,7 +1115,7 @@ async fn the_order_view_states_the_msb_window_under_the_reading() {
     let (pool, _pg) = setup().await;
     let heute = mako_fristen::heute();
     let fuenf_wt = mako_fristen::add_werktage(heute, 5, mako_fristen::HolidayCalendar::BdewMaKo);
-    let mut req = order(Some(uniq("proc")));
+    let mut req = order(Some(prozess()));
     req.ausfuehrung_am = Some(fuenf_wt);
     let id = pg::create_order_pg(&pool, TENANT, &req)
         .await
@@ -1129,17 +1198,14 @@ async fn the_iftsta_reaches_makod_once_after_an_outage_or_escalates() {
         ..Default::default()
     };
     let key = secrecy::SecretString::from("test");
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
     pg::report_outcome(&pool, id, TENANT, &executed())
         .await
         .unwrap();
 
     // makod down.
     let (down, _) = fake_makod(503).await;
-    processd::sperr::iftsta_worker(pool.clone(), down, key.clone())
+    processd::makod_worker(pool.clone(), down, key.clone())
         .with_config(fast.clone())
         .flush_once()
         .await
@@ -1157,14 +1223,13 @@ async fn the_iftsta_reaches_makod_once_after_an_outage_or_escalates() {
 
     // makod back.
     let (up, seen) = fake_makod(202).await;
-    let worker =
-        processd::sperr::iftsta_worker(pool.clone(), up, key.clone()).with_config(fast.clone());
+    let worker = processd::makod_worker(pool.clone(), up, key.clone()).with_config(fast.clone());
     worker.flush_once().await.unwrap();
     worker.flush_once().await.unwrap();
     assert_eq!(seen.lock().unwrap().len(), 1, "one field report to makod");
     assert_eq!(
         seen.lock().unwrap()[0]["command"],
-        mako_markt::commands::GPKE_SPERRUNG_BESTAETIGEN
+        mako_markt::commands::GPKE_SPERRUNG_AUSFUEHRUNG_MELDEN
     );
     let row = pg::fetch_order_pg(&pool, id, TENANT)
         .await
@@ -1177,15 +1242,12 @@ async fn the_iftsta_reaches_makod_once_after_an_outage_or_escalates() {
     );
 
     // A second order whose command never gets through.
-    let other = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("proc"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let other = feldauftrag(&pool, &order(Some(prozess()))).await;
     pg::report_outcome(&pool, other, TENANT, &executed())
         .await
         .unwrap();
     let (down, _) = fake_makod(503).await;
-    let worker = processd::sperr::iftsta_worker(pool.clone(), down, key).with_config(fast);
+    let worker = processd::makod_worker(pool.clone(), down, key).with_config(fast);
     for _ in 0..=mako_service::outbox::OutboxConfig::default().max_attempts {
         worker.flush_once().await.unwrap();
     }
@@ -1202,26 +1264,9 @@ async fn the_iftsta_reaches_makod_once_after_an_outage_or_escalates() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn every_state_change_commits_with_its_announcement() {
     let (pool, _pg) = setup().await;
-    let announced = |ce_type: &'static str, id: Uuid| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM event_outbox
-                  WHERE ce_type = $1 AND envelope->'data'->>'order_id' = $2",
-            )
-            .bind(ce_type)
-            .bind(id.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        }
-    };
-    let id = pg::create_order_pg(&pool, TENANT, &order(Some(uniq("announce"))))
-        .await
-        .unwrap()
-        .unwrap();
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
     assert_eq!(
-        announced(mako_events::sperr::AUFTRAG_EINGEGANGEN, id).await,
+        announced(&pool, mako_events::sperr::AUFTRAG_EINGEGANGEN, id).await,
         1,
         "the order commits with its arrival"
     );
@@ -1229,13 +1274,15 @@ async fn every_state_change_commits_with_its_announcement() {
         reason: "niemand angetroffen",
         pruefschritt_code: Some("A04"),
         endgueltig: false,
+        msb_refused: false,
         responsible: None,
+        bisherige_versuche: None,
     };
     pg::report_outcome(&pool, id, TENANT, &versuch)
         .await
         .unwrap();
     assert_eq!(
-        announced(mako_events::sperr::VERSUCH_GESCHEITERT, id).await,
+        announced(&pool, mako_events::sperr::VERSUCH_GESCHEITERT, id).await,
         1,
         "a Sperrversuch commits with its announcement"
     );
@@ -1243,8 +1290,605 @@ async fn every_state_change_commits_with_its_announcement() {
         .await
         .unwrap();
     assert_eq!(
-        announced(mako_events::sperr::AUSGEFUEHRT, id).await,
+        announced(&pool, mako_events::sperr::AUSGEFUEHRT, id).await,
         1,
         "the outcome commits with its announcement"
     );
+}
+
+/// The Lieferant's order is no field work until it is confirmed: not on the
+/// dispatch list, not announced as due, and no outcome is taken for it. A
+/// technician sent on an unanswered order disconnects a household on one the NB
+/// may still refuse.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn an_unanswered_order_is_no_field_work() {
+    let (pool, _pg) = setup().await;
+    let mut req = order(Some(prozess()));
+    req.ausfuehrung_am = Some(date!(2020 - 01 - 01));
+    let process = req.process_id.as_deref().unwrap().parse().unwrap();
+    let id = pg::create_order_pg(&pool, TENANT, &req)
+        .await
+        .unwrap()
+        .unwrap();
+    let due = || async {
+        liste(
+            &pool,
+            TENANT,
+            &pg::Auswahl {
+                due: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .len()
+    };
+    assert_eq!(due().await, 0);
+    processd::sperr::worker::sweep(&pool, TENANT).await.unwrap();
+    assert_eq!(
+        announced(&pool, mako_events::sperr::AUFTRAG_FAELLIG, id).await,
+        0
+    );
+    let versuch = pg::Outcome::Failed {
+        reason: "niemand angetroffen",
+        pruefschritt_code: Some("A04"),
+        endgueltig: false,
+        msb_refused: false,
+        responsible: None,
+        bisherige_versuche: None,
+    };
+    for outcome in [&executed(), &versuch] {
+        assert_eq!(
+            pg::report_outcome(&pool, id, TENANT, outcome)
+                .await
+                .unwrap(),
+            pg::Reported::Unbeantwortet
+        );
+    }
+    let s = pg::stats_pg(&pool, TENANT).await.unwrap();
+    assert_eq!((s.antwort_offen, s.antwort_ueberfaellig), (1, 0));
+    let row = stand(&pool, id).await;
+    assert_eq!(
+        row.antwort_faellig_at
+            .map(time::OffsetDateTime::unix_timestamp),
+        mako_fristen::antwort::antwort_deadline(17_115, row.created_at)
+            .map(time::OffsetDateTime::unix_timestamp),
+        "1. WT nach dem ÜT"
+    );
+    // The lead is years short, and the proposal names the tree's code for it.
+    let view = pg::SperrOrderView::new(row, &mako_service::policy::Policy::default());
+    assert_eq!(view.antwort_vorschlag.expect("too late").antwortcode, "A06");
+
+    let answer = |angenommen, code| {
+        pg::record_antwort(
+            &pool,
+            TENANT,
+            process,
+            angenommen,
+            Some(code),
+            time::OffsetDateTime::now_utc(),
+        )
+    };
+    assert_eq!(answer(true, "A08").await.unwrap(), pg::Vermerkt::Neu);
+    assert_eq!(
+        answer(false, "A06").await.unwrap(),
+        pg::Vermerkt::Bekannt,
+        "the first answer stands"
+    );
+    assert_eq!(due().await, 1);
+    assert_eq!(
+        announced(&pool, mako_events::sperr::AUFTRAG_BEANTWORTET, id).await,
+        1
+    );
+    let row = stand(&pool, id).await;
+    assert_eq!(row.antwortcode.as_deref(), Some("A08"));
+    let view = pg::SperrOrderView::new(row, &mako_service::policy::Policy::default());
+    assert_eq!(view.antwort_vorschlag, None, "answered");
+    assert_eq!(
+        pg::record_antwort(
+            &pool,
+            TENANT,
+            Uuid::new_v4(),
+            true,
+            None,
+            time::OffsetDateTime::now_utc()
+        )
+        .await
+        .unwrap(),
+        pg::Vermerkt::KeinAuftrag
+    );
+}
+
+/// A refused order ends unexecuted, and its Stornierung is still answered.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_refused_order_is_closed_and_its_stornierung_still_answered() {
+    let (pool, _pg) = setup().await;
+    let req = order(Some(prozess()));
+    let process: Uuid = req.process_id.as_deref().unwrap().parse().unwrap();
+    let id = pg::create_order_pg(&pool, TENANT, &req)
+        .await
+        .unwrap()
+        .unwrap();
+    let at = time::OffsetDateTime::now_utc();
+    pg::record_antwort(&pool, TENANT, process, false, Some("A03"), at)
+        .await
+        .unwrap();
+    assert_eq!(stand(&pool, id).await.status, OrderStatus::Rejected);
+    pg::record_stornierung(&pool, TENANT, process, at)
+        .await
+        .unwrap();
+    assert_eq!(
+        pg::record_stornierungsantwort(&pool, TENANT, process, false, Some("A06"), at)
+            .await
+            .unwrap(),
+        pg::Vermerkt::Neu
+    );
+    let row = stand(&pool, id).await;
+    assert_eq!(row.status, OrderStatus::Rejected);
+    assert_eq!(row.storno_code.as_deref(), Some("A06"));
+    assert_eq!(announced(&pool, mako_events::sperr::STORNIERT, id).await, 0);
+}
+
+/// A Stornierung holds the order back from the field until it is answered; a
+/// refused one gives it back, and a confirmed one ends it. The notices reach
+/// the queue in any order and more than once.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_stornierung_holds_the_order_back_until_it_is_answered() {
+    let (pool, _pg) = setup().await;
+    let mut req = order(Some(prozess()));
+    req.ausfuehrung_am = Some(date!(2020 - 01 - 01));
+    let process: Uuid = req.process_id.as_deref().unwrap().parse().unwrap();
+    let id = feldauftrag(&pool, &req).await;
+    let due = || async {
+        liste(
+            &pool,
+            TENANT,
+            &pg::Auswahl {
+                due: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .len()
+    };
+    let first = time::macros::datetime!(2026-12-01 09:00 UTC);
+    let answer = |withdrawn, code, at| {
+        pg::record_stornierungsantwort(&pool, TENANT, process, withdrawn, Some(code), at)
+    };
+    let hour = time::Duration::HOUR;
+
+    assert_eq!(
+        answer(false, "A04", first + hour).await.unwrap(),
+        pg::Vermerkt::KeinAuftrag,
+        "an answer ahead of its Stornierung is delivered again later"
+    );
+    let received = |at| pg::record_stornierung(&pool, TENANT, process, at);
+    assert_eq!(received(first).await.unwrap(), pg::Vermerkt::Neu);
+    assert_eq!(received(first).await.unwrap(), pg::Vermerkt::Bekannt);
+    assert_eq!(due().await, 0, "held back");
+    assert_eq!(
+        stand(&pool, id)
+            .await
+            .storno_faellig_at
+            .map(time::OffsetDateTime::unix_timestamp),
+        mako_fristen::antwort::antwort_deadline(39_000, first)
+            .map(time::OffsetDateTime::unix_timestamp)
+    );
+    assert_eq!(
+        pg::stats_pg(&pool, TENANT).await.unwrap().stornierung_offen,
+        1
+    );
+
+    assert_eq!(
+        answer(false, "A04", first + hour).await.unwrap(),
+        pg::Vermerkt::Neu
+    );
+    assert_eq!(
+        received(first).await.unwrap(),
+        pg::Vermerkt::Bekannt,
+        "the answered Stornierung delivered again does not reopen"
+    );
+    assert_eq!(due().await, 1, "refused: field work again");
+
+    assert_eq!(received(first + 2 * hour).await.unwrap(), pg::Vermerkt::Neu);
+    assert_eq!(due().await, 0);
+    assert_eq!(
+        answer(true, "A03", first + 3 * hour).await.unwrap(),
+        pg::Vermerkt::Neu
+    );
+    let row = stand(&pool, id).await;
+    assert_eq!(row.status, OrderStatus::Cancelled);
+    assert_eq!(row.storno_code.as_deref(), Some("A03"));
+    assert_eq!(announced(&pool, mako_events::sperr::STORNIERT, id).await, 1);
+    assert_eq!(
+        announced(&pool, mako_events::sperr::STORNIERUNG_EINGEGANGEN, id).await,
+        2
+    );
+}
+
+/// A Gas order reports through the Gas command under the Gas trees, and an
+/// MSB's refusal ends a Sperrung with `Z32` and without a visit.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_gas_order_reports_the_msbs_refusal_through_the_gas_command() {
+    let (pool, _pg) = setup().await;
+    let mut req = order(Some(prozess()));
+    req.sparte = Sparte::Gas;
+    let id = feldauftrag(&pool, &req).await;
+    let refused = |code| pg::Outcome::Failed {
+        reason: "MSB: Zähler nicht zugänglich",
+        pruefschritt_code: Some(code),
+        endgueltig: false,
+        msb_refused: true,
+        responsible: None,
+        bisherige_versuche: None,
+    };
+    assert_eq!(
+        pg::report_outcome(&pool, id, TENANT, &refused("A04"))
+            .await
+            .unwrap(),
+        pg::Reported::InvalidStatusCode,
+        "A04 is a failed visit, not an MSB's refusal"
+    );
+    assert_eq!(
+        pg::report_outcome(&pool, id, TENANT, &refused("A01"))
+            .await
+            .unwrap(),
+        pg::Reported::Recorded {
+            iftsta_queued: true
+        }
+    );
+    let row = stand(&pool, id).await;
+    assert_eq!(row.status, OrderStatus::Failed);
+    assert_eq!(row.sperrversuche, 0, "nobody went");
+    let (command, status): (String, String) = sqlx::query_as(
+        "SELECT envelope->'body'->>'command', envelope->'body'->'payload'->'ergebnis'->>'status'
+           FROM event_outbox WHERE event_id = $1",
+    )
+    .bind(pg::iftsta_key(id))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        command,
+        mako_markt::commands::GELI_SPERRUNG_AUSFUEHRUNG_MELDEN
+    );
+    assert_eq!(status, "refused");
+    let iftsta: String = sqlx::query_scalar(
+        "SELECT envelope->'data'->>'iftsta_code' FROM event_outbox WHERE ce_type = $1",
+    )
+    .bind(mako_events::sperr::FEHLGESCHLAGEN)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(iftsta, "Z32");
+}
+
+/// An outcome reported at makod directly closes the order here, so no
+/// technician is sent for work that is done. The notice of a report given here
+/// stamps its delivery and announces nothing.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn an_outcome_reported_at_makod_closes_the_order() {
+    let (pool, _pg) = setup().await;
+    let at = time::macros::datetime!(2026-12-01 09:00 UTC);
+    let ours = order(Some(prozess()));
+    let id = feldauftrag(&pool, &ours).await;
+    let eigene = pg::Outcome::Executed {
+        at,
+        note: Some("Plombe 4711"),
+        pruefschritt_code: Some("A07"),
+    };
+    pg::report_outcome(&pool, id, TENANT, &eigene)
+        .await
+        .unwrap();
+    let melden = |req: &CreateOrderRequest, completed_at| {
+        let pool = pool.clone();
+        let process = req.process_id.as_deref().unwrap().parse().unwrap();
+        async move {
+            pg::record_meldung(&pool, TENANT, process, completed_at)
+                .await
+                .unwrap()
+        }
+    };
+    for _ in 0..2 {
+        assert_eq!(melden(&ours, Some(at)).await, pg::Vermerkt::Bekannt);
+    }
+    let row = stand(&pool, id).await;
+    assert!(row.iftsta_dispatched_at.is_some(), "makod has the report");
+    assert_eq!(row.execution_note.as_deref(), Some("Plombe 4711"));
+    assert_eq!(row.pruefschritt_code.as_deref(), Some("A07"));
+    assert_eq!(
+        announced(&pool, mako_events::sperr::AUSGEFUEHRT, id).await,
+        1
+    );
+
+    for (completed_at, status) in [
+        (Some(at), OrderStatus::Executed),
+        (None, OrderStatus::Failed),
+    ] {
+        let theirs = order(Some(prozess()));
+        let id = feldauftrag(&pool, &theirs).await;
+        assert_eq!(melden(&theirs, completed_at).await, pg::Vermerkt::Neu);
+        let row = stand(&pool, id).await;
+        assert_eq!((row.status, row.executed_at), (status, completed_at));
+        assert!(row.iftsta_dispatched_at.is_some(), "nothing is owed here");
+    }
+}
+
+/// A report makod refused for good is corrected at makod directly. The order
+/// takes over what the Lieferant was told and waits for nothing: kept on the
+/// refused report, it counts as overdue for ever.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_correction_at_makod_settles_a_report_it_refused() {
+    let (pool, _pg) = setup().await;
+    let at = time::macros::datetime!(2026-12-01 09:00 UTC);
+    for (completed_at, status, ce_type) in [
+        (
+            Some(at),
+            OrderStatus::Executed,
+            mako_events::sperr::AUSGEFUEHRT,
+        ),
+        (
+            None,
+            OrderStatus::Failed,
+            mako_events::sperr::FEHLGESCHLAGEN,
+        ),
+    ] {
+        let req = order(Some(prozess()));
+        let process: Uuid = req.process_id.as_deref().unwrap().parse().unwrap();
+        let id = feldauftrag(&pool, &req).await;
+        pg::report_outcome(&pool, id, TENANT, &executed())
+            .await
+            .unwrap();
+        let vorher = announced(&pool, ce_type, id).await;
+        assert_eq!(
+            pg::record_meldung(&pool, TENANT, process, completed_at)
+                .await
+                .unwrap(),
+            pg::Vermerkt::Neu
+        );
+        let row = stand(&pool, id).await;
+        assert_eq!((row.status, row.executed_at), (status, completed_at));
+        assert!(row.iftsta_dispatched_at.is_some());
+        assert_eq!(row.schritt, None, "nothing waits any more");
+        assert_eq!(announced(&pool, ce_type, id).await, vorher + 1);
+        assert_eq!(
+            pg::record_meldung(&pool, TENANT, process, None)
+                .await
+                .unwrap(),
+            pg::Vermerkt::Bekannt,
+            "settled once"
+        );
+        assert_eq!(stand(&pool, id).await.status, status);
+    }
+}
+
+/// makod refuses an act dated before the order it carries out, so the report
+/// is refused here while it can still be corrected.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn an_execution_before_the_order_is_refused_and_records_nothing() {
+    let (pool, _pg) = setup().await;
+    let beauftragt_at = time::macros::datetime!(2026-08-10 08:00 UTC);
+    let mut req = order(Some(prozess()));
+    req.beauftragt_at = Some(beauftragt_at);
+    let id = feldauftrag(&pool, &req).await;
+    let am = |at| pg::Outcome::Executed {
+        at,
+        note: None,
+        pruefschritt_code: Some("A07"),
+    };
+    assert_eq!(
+        pg::report_outcome(
+            &pool,
+            id,
+            TENANT,
+            &am(beauftragt_at - time::Duration::MINUTE)
+        )
+        .await
+        .unwrap(),
+        pg::Reported::VorDemAuftrag { beauftragt_at }
+    );
+    let row = stand(&pool, id).await;
+    assert_eq!(row.status, OrderStatus::Pending);
+    assert_eq!(row.beauftragt_at, Some(beauftragt_at));
+    assert_eq!(
+        announced(&pool, mako_events::sperr::AUSGEFUEHRT, id).await,
+        0
+    );
+    assert!(matches!(
+        pg::report_outcome(&pool, id, TENANT, &am(beauftragt_at))
+            .await
+            .unwrap(),
+        pg::Reported::Recorded { .. }
+    ));
+}
+
+/// A withdrawal confirmed to the Lieferant while the outcome had not reached
+/// makod ends the order: makod takes no outcome for it any more. An execution
+/// is kept beside the withdrawal and announced for a person.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_withdrawal_overtakes_an_outcome_makod_has_not_taken() {
+    let (pool, _pg) = setup().await;
+    let eingang = time::macros::datetime!(2026-12-01 09:00 UTC);
+    let gescheitert = || pg::Outcome::Failed {
+        reason: "Zutritt verweigert",
+        pruefschritt_code: Some("A04"),
+        endgueltig: true,
+        msb_refused: false,
+        responsible: None,
+        bisherige_versuche: None,
+    };
+    // Whether the outcome reached makod, and whether it is an execution.
+    for (zugestellt, ausgefuehrt) in [(false, true), (false, false), (true, false)] {
+        let req = order(Some(prozess()));
+        let process: Uuid = req.process_id.as_deref().unwrap().parse().unwrap();
+        let id = feldauftrag(&pool, &req).await;
+        pg::record_stornierung(&pool, TENANT, process, eingang)
+            .await
+            .unwrap();
+        let outcome = if ausgefuehrt {
+            executed()
+        } else {
+            gescheitert()
+        };
+        pg::report_outcome(&pool, id, TENANT, &outcome)
+            .await
+            .unwrap();
+        if zugestellt {
+            pg::record_meldung(&pool, TENANT, process, None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            pg::record_stornierungsantwort(
+                &pool,
+                TENANT,
+                process,
+                true,
+                Some("A03"),
+                eingang + time::Duration::HOUR
+            )
+            .await
+            .unwrap(),
+            pg::Vermerkt::Neu
+        );
+        let row = stand(&pool, id).await;
+        let nach_storno = i64::from(ausgefuehrt);
+        assert_eq!(row.executed_at.is_some(), ausgefuehrt);
+        assert_eq!(
+            announced(&pool, mako_events::sperr::AUSFUEHRUNG_NACH_STORNO, id).await,
+            nach_storno
+        );
+        if zugestellt {
+            assert_eq!(row.status, OrderStatus::Failed, "the Lieferant has it");
+        } else {
+            assert_eq!(row.status, OrderStatus::Cancelled);
+            assert_eq!(row.schritt, None, "no report is owed");
+            assert_eq!(announced(&pool, mako_events::sperr::STORNIERT, id).await, 1);
+        }
+    }
+}
+
+/// The Lieferant's order is not an operator's to withdraw: withdrawn here
+/// alone, it leaves the Lieferant's process waiting.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn the_lieferants_order_is_not_cancelled_by_an_operator() {
+    let (pool, _pg) = setup().await;
+    let id = feldauftrag(&pool, &order(Some(prozess()))).await;
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(
+        pg::cancel_order_pg(&mut conn, id, TENANT).await.unwrap(),
+        pg::Cancelled::MarktAuftrag
+    ));
+    assert_eq!(stand(&pool, id).await.status, OrderStatus::Pending);
+}
+
+/// The queue is worked from the top: what is due first, whatever step it waits
+/// for, and an order that is over last. Sorted by the execution date instead, an
+/// answer due tomorrow stands below a visit due next week.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn the_queue_puts_the_earliest_next_step_first() {
+    use processd::sperr::model::Schritt;
+    let (pool, _pg) = setup().await;
+
+    let mut fern = order(Some(prozess()));
+    fern.ausfuehrung_am = Some(date!(2099 - 01 - 05));
+    let feld = feldauftrag(&pool, &fern).await;
+    let unbeantwortet = pg::create_order_pg(&pool, TENANT, &fern_neu())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut gestoppt = fern_neu();
+    gestoppt.malo_id = "41203768152".to_owned();
+    let storno = feldauftrag(&pool, &gestoppt).await;
+    pg::record_stornierung(
+        &pool,
+        TENANT,
+        gestoppt.process_id.as_deref().unwrap().parse().unwrap(),
+        // Before the unanswered order arrived, so its answer is due earlier.
+        time::OffsetDateTime::now_utc() - time::Duration::days(14),
+    )
+    .await
+    .unwrap();
+    // An Entsperrauftrag names no day, so it follows what does.
+    let mut ohne_tag = order(Some(prozess()));
+    ohne_tag.order_type = OrderType::Entsperrung;
+    ohne_tag.ausfuehrung_am = None;
+    ohne_tag.arbeitszeit = Some(Arbeitszeit::Innerhalb);
+    let entsperrung = feldauftrag(&pool, &ohne_tag).await;
+    let eigener = pg::create_order_pg(&pool, TENANT, &order(None))
+        .await
+        .unwrap()
+        .unwrap();
+    pg::report_outcome(
+        &pool,
+        eigener,
+        TENANT,
+        &pg::Outcome::Executed {
+            at: time::OffsetDateTime::now_utc(),
+            note: None,
+            pruefschritt_code: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let alle = liste(&pool, TENANT, &pg::Auswahl::default()).await.unwrap();
+    let reihe: Vec<_> = alle.iter().map(|o| (o.id.clone(), o.schritt)).collect();
+    assert_eq!(
+        reihe,
+        [
+            (storno.to_string(), Some(Schritt::Stornierung)),
+            (unbeantwortet.to_string(), Some(Schritt::Antwort)),
+            (feld.to_string(), Some(Schritt::Ausfuehrung)),
+            (entsperrung.to_string(), Some(Schritt::Ausfuehrung)),
+            (eigener.to_string(), None),
+        ]
+    );
+    // A Frist stated as a day runs to its end in Berlin.
+    let visit = &alle[2];
+    assert_eq!(
+        visit.schritt_faellig_at.map(mako_fristen::berlin_date),
+        visit.ausfuehrung_faellig_am
+    );
+    assert_eq!(
+        visit
+            .schritt_faellig_at
+            .map(|t| mako_fristen::berlin_date(t + time::Duration::seconds(1))),
+        visit.ausfuehrung_faellig_am.and_then(time::Date::next_day)
+    );
+    assert_eq!(alle[1].schritt_faellig_at, alle[1].antwort_faellig_at);
+
+    // One step at a time, and a page says when it is not everything.
+    let nur = |schritt| pg::Auswahl {
+        schritt: Some(schritt),
+        ..Default::default()
+    };
+    let antwort = liste(&pool, TENANT, &nur(Schritt::Antwort)).await.unwrap();
+    assert_eq!(antwort.len(), 1);
+    let seite = pg::list_orders_pg(&pool, TENANT, &nur(Schritt::Ausfuehrung), 1)
+        .await
+        .unwrap();
+    assert!(seite.saturated && seite.orders.len() == 1);
+    let seite = pg::list_orders_pg(&pool, TENANT, &nur(Schritt::Ausfuehrung), 2)
+        .await
+        .unwrap();
+    assert!(!seite.saturated && seite.orders.len() == 2);
+}
+
+/// An order of its own process whose visit is far off.
+fn fern_neu() -> pg::CreateOrderRequest {
+    let mut o = order(Some(prozess()));
+    o.ausfuehrung_am = Some(date!(2099 - 01 - 05));
+    o
 }

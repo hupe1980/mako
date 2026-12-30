@@ -151,6 +151,7 @@ impl MetricVec {
 /// | [`formatbedingung_finding`] | `makod_formatbedingung_findings_total` | `message_type`, `bedingung` |
 /// | [`outbox_delivery_attempted`] | `makod_outbox_delivery_attempts_total` | `result` |
 /// | [`deadline_fired`] | `makod_deadline_fired_total` | `family` |
+/// | [`deadline_dispatch_failed`] | `makod_deadline_dispatch_failed_total` | `workflow` |
 /// | [`dead_letter_recorded`] | `makod_dead_letter_recorded_total` | `reason` |
 /// | [`delivery_window_missed`] | `makod_delivery_window_missed_total` | `label` |
 ///
@@ -167,6 +168,7 @@ impl MetricVec {
 /// [`formatbedingung_finding`]: EngineMetrics::formatbedingung_finding
 /// [`outbox_delivery_attempted`]: EngineMetrics::outbox_delivery_attempted
 /// [`deadline_fired`]: EngineMetrics::deadline_fired
+/// [`deadline_dispatch_failed`]: EngineMetrics::deadline_dispatch_failed
 /// [`dead_letter_recorded`]: EngineMetrics::dead_letter_recorded
 /// [`delivery_window_missed`]: EngineMetrics::delivery_window_missed
 pub struct EngineMetrics {
@@ -210,6 +212,10 @@ pub struct EngineMetrics {
     /// - `result`: `"dispatched"`, `"skipped"`, or `"error"`
     inbound_received: MetricVec,
 
+    /// `makod_deadline_dispatch_failed_total{workflow}` — a fired deadline its
+    /// workflow could not decide. It stays registered and is asked again.
+    deadline_dispatch_failed: MetricVec,
+
     /// `makod_delivery_window_missed_total{label}` — incremented when an
     /// APERAK or CONTRL delivery window comes due while still registered.
     ///
@@ -238,6 +244,7 @@ impl EngineMetrics {
             deadline_fired: MetricVec::default(),
             dead_letter_recorded: MetricVec::default(),
             inbound_received: MetricVec::default(),
+            deadline_dispatch_failed: MetricVec::default(),
             delivery_window_missed: MetricVec::default(),
         }
     }
@@ -334,6 +341,11 @@ impl EngineMetrics {
         self.dead_letter_recorded.increment(reason);
     }
 
+    /// Increment `makod_deadline_dispatch_failed_total{workflow=<workflow>}`.
+    pub fn deadline_dispatch_failed(&self, workflow: &str) {
+        self.deadline_dispatch_failed.increment(workflow);
+    }
+
     /// Increment `makod_delivery_window_missed_total{label=<label>}`.
     ///
     /// Call in the deadline scheduler when a delivery window comes due **while
@@ -376,6 +388,7 @@ impl EngineMetrics {
             deadline_fired: self.deadline_fired.snapshot(),
             dead_letter_recorded: self.dead_letter_recorded.snapshot(),
             inbound_received: self.inbound_received.snapshot(),
+            deadline_dispatch_failed: self.deadline_dispatch_failed.snapshot(),
             delivery_window_missed: self.delivery_window_missed.snapshot(),
         }
     }
@@ -414,6 +427,8 @@ pub struct MetricsSnapshot {
     pub dead_letter_recorded: Vec<(Box<str>, u64)>,
     /// `("pid,result", count)` pairs for `makod_inbound_messages_total`.
     pub inbound_received: Vec<(Box<str>, u64)>,
+    /// `(workflow, count)` pairs for `makod_deadline_dispatch_failed_total`.
+    pub deadline_dispatch_failed: Vec<(Box<str>, u64)>,
     /// `(label, count)` pairs for `makod_delivery_window_missed_total`.
     pub delivery_window_missed: Vec<(Box<str>, u64)>,
 }
@@ -499,6 +514,14 @@ impl MetricsSnapshot {
              by PID and outcome.",
             &["pid", "result"],
             &self.inbound_received,
+        );
+        Self::write_counter_vec(
+            &mut out,
+            "makod_deadline_dispatch_failed_total",
+            "Fired deadlines whose workflow could not decide them. The deadline stays \
+             registered and is asked again. Alert when this counter rises.",
+            &["workflow"],
+            &self.deadline_dispatch_failed,
         );
         Self::write_counter_vec(
             &mut out,

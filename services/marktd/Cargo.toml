@@ -20,6 +20,7 @@ name = "marktd"
 path = "src/lib.rs"
 
 [dependencies]
+mako-mabis    = { workspace = true }
 edi-energy = { workspace = true }
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
@@ -73,7 +74,6 @@ mako-gpke     = { workspace = true }
 mako-geli-gas = { workspace = true }
 # A 55071 / 55072 reaches the store as the outbox entry its workflow writes,
 # and the NB's `E_0622` walk is held against what the store then answers.
-mako-mabis    = { workspace = true }
 mako-pruefung = { workspace = true, features = ["role-nb"] }
 
 [lints]

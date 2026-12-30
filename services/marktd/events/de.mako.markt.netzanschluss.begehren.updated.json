@@ -1,0 +1,39 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "begehren_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "nb_mp_id": {
+      "type": "string"
+    },
+    "referenz": {
+      "type": "string"
+    },
+    "klasse": {
+      "type": "string",
+      "description": "`kleine_anlage`, `solar_bis_100_kw`, `anlage` or `ohne_eeg`."
+    },
+    "eingang_am": {
+      "type": "string",
+      "format": "date"
+    },
+    "anlass": {
+      "type": "string",
+      "description": "`erfasst`, the event recorded, or the answer sent."
+    }
+  },
+  "required": [
+    "begehren_id",
+    "nb_mp_id",
+    "referenz",
+    "klasse",
+    "eingang_am",
+    "anlass"
+  ],
+  "title": "GridConnectionUpdated",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.netzanschluss.begehren.updated.json"
+}

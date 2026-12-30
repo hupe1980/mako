@@ -293,7 +293,8 @@ export interface EdmdTools {
          */
         id: string;
         /**
-         * The last attempt's failure.
+         * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+         * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
          */
         last_error?: string | null;
         /**
@@ -459,7 +460,7 @@ export interface Messwert {
    */
   dtm_to: Instant;
   /**
-   * The quantity in the Sparte's billing unit (kWh; m³ for water).
+   * The quantity in the unit its OBIS-Kennzahl counts: kWh for energy, kvarh for reactive energy, m³ for water and for a gas volume.
    */
   quantity_kwh: Decimal;
   /**
@@ -551,4 +552,4 @@ export interface TotalEstimate1 {
 export const edmdUntyped = ["get_annual_forecast","get_billing_period","get_device_history","get_gas_quality","get_imbalance","get_policy","get_quality_assessments","get_summenzeitreihe","list_reading_orders","trigger_jahresablesung","trigger_substitution","validate_timeseries"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const edmdOberflaeche: Record<string, string> = {"get_correction_history":"d7416ed5","get_coverage":"fa510e18","get_quality_warnings":"a2044016","get_timeseries":"3ae64296","list_overdue_reading_orders":"42cd50df","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c"};
+export const edmdOberflaeche: Record<string, string> = {"get_correction_history":"d7416ed5","get_coverage":"fa510e18","get_quality_warnings":"a2044016","get_timeseries":"40060efa","list_overdue_reading_orders":"42cd50df","list_webhook_deliveries":"8eb9690d","list_webhook_endpoints":"834d761c"};

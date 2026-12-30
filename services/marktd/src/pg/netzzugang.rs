@@ -224,31 +224,6 @@ impl PgNetzzugangRepository {
     /// When `expected_version` is supplied the update only proceeds if it
     /// matches the stored version ([`MdmError::VersionConflict`] otherwise).
     /// Returns the updated record when it existed.
-    pub async fn set_status(
-        &self,
-        tenant: &str,
-        id: Uuid,
-        status: NetzzugangStatus,
-        platform_ref: Option<String>,
-        expected_version: Option<i64>,
-    ) -> Result<Option<NetzzugangAntragRow>, MdmError> {
-        let mut conn = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| MdmError::Internal(e.to_string()))?;
-        Self::set_status_tx(
-            &mut conn,
-            tenant,
-            id,
-            status,
-            platform_ref,
-            expected_version,
-        )
-        .await
-    }
-
-    /// [`Self::set_status`] on the caller's transaction.
     pub async fn set_status_tx(
         conn: &mut sqlx::PgConnection,
         tenant: &str,

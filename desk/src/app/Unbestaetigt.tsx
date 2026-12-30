@@ -16,6 +16,8 @@ const ENTSCHEIDUNGEN = [
   "pruefposten/",
   "buchung/",
   "gehalten/",
+  "sperrauftrag/",
+  "feldauftrag/",
 ];
 
 /** The journal describes the case. It cannot tie a transition to this request's key. */

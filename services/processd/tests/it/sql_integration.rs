@@ -19,7 +19,7 @@ async fn approval_queue_enqueue_list_approve() {
         process_id,
         55001,
         Some("12345678989".to_owned()),
-        "test E_0624 event".to_owned(),
+        processd::freigabe::ApprovalReasonCode::AcceptHeld.into(),
         now + time::Duration::minutes(45),
         mako_service::oidc::demo::TENANT.to_owned(),
         "test-regel",
@@ -175,7 +175,7 @@ async fn held_esa_documents_have_independent_decisions_on_one_subscription() {
             process,
             pid,
             None,
-            "review".into(),
+            processd::freigabe::ApprovalReasonCode::AcceptHeld.into(),
             now + time::Duration::days(1),
             tenant.into(),
             "esa-module",
@@ -240,7 +240,7 @@ async fn approval_queue_lists_by_expires_at_and_keeps_its_ebd() {
             Uuid::new_v4(),
             55_001,
             Some("51238696012".to_owned()),
-            format!("expires in {hours} h"),
+            processd::freigabe::ApprovalReasonCode::AcceptHeld.into(),
             now + time::Duration::hours(hours),
             tenant.to_owned(),
             "test-regel",
@@ -292,29 +292,75 @@ async fn approval_queue_lists_by_expires_at_and_keeps_its_ebd() {
                 process_id: Some(lf.process_id),
                 ..Default::default()
             },
+            None,
             50,
-            0,
         )
         .await
         .expect("list by process");
-    assert_eq!(one.iter().map(|e| e.id).collect::<Vec<_>>(), vec![lf.id]);
-    // Paging continues where the page ended, in the same order.
+    assert_eq!(one.gesamt, 1);
+    assert_eq!(
+        one.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![lf.id]
+    );
+    // Paging continues where the page ended, in the same order, and every page
+    // states how many wait in all: a count of the page would read 2 of 3.
+    let pending = processd::pg::approval::QueueFilter {
+        status: Some(QueueStatus::Pending),
+        ..Default::default()
+    };
+    let first = queue
+        .list_page(tenant, &pending, None, 2)
+        .await
+        .expect("first page");
+    assert_eq!((first.entries.len(), first.gesamt), (2, 3));
     let second = queue
-        .list_page(
-            tenant,
-            &processd::pg::approval::QueueFilter {
-                status: Some(QueueStatus::Pending),
-                ..Default::default()
-            },
-            2,
-            2,
-        )
+        .list_page(tenant, &pending, first.weiter, 2)
         .await
         .expect("second page");
     assert_eq!(
-        second.iter().map(|e| e.id).collect::<Vec<_>>(),
+        second.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
         vec![late.id]
     );
+    assert_eq!((second.gesamt, second.weiter), (3, None));
+
+    // Decided entries stay in the table, so the unfiltered read of a caller
+    // answers what waits: `Pending` is the default, and a status is asked for.
+    queue
+        .claim(early.id, tenant, QueueStatus::Rejected, "test", None)
+        .await
+        .expect("claim")
+        .expect("was pending");
+    let waiting = processd::freigabe::list_queue(&queue, tenant, &Default::default())
+        .await
+        .expect("default page");
+    assert_eq!(
+        waiting.freigaben.iter().map(|f| &f.id).collect::<Vec<_>>(),
+        vec![&lf.id.to_string(), &late.id.to_string()]
+    );
+    let rejected = processd::freigabe::list_queue(
+        &queue,
+        tenant,
+        &processd::freigabe::ListQueueParams {
+            status: Some("Rejected".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("rejected page");
+    assert_eq!(rejected.gesamt, 1);
+    assert!(matches!(
+        processd::freigabe::list_queue(
+            &queue,
+            tenant,
+            &processd::freigabe::ListQueueParams {
+                nach: Some("no cursor".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+        Err(processd::freigabe::ListQueueError::Invalid("nach"))
+    ));
+    queue.unclaim(early.id, tenant).await.expect("unclaim");
 
     let stored = queue
         .find_by_id(early.id, tenant)
@@ -1306,7 +1352,7 @@ async fn joint_tranche_approval_is_refused_in_preview_and_execution_without_clai
         Uuid::new_v4(),
         55_077,
         Some("51238696012".into()),
-        "tranche_notice_roster".into(),
+        processd::freigabe::ApprovalReasonCode::TrancheNoticeRoster.into(),
         time::OffsetDateTime::now_utc() + time::Duration::hours(2),
         demo::TENANT.into(),
         "nb-module",
@@ -1342,7 +1388,7 @@ async fn joint_tranche_approval_is_refused_in_preview_and_execution_without_clai
         id: "reader",
         name: "Reader",
         sub: "reader",
-        roles: &[],
+        roles: &["MSB"],
     });
     let mcp = Endpoint::serve(app.clone(), "/mcp").await;
     let read = async |tool: &str, args: serde_json::Value| {
@@ -1377,15 +1423,19 @@ async fn joint_tranche_approval_is_refused_in_preview_and_execution_without_clai
             .post(format!("{base}/api/v1/queue/{}/{action}", entry.id))
             .bearer_auth(token)
     };
-    assert_eq!(
-        decide("approve", &reader)
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
+    // The reader decides MSB entries; this answer is the NB's.
+    for action in ["approve", "reject"] {
+        assert_eq!(
+            decide(action, &reader)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{action}"
+        );
+    }
     let refused = decide("approve", &operator)
         .json(&serde_json::json!({}))
         .send()
@@ -1516,7 +1566,7 @@ async fn a_refused_agent_proposal_is_not_approvable_unchanged_over_rest() {
         Uuid::new_v4(),
         55_001,
         Some("51238696012".to_owned()),
-        "held by an agent's proposal".to_owned(),
+        processd::freigabe::ApprovalReasonCode::AcceptHeld.into(),
         time::OffsetDateTime::now_utc() + time::Duration::hours(2),
         tenant.to_owned(),
         "test-regel",
@@ -1609,7 +1659,7 @@ async fn an_approval_stores_the_fingerprint_of_what_it_sent() {
         Uuid::new_v4(),
         55_001,
         Some("51238696012".to_owned()),
-        "held for a person".to_owned(),
+        processd::freigabe::ApprovalReasonCode::AcceptHeld.into(),
         time::OffsetDateTime::now_utc() + time::Duration::hours(2),
         tenant.to_owned(),
         "test-regel",
@@ -1755,7 +1805,7 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
         parent,
         55001,
         Some("51238696012".into()),
-        "held Wechsel".into(),
+        processd::freigabe::ApprovalReasonCode::AcceptHeld.into(),
         time::OffsetDateTime::now_utc() + time::Duration::hours(1),
         tenant.into(),
         "test-rule",
@@ -1998,7 +2048,7 @@ async fn a_resent_decision_dispatches_once() {
         Uuid::new_v4(),
         55_001,
         Some("51238696012".to_owned()),
-        "held for a person".to_owned(),
+        processd::freigabe::ApprovalReasonCode::AcceptHeld.into(),
         time::OffsetDateTime::now_utc() + time::Duration::hours(2),
         mako_service::oidc::demo::TENANT.to_owned(),
         "test-regel",
@@ -2163,7 +2213,7 @@ async fn commercial_quotes_keep_the_request_receipt_and_prepare_only_the_address
         } else {
             "RFQ-B"
         };
-        assert!(row.reason.contains(doc));
+        assert_eq!(row.grund.params["document"], doc);
         let reject = row.reject_command.as_deref().expect("35002 can be refused");
         let refusal = format!("UNH+1+IFTSTA:D:18A:UN:2.1'RFF+AAV:{doc}'UNT+3+1'");
         let answer = OperatorAnswer {

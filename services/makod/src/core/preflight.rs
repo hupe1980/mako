@@ -103,6 +103,9 @@ pub struct PreflightInput<'a> {
     pub allow_unauthenticated_webdienste_client: bool,
     /// Whether `--webdienste-signing-key-pem` is configured.
     pub webdienste_signing_key: bool,
+    /// `--webdienste-signer-ca`: the SM-PKI root and Sub-CAs an inbound content
+    /// signature must be issued under.
+    pub webdienste_signer_ca: Option<&'a std::path::Path>,
     /// `--allow-no-as4-signing`.
     pub allow_no_as4_signing: bool,
     /// `--edifact-outbox-webhook-url`.
@@ -158,6 +161,9 @@ pub struct Preflight {
     /// Verzeichnisdienst records are verified.
     pub verzeichnisdienst_signers:
         HashMap<String, Vec<energy_api::transport::jws::RecordVerifyingKey>>,
+    /// The CAs an inbound API-Webdienste signature is checked against — `None`
+    /// when the port is not served.
+    pub webdienste_signers: Option<crate::transport::sm_pki::SignerTrust>,
     /// Parsed named API keys.
     pub auth_keys: Vec<NamedKey>,
     /// Cedar policy text supplied by the operator.
@@ -242,7 +248,7 @@ pub fn pruefe(input: &PreflightInput<'_>) -> Result<Preflight, Vec<Befund>> {
             "--auth-key / MAKOD_AUTH_KEYS or --oidc-issuer / MAKOD_OIDC_ISSUER is \
              required when --http-addr or --api-webdienste-addr is set.\n\
              These ports perform privileged operations (submitting commands, \
-             triggering migrations, API-Webdienste requests) and must not be \
+             API-Webdienste requests) and must not be \
              exposed unauthenticated.\n\
              Provide at least one named API key with --auth-key NAME=TOKEN \
              (e.g. --auth-key erp-prod=$(openssl rand -hex 32)), or configure \
@@ -373,6 +379,31 @@ pub fn pruefe(input: &PreflightInput<'_>) -> Result<Preflight, Vec<Befund>> {
     if let Some(text) = input.cedar_policies.as_deref()
         && let Ok(set) = text.parse::<cedar_policy::PolicySet>()
     {
+        // `[authz] act_on_behalf` writes grants of its own into the set; they
+        // are no operator policy.
+        let own: std::collections::HashSet<String> =
+            crate::cedar_authz::with_act_on_behalf(None, input.act_on_behalf)
+                .and_then(|text| text.parse::<cedar_policy::PolicySet>().ok())
+                .map(|set| set.policies().map(ToString::to_string).collect())
+                .unwrap_or_default();
+        // Beside the baseline a `permit` restricts nobody: the policy set reads
+        // as least privilege and every authenticated caller is admin.
+        if input.cedar_permit_all
+            && set.policies().any(|p| {
+                p.effect() == cedar_policy::Effect::Permit
+                    && !grants_act_on_behalf(&p.action_constraint())
+                    && !own.contains(&p.to_string())
+            })
+        {
+            out.push(zugriff(
+                "authz.permit_all",
+                "authz.permit_all is set beside a policy directory that grants permissions. \
+                 The baseline allows every authenticated caller everything, so those grants \
+                 restrict nobody; drop permit_all (--cedar-permit-all) to put them in force. \
+                 Only `forbid` policies narrow the baseline."
+                    .to_owned(),
+            ));
+        }
         for policy in set.policies() {
             if policy.effect() == cedar_policy::Effect::Permit
                 && grants_act_on_behalf(&policy.action_constraint())
@@ -720,6 +751,41 @@ pub fn pruefe(input: &PreflightInput<'_>) -> Result<Preflight, Vec<Befund>> {
         }
     }
 
+    // ── Inbound content signatures ───────────────────────────────────────────
+    //
+    // A request carries its signer's leaf alone, and a signature that verifies
+    // under a certificate anyone may have made proves nothing about its sender.
+    let webdienste_signers = if input.webdienste_enabled {
+        let loaded = input
+            .webdienste_signer_ca
+            .ok_or_else(|| {
+                "--api-webdienste-addr is set without --webdienste-signer-ca \
+                 (webdienste.signer_ca_pem_file): name the SM-PKI root and the Sub-CAs that \
+                 issue EMT.API signature certificates, or any self-made certificate signs an \
+                 inbound order"
+                    .to_owned()
+            })
+            .and_then(|path| {
+                std::fs::read_to_string(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|pem| crate::transport::sm_pki::SignerTrust::from_pem(&pem))
+                    .map_err(|e| format!("--webdienste-signer-ca {}: {e}", path.display()))
+            });
+        match loaded {
+            Ok(trust) => Some(trust),
+            Err(e) => {
+                out.push(
+                    Befund::blockiert("webdienste.signer_ca_pem_file", e)
+                        .bereich(Bereich::Zertifikate)
+                        .quelle("Regelungen zum Übertragungsweg für API-Webdienste 1.2, Kap. 3.3"),
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let previous = match (input.erp_previous_secret, input.erp_previous_until) {
         (None, None) => None,
         (Some(secret), Some(raw)) => {
@@ -806,6 +872,7 @@ pub fn pruefe(input: &PreflightInput<'_>) -> Result<Preflight, Vec<Befund>> {
             maloid_partners,
             verzeichnisdienst_url,
             verzeichnisdienst_signers,
+            webdienste_signers,
             auth_keys,
             cedar_policies: input.cedar_policies.clone(),
             cedar_default_policy,
@@ -905,6 +972,7 @@ mod tests {
             webdienste_client_identity: false,
             allow_unauthenticated_webdienste_client: true,
             webdienste_signing_key: false,
+            webdienste_signer_ca: None,
             allow_no_as4_signing: true,
             edifact_outbox_webhook_url: None,
             erp_webhook_secret: Some("outbound"),
@@ -1390,6 +1458,26 @@ mod tests {
         preflight(&signed).expect("a configured signing key is startable");
     }
 
+    /// The API-Webdienste port is served only with the CAs its callers'
+    /// signatures are checked against.
+    #[test]
+    fn an_api_webdienste_port_without_its_signer_cas_is_rejected() {
+        let pki = EmtApiPki::new();
+        let keys = vec!["erp=token".to_owned()];
+        let input = |ca| PreflightInput {
+            auth_keys: &keys,
+            webdienste_enabled: true,
+            webdienste_signer_ca: ca,
+            ..base()
+        };
+        let err = rejection(&input(None));
+        assert!(err.contains("webdienste.signer_ca_pem_file"), "{err}");
+        let err = rejection(&input(Some(std::path::Path::new("/nonexistent/ca.pem"))));
+        assert!(err.contains("/nonexistent/ca.pem"), "{err}");
+        let checked = preflight(&input(Some(&pki.anchor))).expect("the root is startable");
+        assert!(checked.webdienste_signers.is_some());
+    }
+
     #[test]
     fn an_unparseable_cedar_policy_is_rejected() {
         let keys = vec!["erp=token".to_owned()];
@@ -1487,6 +1575,40 @@ mod tests {
             err.contains("--cedar-policy-dir"),
             "the refusal must name what to configure: {err}"
         );
+    }
+
+    /// Grants beside the permit-all baseline restrict nobody, so the pair is
+    /// refused; a `forbid`, which does narrow it, is not.
+    #[test]
+    fn grants_beside_the_permit_all_baseline_are_a_blocking_finding() {
+        let keys = vec!["erp=token".to_owned()];
+        let input = |policies: &str| PreflightInput {
+            auth_keys: &keys,
+            cedar_permit_all: true,
+            cedar_policies: Some(policies.to_owned()),
+            ..base()
+        };
+        let err = rejection(&input(include_str!("../cedar/conservative.cedar")));
+        assert!(err.contains("authz.permit_all"), "{err}");
+        preflight(&input(
+            "forbid(principal, action == MaKo::Action::\"IngestEdifact\", resource);",
+        ))
+        .expect("a forbid narrows the baseline");
+
+        // The grants `act_on_behalf` writes are not the operator's.
+        let relays = ["erp".to_owned()];
+        let relayed = |operator: Option<String>| PreflightInput {
+            auth_keys: &keys,
+            cedar_permit_all: true,
+            cedar_policies: crate::cedar_authz::with_act_on_behalf(operator, &relays),
+            act_on_behalf: &relays,
+            ..base()
+        };
+        preflight(&relayed(None)).expect("act_on_behalf beside the baseline");
+        let err = rejection(&relayed(Some(
+            include_str!("../cedar/conservative.cedar").to_owned(),
+        )));
+        assert!(err.contains("authz.permit_all"), "{err}");
     }
 
     /// ActOnBehalf granted by a policy whose principal is unconstrained —

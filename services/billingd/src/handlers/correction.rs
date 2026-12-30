@@ -214,6 +214,7 @@ impl Cancellation {
                 rated_charges,
                 tenant: &cfg.tenant,
                 malo_id: &original.malo_id,
+                vertrags_nr: original.vertrags_nr.as_deref(),
                 lf_mp_id: &original.lf_mp_id,
                 product_code: &original.product_code,
                 category: &original.category,

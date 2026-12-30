@@ -19,10 +19,16 @@
       "$ref": "#/$defs/AddressedMalo"
     },
     {
+      "$ref": "#/$defs/IncomingSupplyOrder"
+    },
+    {
       "$ref": "#/$defs/Announcement"
     },
     {
       "$ref": "#/$defs/IncomingDeviceOrder"
+    },
+    {
+      "$ref": "#/$defs/MeteringWork"
     },
     {
       "$ref": "#/$defs/ReadingOrder"
@@ -449,6 +455,20 @@
             "string",
             "null"
           ]
+        },
+        "completed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "When an `executed` Sperrung or Entsperrung was done."
+        },
+        "msb_mp_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The MSB an executed Sperrung or Entsperrung was reported to beside the\nLF. Absent on an `executed` outcome, no MSB was told."
         }
       },
       "required": [
@@ -555,6 +575,145 @@
         }
       ],
       "description": "Direction from the perspective of the local party."
+    },
+    "IncomingSupplyOrder": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "own_role": {
+          "type": "string"
+        },
+        "own_mp_id": {
+          "type": "string"
+        },
+        "partner_mp_id": {
+          "type": "string"
+        },
+        "answer_context": {
+          "type": "string"
+        },
+        "market_reference": {
+          "$ref": "#/$defs/MarketReference"
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "document_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`DTM+137`, when the LF issued the order: nothing done for it lies\nbefore this instant.",
+          "format": "date-time"
+        },
+        "ausfuehrung_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`DTM+203`, the fixed Sperrtermin.",
+          "format": "date-time"
+        },
+        "fruehestens_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`DTM+469`, the earliest Sperrtermin.",
+          "format": "date-time"
+        },
+        "arbeitszeit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermittedHours"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`IMD` `Z53` / `Z54`, the hours an Entsperrung may be carried out in."
+        },
+        "treffpunkt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MeetingPoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`NAD+Z24`, where the NB meets the LF's Beauftragter."
+        },
+        "hinweis": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`FTX+ACB`, the LF's remark."
+        }
+      },
+      "required": [
+        "pid",
+        "sparte",
+        "own_role",
+        "own_mp_id",
+        "partner_mp_id",
+        "answer_context",
+        "market_reference",
+        "malo_id"
+      ],
+      "description": "The LF's Sperr- or Entsperrauftrag at the NB, with what it asks of the\nfield work (ORDERS AHB 1.1b Kap. 4.3)."
+    },
+    "PermittedHours": {
+      "type": "string",
+      "enum": [
+        "working_hours",
+        "including_outside_working_hours"
+      ]
+    },
+    "MeetingPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hinweis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strasse": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plz": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "land": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "Announcement": {
       "type": "object",
@@ -705,6 +864,116 @@
         "naechstmoeglicher_termin",
         "beauftragung"
       ]
+    },
+    "MeteringWork": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "own_role": {
+          "type": "string"
+        },
+        "own_mp_id": {
+          "type": "string"
+        },
+        "partner_mp_id": {
+          "type": "string",
+          "description": "The NB or LF that ordered."
+        },
+        "answer_context": {
+          "type": "string"
+        },
+        "document_number": {
+          "type": "string",
+          "description": "The Auftrag's `BGM` DE 1004."
+        },
+        "market_reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketReference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "From the answer on: the 17011 does not say in which Marktrolle its\nsender ordered, the MSB states it when it answers."
+        },
+        "melo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "produkte": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`SG29 PIA+5` — the ordered Produkt-Codes."
+        },
+        "fruehestens_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "First day of the ordered period.",
+          "format": "date"
+        },
+        "spaetestens_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Last day of the ordered period.",
+          "format": "date"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`rejected`, `executed` or `failed`."
+        },
+        "besuch_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The day of the visit the outcome rests on.",
+          "format": "date"
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "sparte",
+        "own_role",
+        "own_mp_id",
+        "partner_mp_id",
+        "answer_context",
+        "document_number",
+        "melo_id",
+        "produkte"
+      ],
+      "description": "The MSB's Auftrag Änderung der Technik (ORDERS 17011): what is to be done\nat which Messlokation in which period, and what came of it."
     },
     "ReadingOrder": {
       "type": "object",

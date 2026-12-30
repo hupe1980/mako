@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "order_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "external_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The executing system's own reference, where the order carries one."
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/OrderStatus",
+      "description": "Where the order stands: `pending` means the visit is still to be\nstopped."
+    },
+    "faellig_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "When the answer (ORDRSP 19128 / 19129) is due, RFC 3339.",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "order_id",
+    "external_ref",
+    "malo_id",
+    "lf_mp_id",
+    "status",
+    "faellig_at"
+  ],
+  "description": "The `data` of `de.mako.sperr.stornierung.eingegangen`.",
+  "title": "StornierungEingegangen",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "OrderStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "pending",
+          "description": "Open: waiting for its answer, or for the field team."
+        },
+        {
+          "type": "string",
+          "const": "rejected",
+          "description": "Refused with ORDRSP 19117. It never became field work."
+        },
+        {
+          "type": "string",
+          "const": "executed",
+          "description": "Carried out — IFTSTA `DE4405 = Z14 erfolgreich`."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "Not carried out — IFTSTA `DE4405 = Z13 gescheitert`, or `Z32` where the\nMSB's answer ruled it out."
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "Withdrawn before execution. No IFTSTA: nothing happened to report."
+        }
+      ],
+      "description": "Where the order stands in this service."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.stornierung.eingegangen.json"
+}

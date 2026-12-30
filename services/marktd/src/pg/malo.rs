@@ -4,7 +4,7 @@ use mako_markt::{
     bo4e::MaloShadowColumns,
     domain::{MaloId, Sparte},
     error::MdmError,
-    repository::{MaloFilter, MaloRecord, PageResult, Rollenzuordnung},
+    repository::{MaloFilter, MaloPage, MaloRecord, Rollenzuordnung},
 };
 use rubo4e::current::Marktlokation;
 use sqlx::{PgConnection, PgPool, Row, postgres::PgRow};
@@ -52,7 +52,7 @@ impl PgMaloRepository {
         // `fallgruppe` and `fernsteuerbar` are deliberately not in this list:
         // neither is a `Marktlokation` field (the GaBi Fallgruppe belongs to
         // `Bilanzierung`, the §14a Fernsteuerbarkeit to no BO at all), so both
-        // are owned by `patch_stammdaten` / `patch_typenmerkmal`.
+        // are owned by `patch_stammdaten` / `patch_typenmerkmal_tx`.
         let new_version: Option<i64> = if let Some(expected) = if_match {
             sqlx::query_scalar(
                 r#"UPDATE malo
@@ -173,7 +173,8 @@ impl PgMaloRepository {
     }
 
     /// Patch the derived Typenmerkmale columns on the caller's transaction.
-    /// A `None` argument leaves the existing value unchanged.
+    /// A `None` argument leaves the existing value unchanged, and a MaLo not
+    /// yet known locally is a no-op: its first `PUT /api/v1/malos` sets them.
     pub async fn patch_typenmerkmal_tx(
         conn: &mut PgConnection,
         malo_id: &MaloId,
@@ -292,121 +293,117 @@ impl PgMaloRepository {
         Ok(row.map(row_to_malo))
     }
 
-    /// Return a paged list filtered by the given predicates.
+    /// The MaLos `filter` selects, a page at a time in `malo_id` order.
     ///
-    /// `at` is the reference date for `rollenzuordnung` validity.
-    pub async fn list(
-        &self,
-        filter: MaloFilter,
-        at: Date,
-    ) -> Result<PageResult<MaloRecord>, MdmError> {
-        let sparte_str = filter.sparte.map(|s| s.to_string());
-        let size = filter.size.clamp(1, 500);
-        let limit = i64::from(size);
-        let offset = i64::from(filter.page) * limit;
-
-        // Single query: COUNT(*) OVER() window function returns the total matching
-        // rows alongside each page row, avoiding a separate COUNT + SELECT round-trip
-        // and eliminating the TOCTOU race between the two queries.
-        let rows: Vec<PgRow> = sqlx::query(
-            r#"SELECT m.malo_id,
-                      m.sparte,
-                      m.netzebene,
-                      m.bilanzierungsgebiet,
-                      m.gasqualitaet,
-                      m.energierichtung,
-                      m.bilanzierungsmethode,
-                      m.regelzone,
-                      m.fallgruppe,
-                      m.lokationsbuendel_objektcode,
-                      m.fernsteuerbar,
-                      m.abwicklungsmodell,
-                      m.version,
-                      m.data,
-                      m.bo4e_version,
-                      m.updated_at,
-                      COALESCE(
-                          json_agg(
-                              json_build_object(
-                                  'zuordnungstyp',    lz.zuordnungstyp,
-                                  'rollencodenummer', lz.rollencodenummer,
-                                  'valid_from',       to_char(lz.valid_from, 'YYYY-MM-DD'),
-                                  'valid_to',         to_char(lz.valid_to,   'YYYY-MM-DD')
-                              ) ORDER BY lz.zuordnungstyp, lz.valid_from
-                          ) FILTER (WHERE lz.zuordnungstyp IS NOT NULL),
-                          '[]'::json
-                      ) AS rollenzuordnung,
-                      COUNT(*) OVER () AS total_count
-               FROM malo m
-               LEFT JOIN rollenzuordnungen lz
-                     ON  lz.malo_id   = m.malo_id
-                     AND lz.valid_from <= $1
-                     AND (lz.valid_to IS NULL OR lz.valid_to > $1)
+    /// `at` is the reference date for `rollenzuordnung` validity. The page is
+    /// read by key, so the last page of a large grid area costs what the first
+    /// one does, and only the page's own assignments are aggregated.
+    ///
+    /// # Errors
+    ///
+    /// A database failure.
+    pub async fn list(&self, filter: MaloFilter, at: Date) -> Result<MaloPage, MdmError> {
+        // `$1` the date, `$2`–`$7` the filter.
+        macro_rules! selected {
+            () => {
+                "FROM malo m
                WHERE ($2::text IS NULL OR m.sparte = $2)
-                 AND ($3::text IS NULL OR lz.zuordnungstyp    = $3)
-                 AND ($4::text IS NULL OR lz.rollencodenummer = $4)
-                 AND ($5::text IS NULL OR m.fallgruppe        = $5)
+                 AND (($3::text IS NULL AND $4::text IS NULL) OR EXISTS (
+                       SELECT 1 FROM rollenzuordnungen z
+                        WHERE z.malo_id = m.malo_id
+                          AND z.valid_from <= $1
+                          AND (z.valid_to IS NULL OR z.valid_to > $1)
+                          AND ($3::text IS NULL OR z.zuordnungstyp    = $3)
+                          AND ($4::text IS NULL OR z.rollencodenummer = $4)))
+                 AND ($5::text IS NULL OR m.fallgruppe           = $5)
                  AND ($6::text IS NULL OR m.bilanzierungsmethode = $6)
-                 AND ($7::text IS NULL OR m.regelzone         = $7)
-               GROUP BY m.malo_id, m.sparte, m.netzebene, m.bilanzierungsgebiet, m.gasqualitaet, m.energierichtung, m.bilanzierungsmethode, m.regelzone, m.fallgruppe, m.lokationsbuendel_objektcode, m.fernsteuerbar, m.abwicklungsmodell, m.version, m.data, m.bo4e_version, m.updated_at
+                 AND ($7::text IS NULL OR m.regelzone            = $7)"
+            };
+        }
+        let internal = |e: sqlx::Error| MdmError::Internal(e.to_string());
+        let sparte = filter.sparte.map(|s| s.to_string());
+        let limit = i64::from(filter.limit.clamp(1, 500));
+        let nach = filter.nach.as_deref().filter(|n| !n.is_empty());
+
+        let gesamt: Option<i64> = if nach.is_none() {
+            let n = sqlx::query_scalar(concat!("SELECT count(*) ", selected!()))
+                .bind(at)
+                .bind(&sparte)
+                .bind(&filter.zuordnungstyp)
+                .bind(&filter.rollencodenummer)
+                .bind(&filter.fallgruppe)
+                .bind(&filter.bilanzierungsmethode)
+                .bind(&filter.regelzone)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(internal)?;
+            Some(n)
+        } else {
+            None
+        };
+        let rows: Vec<PgRow> = sqlx::query(concat!(
+            "SELECT m.malo_id,
+                    m.sparte,
+                    m.netzebene,
+                    m.bilanzierungsgebiet,
+                    m.gasqualitaet,
+                    m.energierichtung,
+                    m.bilanzierungsmethode,
+                    m.regelzone,
+                    m.fallgruppe,
+                    m.lokationsbuendel_objektcode,
+                    m.fernsteuerbar,
+                    m.abwicklungsmodell,
+                    m.version,
+                    m.data,
+                    m.bo4e_version,
+                    m.updated_at,
+                    COALESCE((
+                        SELECT json_agg(
+                                   json_build_object(
+                                       'zuordnungstyp',    lz.zuordnungstyp,
+                                       'rollencodenummer', lz.rollencodenummer,
+                                       'valid_from',       to_char(lz.valid_from, 'YYYY-MM-DD'),
+                                       'valid_to',         to_char(lz.valid_to,   'YYYY-MM-DD')
+                                   ) ORDER BY lz.zuordnungstyp, lz.valid_from)
+                          FROM rollenzuordnungen lz
+                         WHERE lz.malo_id = m.malo_id
+                           AND lz.valid_from <= $1
+                           AND (lz.valid_to IS NULL OR lz.valid_to > $1)
+                    ), '[]'::json) AS rollenzuordnung ",
+            selected!(),
+            "
+                 AND ($8::text IS NULL OR m.malo_id > $8)
                ORDER BY m.malo_id
-               LIMIT $8 OFFSET $9"#,
-        )
+               LIMIT $9"
+        ))
         .bind(at)
-        .bind(&sparte_str)
+        .bind(&sparte)
         .bind(&filter.zuordnungstyp)
         .bind(&filter.rollencodenummer)
         .bind(&filter.fallgruppe)
         .bind(&filter.bilanzierungsmethode)
         .bind(&filter.regelzone)
-        .bind(limit)
-        .bind(offset)
+        .bind(nach)
+        // One row past the page says whether another one follows.
+        .bind(limit + 1)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| MdmError::Internal(e.to_string()))?;
+        .map_err(internal)?;
 
-        // Read total_count from the first row before consuming the Vec.
-        let total = rows
-            .first()
-            .and_then(|r| r.try_get::<i64, _>("total_count").ok())
-            .unwrap_or(0) as u64;
-
-        Ok(PageResult {
-            items: rows.into_iter().map(row_to_malo).collect(),
-            total,
-            page: filter.page,
-            size,
+        let page = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = rows.len() > page;
+        let items: Vec<MaloRecord> = rows.into_iter().take(page).map(row_to_malo).collect();
+        let weiter = items.last().filter(|_| more).map(|m| m.malo_id.to_string());
+        Ok(MaloPage {
+            items,
+            gesamt,
+            weiter,
         })
     }
 
-    /// Patch the `bilanzierungsmethode` and/or `fallgruppe` typed columns on an
-    /// existing MaLo row **without** touching the JSONB payload or version.
-    ///
-    /// Called by `marktd` event_ingest when it receives
-    /// `de.mako.engine.process.initiated` (PID 55001/44001) carrying
-    /// `bilanzierungsmethode` and/or `fallgruppe` extracted from the UTILMD
-    /// `TM+EM` / `TM+Z10` segments by the `makod` adapter.
-    ///
-    /// No-ops silently when the MaLo row does not yet exist — the values will
-    /// be set on the first `PUT /api/v1/malos` call instead.
-    pub async fn patch_typenmerkmal(
-        &self,
-        malo_id: &mako_markt::domain::MaloId,
-        bilanzierungsmethode: Option<&str>,
-        fallgruppe: Option<&str>,
-    ) -> Result<(), mako_markt::error::MdmError> {
-        let mut conn = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|e| MdmError::Internal(e.to_string()))?;
-        Self::patch_typenmerkmal_tx(&mut conn, malo_id, bilanzierungsmethode, fallgruppe).await
-    }
-
     /// Apply a UTILMD Stammdatenänderung (GPKE Teil 4 / GeLi Gas) to the typed
-    /// MaLo columns — the granular counterpart of
-    /// [`patch_typenmerkmal`](Self::patch_typenmerkmal) over the full
-    /// changeable attribute set.
+    /// MaLo columns, over the full changeable attribute set.
     ///
     /// Each `Some` field overwrites its column; each `None` leaves it unchanged
     /// (`COALESCE`). The JSONB payload and the optimistic `version` are **not**

@@ -62,9 +62,9 @@
 //!
 //! ## Sperrauftrag queue (`role-nb-strom`, `role-nb-gas`)
 //!
-//! An inbound ORDERS **17115** Sperrauftrag or **17117** Entsperrauftrag becomes
-//! a work order for the field team, and its outcome goes back as **IFTSTA
-//! 21039** (`sperr`).
+//! An inbound ORDERS **17115** Sperrauftrag or **17117** Entsperrauftrag is
+//! answered with ORDRSP **19116** or **19117**. Confirmed, it is work for the
+//! field team, and its outcome goes back as **IFTSTA 21039** (`sperr`).
 //!
 //! ## Fristen
 //!
@@ -128,6 +128,49 @@ pub mod nb_module;
 /// The Sperr-/Entsperrauftrag execution queue — an NB obligation.
 #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
 pub mod sperr;
+
+#[cfg(any(
+    feature = "role-nb-strom",
+    feature = "role-nb-gas",
+    feature = "role-msb"
+))]
+pub mod feld;
+
+#[cfg(any(
+    feature = "role-nb-strom",
+    feature = "role-nb-gas",
+    feature = "role-msb"
+))]
+pub(crate) const MAKOD_UPSTREAM: &str = "makod";
+
+/// Delivers the commands an order queue owes makod — the IFTSTA 21039 of a
+/// Sperrauftrag, the outcome of a Feldauftrag — and stamps the order in the
+/// transaction that marks its command delivered.
+#[cfg(any(
+    feature = "role-nb-strom",
+    feature = "role-nb-gas",
+    feature = "role-msb"
+))]
+#[must_use]
+pub fn makod_worker(
+    pool: sqlx::PgPool,
+    makod_url: impl Into<String>,
+    makod_api_key: secrecy::SecretString,
+) -> mako_service::outbox::OutboxWorker {
+    mako_service::outbox::OutboxWorker::commands(
+        pool,
+        MAKOD_UPSTREAM,
+        makod_url,
+        Some(makod_api_key),
+    )
+    .on_delivered(std::sync::Arc::new(|conn, delivered| {
+        Box::pin(async move {
+            #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
+            sperr::pg::record_iftsta_delivered(&mut *conn, delivered).await?;
+            feld::pg::meldung_zugestellt(conn, delivered).await
+        })
+    }))
+}
 
 #[cfg(any(feature = "role-lf-strom", feature = "role-lf-gas"))]
 pub mod lf_module;

@@ -125,6 +125,11 @@ export function heuteBerlin(): BusinessDate {
   return berlinYmd.format(Date.now()) as BusinessDate;
 }
 
+/** The Berlin calendar day an instant falls on, as a date field holds it. */
+export function berlinTag(at: Instant): BusinessDate {
+  return berlinYmd.format(Date.parse(at)) as BusinessDate;
+}
+
 /** `day` moved by `tage` calendar days, as a business date. */
 export function tageVerschoben(day: BusinessDate, tage: number): BusinessDate {
   const [y = 0, m = 1, d = 1] = day.split("-").map((x) => Number.parseInt(x, 10));
@@ -142,6 +147,40 @@ export function berlinMitternacht(day: BusinessDate): Instant {
   }).format(utcMittag);
   const versatzStunden = Number.parseInt(teile, 10) - 12;
   return new Date(Date.UTC(y, m - 1, d) - versatzStunden * 3_600_000).toISOString() as Instant;
+}
+
+const berlinEingabe = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: BERLIN,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+/** An instant on the Berlin clock, as `<input type="datetime-local">` holds it: `2026-11-03T14:05`. */
+export function berlinEingabewert(at: Instant): string {
+  return berlinEingabe.format(Date.parse(at)).replace(" ", "T");
+}
+
+/** Now on the Berlin clock, as `<input type="datetime-local">` holds it. */
+export function jetztBerlin(): string {
+  return berlinEingabe.format(Date.now()).replace(" ", "T");
+}
+
+/**
+ * The instant a Berlin clock showed `eingabe` (`2026-11-03T14:05`), whatever
+ * zone the browser runs in. Null for a time the clock skipped in March; the
+ * hour it shows twice in October is the first, in Sommerzeit.
+ */
+export function berlinZeitpunkt(eingabe: string): Instant | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(eingabe)) return null;
+  for (const versatz of ["+02:00", "+01:00"]) {
+    const ms = Date.parse(`${eingabe}:00${versatz}`);
+    if (Number.isFinite(ms) && berlinEingabe.format(ms).replace(" ", "T") === eingabe)
+      return `${eingabe}:00${versatz}` as Instant;
+  }
+  return null;
 }
 
 /** `03.11.` — a day of a ribbon, without its year. */

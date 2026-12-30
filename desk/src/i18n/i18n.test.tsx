@@ -13,6 +13,17 @@ import deQuelle from "./de.ts?raw";
 import { en } from "./en";
 import { eintrag, katalogErsetzen, setSprache } from "./index";
 
+/** The words a lazily loaded view or queue brings with it, as source and as values. */
+const ANSICHTEN_QUELLE = import.meta.glob<string>(["./ansichten/*.ts", "./freigabegruende.ts"], {
+  eager: true,
+  query: "?raw",
+  import: "default",
+});
+const ANSICHTEN = import.meta.glob<Record<string, { de: object; en: object }>>(
+  ["./ansichten/*.ts", "./freigabegruende.ts"],
+  { eager: true },
+);
+
 async function open(path: string) {
   const router = createDeskRouter(createMemoryHistory({ initialEntries: [path] }));
   await router.load();
@@ -87,7 +98,9 @@ const DEAD = [
 function services() {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (_url: string, init: RequestInit) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/svc/agentd/")) return Response.json([]);
+      if (!init?.body) return Response.json({ plants: [], gesamt: 0 });
       const m = JSON.parse(String(init.body));
       let result: unknown = {};
       if (m.method === "tools/call") {
@@ -99,8 +112,8 @@ function services() {
         else if (name === "list_klaerfaelle")
           result = {
             structuredContent: {
-              count: 1,
-              saturated: false,
+              gesamt: 1,
+              gruppen: [],
               klaerfaelle: [
                 {
                   id: "k-1",
@@ -142,7 +155,7 @@ function services() {
               ],
             },
           };
-        else result = { structuredContent: { freigaben: [], count: 0, saturated: false } };
+        else result = { structuredContent: { freigaben: [], gesamt: 0 } };
       }
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }), {
         headers: { "content-type": "application/json", "mcp-session-id": "s" },
@@ -165,6 +178,12 @@ describe("the catalogues", () => {
     expect(form(en).sort()).toEqual(form(de).sort());
   });
 
+  it("holds the same for every view's own words", () => {
+    const worte = Object.values(ANSICHTEN).flatMap((m) => Object.values(m));
+    expect(worte.length).toBeGreaterThan(0);
+    for (const { de: d, en: e } of worte) expect(form(e).sort()).toEqual(form(d).sort());
+  });
+
   it("leaves no English string empty", () => {
     const leer = (k: object, prefix = ""): string[] =>
       Object.entries(k).flatMap(([key, v]) =>
@@ -183,7 +202,9 @@ describe("the German catalogue says „du“", () => {
     // The Desk addresses its operator informally (AGENTS.md, Language). A
     // capitalised „Sie“ or a form of „Ihr“ in a string is the formal address;
     // comments are not shown and are left out.
-    const strings = deQuelle
+    // A view's file holds both languages; its English „Sie" would be a name.
+    const strings = [deQuelle, ...Object.values(ANSICHTEN_QUELLE)]
+      .join("\n")
       .split("\n")
       .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
       .join("\n");
@@ -340,7 +361,7 @@ describe("the catalogue is the only source of words", () => {
     ["/dead-letters", "PID 99999 is not registered"],
   ] as const) {
     it(`leaves no bare string on ${path}`, async () => {
-      katalogErsetzen(pseudo<Katalog>(de));
+      katalogErsetzen(pseudo<Katalog>(de), pseudo);
       services();
       await open(path);
       await screen.findAllByText(ready);
@@ -353,7 +374,7 @@ describe("the catalogue is the only source of words", () => {
 
 describe("the Assistent view speaks only through the catalogue", () => {
   it("leaves no bare string on /assistent", async () => {
-    katalogErsetzen(pseudo<Katalog>(de));
+    katalogErsetzen(pseudo<Katalog>(de), pseudo);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
@@ -406,7 +427,7 @@ describe("the search and decision views speak only through the catalogue", () =>
     ["/heute", "⟪Heute⟫"],
   ] as const) {
     it(`leaves no bare string on ${path}`, async () => {
-      katalogErsetzen(pseudo<Katalog>(de));
+      katalogErsetzen(pseudo<Katalog>(de), pseudo);
       services();
       if (path === "/kunden") localStorage.setItem("mako-desk.rolle", "lieferant");
       await open(path);
@@ -434,7 +455,7 @@ describe("the Einrichtung view speaks only through the catalogue", () => {
         dienste?: { name: string; url: string }[];
       };
     };
-    katalogErsetzen(pseudo<Katalog>(de));
+    katalogErsetzen(pseudo<Katalog>(de), pseudo);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init: RequestInit) => {
@@ -445,7 +466,7 @@ describe("the Einrichtung view speaks only through the catalogue", () => {
             : m.method === "tools/call" && m.params.name === "einrichtung_vorschlag"
               ? { structuredContent: vorschlag }
               : m.method === "tools/call"
-                ? { structuredContent: { freigaben: [], count: 0, saturated: false } }
+                ? { structuredContent: { freigaben: [], gesamt: 0 } }
                 : {};
         return new Response(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }), {
           headers: { "content-type": "application/json", "mcp-session-id": "s" },

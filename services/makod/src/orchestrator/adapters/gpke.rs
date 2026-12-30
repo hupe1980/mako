@@ -12,7 +12,6 @@ use super::*;
 /// [`SupplierChangeCommand::ReceiveUtilmd`] for the 3 inbound ANFRAGE PIDs:
 /// 55001–55002 (Lieferbeginn/Lieferende) and 55016 (Kündigung).
 /// Outbound ANTWORT PIDs (55002/55003, 55005/55006, 55017, 55018) are handled separately.
-/// ORDERS Sperrung (PIDs 17115/17116/17117) uses [`gpke_sperrung_registry`].
 #[must_use]
 pub fn gpke_registry() -> AdapterRegistry<GpkeSupplierChangeWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -173,86 +172,6 @@ pub fn gpke_registry() -> AdapterRegistry<GpkeSupplierChangeWorkflow> {
                     .and_then(|t| t.tranchengroesse())
                     .and_then(|t| t.prozent_wert().map(ToOwned::to_owned)),
                 message_ref: MessageRef::new(msg.message_ref()),
-                validation_passed,
-                validation_errors,
-            })
-        },
-    ));
-    registry
-}
-
-// ── GPKE ORDERS Sperrung (PIDs 17115, 17116, 17117) ──────────────────────────
-
-/// Build an [`AdapterRegistry`] for [`GpkeSperrungWorkflow`].
-///
-/// Extracts ORDERS 1.4b fields from an inbound Sperrauftrag / Entsperrauftrag
-/// (PIDs 17115/17116/17117) to construct a [`SperrungCommand::ReceiveSperrung`].
-///
-/// **Message format**: ORDERS (AWH Sperrprozesse Strom, BK6-22-024).
-/// The Marktlokation is carried in the LOC segment (element 1, component 0).
-///
-/// **PID 55555** ("Anfrage Daten der individuellen Bestellung", GPKE Teil 4)
-/// is a completely separate UTILMD-based data-request process and must NOT
-/// be routed to this adapter.
-#[must_use]
-pub fn gpke_sperrung_registry() -> AdapterRegistry<GpkeSperrungWorkflow> {
-    let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization("expected AnyMessage for GPKE Sperrung adapter".into())
-            })?;
-
-            let AnyMessage::Orders(o) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GPKE Sperrung adapter: expected ORDERS message (PIDs 17115/17116/17117)"
-                        .into(),
-                ));
-            };
-
-            let pid = msg
-                .detect_pruefidentifikator()
-                .map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "GPKE Sperrung adapter: PID detection failed: {e}"
-                    ))
-                })
-                .and_then(convert_pid)?;
-            let (validation_passed, validation_errors) = super::ahb_verdict(msg);
-
-            let location_id = mako_engine::types::MaLo::new(
-                o.segments()
-                    .iter()
-                    .find(|s| s.tag == "LOC" && s.component_str(0, 0) == Some("172"))
-                    .and_then(|s| s.component_str(1, 0))
-                    .unwrap_or(""),
-            );
-
-            Ok(SperrungCommand::ReceiveSperrung {
-                document_number: o
-                    .bgm()
-                    .and_then(|b| b.document_id.clone())
-                    .unwrap_or_default(),
-                content_digest: super::msb_eingang::order_content_digest(o)?,
-                pid,
-                sender: mako_engine::types::MarktpartnerCode::new(
-                    o.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                ),
-                receiver: mako_engine::types::MarktpartnerCode::new(
-                    o.receiver()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
-                location_id,
-                document_date: o
-                    .dtm()
-                    .iter()
-                    .find(|d| d.is_document_date())
-                    .and_then(|d| d.value_str())
-                    .unwrap_or("")
-                    .to_owned(),
-                message_ref: mako_engine::types::MessageRef::new(msg.message_ref()),
                 validation_passed,
                 validation_errors,
             })
@@ -2140,111 +2059,6 @@ pub fn gpke_anfrage_bestellung_registry() -> AdapterRegistry<GpkeAnfrageBestellu
                 message_ref: MessageRef::new(msg.message_ref()),
                 validation_passed,
                 validation_errors,
-            })
-        },
-    ));
-    registry
-}
-
-// ── GPKE Sperrung NB — MSB response (ORDRSP 19118/19119) ─────────────────────
-
-/// Build an [`AdapterRegistry`] for [`GpkeSperrungWorkflow`] (MSB → NB direction).
-///
-/// Routes ORDRSP 19118 (Bestätigung Anfrage Sperrung) and 19119 (Ablehnung
-/// Anfrage Sperrung) from the MSB to the NB-side `gpke-sperrung` workflow via
-/// [`SperrungCommand::ReceiveMsbAntwort`].
-///
-/// This is a **response adapter** — it is only used by the ingest dispatcher
-/// to continue an existing NB-side process once the MSB answers the Anfrage
-/// Sperrung (PID 17116).  It is distinct from [`gpke_sperrung_registry`] which
-/// handles the inbound Sperrauftrag (PIDs 17115/17117).
-///
-/// **Loopback use**: in an integrated NB+MSB deployment (same MP-ID), the
-/// outbox ORDRSP 19118/19119 emitted by the MSB side loops back via the
-/// [`crate::ingest_dispatcher`] to complete the NB process.
-#[must_use]
-pub fn gpke_sperrung_msb_response_registry() -> AdapterRegistry<GpkeSperrungWorkflow> {
-    let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization(
-                    "expected AnyMessage for GPKE Sperrung MSB-response adapter".into(),
-                )
-            })?;
-
-            let AnyMessage::Ordrsp(o) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GPKE Sperrung MSB-response adapter: expected ORDRSP message \
-                     (PIDs 19118/19119)"
-                        .into(),
-                ));
-            };
-            let _ = o; // sender extracted below
-
-            let pid = msg
-                .detect_pruefidentifikator()
-                .map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "GPKE Sperrung MSB-response adapter: PID detection failed: {e}"
-                    ))
-                })
-                .and_then(convert_pid)?;
-
-            // 19118 = Bestätigung (MSB confirms meter access).
-            // 19119 = Ablehnung  (MSB cannot confirm meter access).
-            let is_confirmed = pid.as_u32() == 19118;
-
-            Ok(SperrungCommand::ReceiveMsbAntwort {
-                pid,
-                is_confirmed,
-                message_ref: MessageRef::new(msg.message_ref()),
-            })
-        },
-    ));
-    registry
-}
-
-// ── GPKE Sperrung NB — LF Stornierung (ORDCHG 39000) ─────────────────────────
-
-/// Build an [`AdapterRegistry`] for ORDCHG 39000 routed to [`GpkeSperrungWorkflow`]
-/// (NB side).
-///
-/// The LF cancels a pending Sperrauftrag with ORDCHG 39000 (Stornierung); `makod`
-/// resumes the NB-side process with [`SperrungCommand::ReceiveStornierung`]. ORDCHG
-/// carries no LOC — the process is correlated by the original order reference
-/// (RFF+ON, the Belegnummer the 17115 spawn indexed the process under).
-#[must_use]
-pub fn gpke_sperrung_stornierung_registry() -> AdapterRegistry<GpkeSperrungWorkflow> {
-    let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization(
-                    "expected AnyMessage for GPKE Sperrung Stornierung adapter".into(),
-                )
-            })?;
-            let AnyMessage::Ordchg(o) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GPKE Sperrung Stornierung adapter: expected ORDCHG message (PID 39000)".into(),
-                ));
-            };
-            let pid = msg
-                .detect_pruefidentifikator()
-                .map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "GPKE Sperrung Stornierung adapter: PID detection failed: {e}"
-                    ))
-                })
-                .and_then(convert_pid)?;
-            Ok(SperrungCommand::ReceiveStornierung {
-                pid,
-                sender: MarktpartnerCode::new(
-                    o.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                ),
-                message_ref: MessageRef::new(msg.message_ref()),
             })
         },
     ));

@@ -40,6 +40,15 @@ use rust_decimal::dec;
 /// anzulegender Wert gesetzlich bestimmt ist, um 0,1 Cent pro Kilowattstunde."
 pub const SECT53B_REGIONALNACHWEIS_CT_KWH: Decimal = dec!(0.1);
 
+/// The last day of generation a Regionalnachweis can cover, and so the last day
+/// §53b reduces.
+///
+/// § 101 Abs. 1 Satz 1 EEG 2027 keeps § 79a, under which a Regionalnachweis is
+/// issued, only „Für Strom, der vor dem 1. Januar 2027 erzeugt und in ein Netz
+/// eingespeist worden ist" (BGBl. 2026 I Nr. 426, p. 46). Satz 6 keeps § 53b for
+/// the payments on such a Nachweis; it creates none for later generation.
+pub const SECT53B_LETZTER_TAG: time::Date = time::macros::date!(2026 - 12 - 31);
+
 /// §54 Abs. 1 / Abs. 2 EEG 2023 — 0,3 ct/kWh, in ct/kWh.
 pub const SECT54_ABS1_ABS2_CT_KWH: Decimal = dec!(0.3);
 
@@ -151,8 +160,9 @@ impl AwReductionContext {
 /// values. `art` gates §54, which is a solar-first-segment rule. `fassung` is
 /// the Fassung of the payment period ([`crate::Fassung::fuer_periode`]); every
 /// applied reduction names it. Only the EEG 2023 is tabled, so the rules below
-/// are its rules. `jahr` is the supply year, whose Stromsteuer caps § 53c; the
-/// caller refuses a year whose rate is not known.
+/// are its rules. `jahr` is the supply year: its Stromsteuer caps § 53c (the
+/// caller refuses a year whose rate is not known), and § 53b ends with 2026
+/// ([`SECT53B_LETZTER_TAG`]).
 #[must_use]
 pub fn apply_aw_reductions(
     aw_ct: Decimal,
@@ -169,7 +179,10 @@ pub fn apply_aw_reductions(
     // ── §53b — Regionalnachweise ─────────────────────────────────────────────
     // "bei Anlagen, deren anzulegender Wert gesetzlich bestimmt ist" — a tender
     // award is determined by the auction, not by law, so it is out of scope.
-    if ctx.regionalnachweis_ausgestellt && !tariff_source.is_auction() {
+    if ctx.regionalnachweis_ausgestellt
+        && jahr <= SECT53B_LETZTER_TAG.year()
+        && !tariff_source.is_auction()
+    {
         aw -= SECT53B_REGIONALNACHWEIS_CT_KWH;
         applied.push(AwReductionApplied {
             description: format!("\u{00a7}53b {f} Regionalnachweis (\u{00a7}79a)"),
@@ -279,6 +292,26 @@ mod tests {
         );
         assert_eq!(applied.len(), 1);
         assert_eq!(applied[0].legal_basis, "§53b EEG 2023");
+    }
+
+    /// No Regionalnachweis is issued for electricity generated from 2027, so a
+    /// flag still set then takes nothing off the operator's payment.
+    #[test]
+    fn sect53b_ends_with_the_generation_of_2026() {
+        let ctx = AwReductionContext {
+            regionalnachweis_ausgestellt: true,
+            ..AwReductionContext::default()
+        };
+        let (aw, applied) = apply_aw_reductions(
+            dec!(8.11),
+            &ctx,
+            &TariffSource::Statutory,
+            ErzeugungsArt::SolarAufdach,
+            crate::version::Fassung::Eeg2023,
+            2027,
+        );
+        assert_eq!(aw, dec!(8.11));
+        assert!(applied.is_empty());
     }
 
     /// §53b applies only "bei Anlagen, deren anzulegender Wert gesetzlich

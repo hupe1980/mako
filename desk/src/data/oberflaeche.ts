@@ -1,9 +1,9 @@
 // The fingerprint of a service's typed MCP surface: for every tool with an
 // output schema — the tools the Desk's types are generated from — its input
 // and output schema in canonical JSON, hashed. `npm run gen` writes each
-// snapshot's fingerprints into src/data/gen; the Desk computes the same over
-// what the service serves (`tools/list`), so the two can be compared without
-// a version number either side has to remember to bump.
+// snapshot's fingerprints into src/data/gen; the service computes the same over
+// what it serves and states it as a header (`mako_service::openapi`), so the two
+// can be compared without a version number either side has to remember to bump.
 
 export interface Werkzeug {
   name: string;
@@ -41,18 +41,5 @@ export function fingerabdruecke(tools: Werkzeug[]): Record<string, string> {
         t.name,
         fnv(kanonisch({ inputSchema: t.inputSchema ?? null, outputSchema: t.outputSchema })),
       ]),
-  );
-}
-
-/**
- * The tools the Desk was generated against that the service now serves
- * differently — another schema, or none. A tool it does not list is not
- * drift: a grant or a role build may leave it out, and the read says so.
- */
-export function abweichungen(served: Werkzeug[], generiert: Record<string, string>): string[] {
-  const jetzt = fingerabdruecke(served);
-  const gelistet = new Set(served.map((t) => t.name));
-  return Object.keys(generiert).filter(
-    (name) => gelistet.has(name) && jetzt[name] !== generiert[name],
   );
 }

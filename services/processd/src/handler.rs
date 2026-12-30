@@ -274,11 +274,23 @@ pub async fn handle_webhook(
         .into_response();
     }
 
-    // ── 2b. Sperr-/Entsperrauftrag queue (ORDERS 17115 / 17117) ───────────
+    // ── 2b. Sperr-/Entsperrauftrag queue (17115 / 17117 / 39000) ──────────
     #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
     match crate::sperr::handlers::ingest(&state.pool, &state.tenant, &event, occurred_at).await {
         Ok(Some(resp)) => return resp,
         Ok(None) => {}
+        Err(e) => return e.into_response(),
+    }
+
+    // ── 2c. Feldaufträge: a visit the MSB confirmed (17011) ───────────────
+    #[cfg(any(
+        feature = "role-nb-strom",
+        feature = "role-nb-gas",
+        feature = "role-msb"
+    ))]
+    match crate::feld::ingest::ingest(&state.pool, &state.tenant, &event).await {
+        Ok(true) => return StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => {}
         Err(e) => return e.into_response(),
     }
 

@@ -37,6 +37,8 @@ struct OrdrespBuilderInner {
     adjustment_text: Option<(String, String)>,
     item_description: bool,
     line_item: bool,
+    /// `SG8 CUX` and `SG27` — the individual Sperrkosten.
+    individual_costs: Option<IndividualCosts>,
     /// `DTM+203` Ausführungsdatum — a `303` instant.
     execution_date: Option<String>,
     /// `DTM+Z02` verschobener Abmeldetermin — a `303` instant.
@@ -59,6 +61,14 @@ struct Lieferadresse {
     ort: String,
     plz: String,
     land: String,
+}
+
+/// `SG27 LIN+1` with `FTX+ABO`, and with a price range `SG8 CUX+2:EUR:9` ahead
+/// of it and `MOA+Z02` / `MOA+Z03` after `UNS+S`.
+#[derive(Debug, Clone)]
+struct IndividualCosts {
+    text: String,
+    range: Option<(String, String)>,
 }
 
 /// Fluent builder for `ORDRSP` (Purchase Order Response) messages.
@@ -117,6 +127,7 @@ impl OrdrespBuilder<Unset, Unset> {
                 adjustment_text: None,
                 item_description: false,
                 line_item: false,
+                individual_costs: None,
                 execution_date: None,
                 verschobener_abmeldetermin: None,
                 behebungszeitpunkt: None,
@@ -264,6 +275,23 @@ impl<S, R> OrdrespBuilder<S, R> {
     /// Emit an SG27 line item `LIN+1` (the AHB requires one for PID 19011).
     pub fn line_item(mut self) -> Self {
         self.inner.line_item = true;
+        self
+    }
+
+    /// State the individual Sperrkosten of a 19116 answered with `A09` — the
+    /// line item `LIN+1` with their description in `FTX+ABO` and, where the NB
+    /// can name a non-binding price in EUR, the `(Mindestbetrag, Höchstbetrag)`
+    /// in `MOA+Z02` / `MOA+Z03` under `CUX+2:EUR:9` (ORDRSP AHB 1.1b
+    /// Kap. 4.3.1).
+    pub fn individual_costs(
+        mut self,
+        text: impl Into<String>,
+        range: Option<(String, String)>,
+    ) -> Self {
+        self.inner.individual_costs = Some(IndividualCosts {
+            text: text.into(),
+            range,
+        });
         self
     }
 
@@ -478,22 +506,31 @@ impl<S, R> OrdrespBuilder<S, R> {
             emit_comp!(w, "FTX", [code]);
         }
         if let Some((qualifier, text)) = &self.inner.adjustment_text {
-            let chars: Vec<char> = text.chars().collect();
-            let chunks: Vec<String> = chars
-                .chunks(512)
-                .take(5)
-                .map(|c| c.iter().collect())
-                .collect();
-            let chunks: Vec<&str> = chunks.iter().map(String::as_str).collect();
-            let elements: [&[&str]; 4] = [&[qualifier.as_str()], &[""], &[""], &chunks];
-            w.write_composites("FTX", &elements).map_err(Error::write)?;
+            super::write_text(&mut w, qualifier, text)?;
         }
         self.emit_parties(&mut w)?;
         // ── SG27: line item ──────────────────────────────────────────────────
         if self.inner.line_item {
             emit_seg!(w, "LIN", "1");
         }
+        if let Some(costs) = &self.inner.individual_costs {
+            if costs.range.is_some() {
+                emit_comp!(w, "CUX", ["2", "EUR", "9"]);
+            }
+            emit_seg!(w, "LIN", "1");
+            super::write_text(&mut w, "ABO", &costs.text)?;
+        }
         emit_seg!(w, "UNS", "S");
+        // The range is part of the summary section (ORDRSP MIG 1.4c, Zähler 2410).
+        if let Some((min, max)) = self
+            .inner
+            .individual_costs
+            .as_ref()
+            .and_then(|c| c.range.as_ref())
+        {
+            emit_comp!(w, "MOA", ["Z02", min]);
+            emit_comp!(w, "MOA", ["Z03", max]);
+        }
         w.finish().map_err(Error::write)
     }
     /// Build and serialize the message to EDIFACT bytes.

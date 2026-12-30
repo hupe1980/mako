@@ -437,8 +437,7 @@ const freigaben = [
     pid: 55001,
     malo_id: KEY,
     marktrolle: "NB",
-    grund:
-      "Anmeldung eines verbundenen Lieferanten — zur Gleichbehandlung von einer Person freizugeben",
+    grund: { code: "affiliate_held", params: { supplier: "9900077000006" } },
     art: "eskaliert",
     antwort: null,
     codes_freigeben: {
@@ -547,7 +546,7 @@ function processdAnswer(message: {
     const pending = id ? freigaben.filter((entry) => entry.process_id === id) : freigaben;
     return {
       content: [],
-      structuredContent: { freigaben: pending, count: pending.length, saturated: false },
+      structuredContent: { freigaben: pending, gesamt: pending.length },
     };
   }
   if (message.params?.name === "count_open_processes") {
@@ -990,7 +989,7 @@ try {
     // ⌘K decides the same Freigabe from Heute: its action panel, Freigeben
     // carrying the proposal, the code it names filled in and marked.
     await page.goto(`${base}heute`);
-    await page.getByRole("button", { name: /verbundenen Lieferanten/ }).waitFor();
+    await page.getByRole("button", { name: /gehört zum eigenen Unternehmen/ }).waitFor();
     await page.keyboard.press("ControlOrMeta+k");
     await page.keyboard.type(KEY);
     await page.getByRole("menuitem", { name: /Freigabe/ }).click();
@@ -1011,6 +1010,18 @@ try {
     await shot(page, "gehalten", theme);
     await page.keyboard.press("ControlOrMeta+z");
     await page.getByRole("timer").first().waitFor({ state: "detached" });
+
+    // The Netzbetreiber's Sperraufträge: one came too late, its refusal proposed.
+    await page.goto(`${base}sperrauftraege?id=s-2`);
+    await page.getByRole("radio", { name: /A06/ }).waitFor({ state: "attached" });
+    await shot(page, "sperrauftraege", theme);
+
+    // The Messstellenbetreiber reports a Zählerwechsel.
+    await page.addInitScript(() => localStorage.setItem("mako-desk.rolle", "messstelle"));
+    await page.goto(`${base}feldauftraege?id=f-3`);
+    await page.getByText("Erledigt", { exact: true }).click();
+    await page.getByLabel("Zählerstand").first().fill("12.345,6");
+    await shot(page, "feldauftraege", theme);
 
     // The Lieferant starts from Heute and from the customer.
     await page.addInitScript(() => localStorage.setItem("mako-desk.rolle", "lieferant"));

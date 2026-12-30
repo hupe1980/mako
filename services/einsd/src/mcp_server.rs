@@ -160,6 +160,10 @@ pub struct GetPlantParams {
 pub struct ListExpiringParams {
     /// Horizon in days (default 180).
     pub days: Option<u32>,
+    /// At most this many plants (default 50, at most 200).
+    pub limit: Option<u32>,
+    /// The `weiter` of the previous page.
+    pub nach: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -200,6 +204,10 @@ pub struct TriggerSettleParams {
 pub struct ListUnsettledParams {
     pub billing_year: i16,
     pub billing_month: i16,
+    /// At most this many plants (default 50, at most 200).
+    pub limit: Option<u32>,
+    /// The `weiter` of the previous page.
+    pub nach: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -302,8 +310,8 @@ pub struct ExplainSettlementParams {
 // serve the same types.
 
 pub use crate::reads::{
-    Abrechnungen, AbrechnungsErklaerung, Abrechnungsposition, AnlageOhneMastr, AnlagenOhneMastr,
-    AuslaufendeAnlagen, UnabgerechneteAnlagen,
+    Abrechnungen, AbrechnungsErklaerung, Abrechnungsposition, AnlageOhneMastr, AnlageZeile,
+    AnlagenOhneMastr, AuslaufendeAnlagen, UnabgerechneteAnlagen,
 };
 
 // ── Handler ───────────────────────────────────────────────────────────────────
@@ -391,7 +399,7 @@ impl EinsdMcpHandler {
     }
 
     #[tool(
-        description = "List plants whose EEG/KWKG Foerderung ends within the given days (default 180). Use to trigger early notification and plan Post-EEG transitions.",
+        description = "List plants whose EEG/KWKG Foerderung ends within the given days (default 180). Use to trigger early notification and plan Post-EEG transitions. `gesamt` counts every match; page with `nach` = the previous page's `weiter`.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AuslaufendeAnlagen>()
@@ -400,9 +408,13 @@ impl EinsdMcpHandler {
         &self,
         Parameters(params): Parameters<ListExpiringParams>,
     ) -> Result<CallToolResult, McpError> {
-        let days = params.days.map(|d| i32::try_from(d).unwrap_or(i32::MAX));
+        let q = crate::reads::HorizonQuery {
+            days: params.days.map(|d| i32::try_from(d).unwrap_or(i32::MAX)),
+            limit: params.limit,
+            nach: params.nach,
+        };
         mako_service::mcp::answer(
-            crate::reads::list_expiring(&self.state.pool, &self.state.tenant, days).await,
+            crate::reads::list_expiring(&self.state.pool, &self.state.tenant, &q).await,
         )
     }
 
@@ -511,7 +523,8 @@ impl EinsdMcpHandler {
 
     #[tool(
         description = "List active plants NOT yet settled for the given billing month. \
-        Use to preview before POST /api/v1/settle/{year}/{month} batch run.",
+        Use to preview before POST /api/v1/settle/{year}/{month} batch run. `gesamt` counts every \
+        match; page with `nach` = the previous page's `weiter`.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<UnabgerechneteAnlagen>()
@@ -526,6 +539,10 @@ impl EinsdMcpHandler {
                 &self.state.tenant,
                 params.billing_year,
                 params.billing_month,
+                &crate::reads::PageQuery {
+                    limit: params.limit,
+                    nach: params.nach,
+                },
             )
             .await,
         )
@@ -859,14 +876,18 @@ impl EinsdMcpHandler {
     }
 
     #[tool(
-        description = "List plants not registered in MaStR (Marktstammdatenregister). §52 Abs. 1 Nr. 11 EEG 2023 charges 10 €/kW/month for them; a plant under the pre-2023 regime instead loses its Vergütung entirely and owes no Pflichtzahlung, so its monthly_penalty_eur is null and it is excluded from the total.",
+        description = "List plants not registered in MaStR (Marktstammdatenregister). §52 Abs. 1 Nr. 11 EEG 2023 charges 10 €/kW/month for them; a plant under the pre-2023 regime instead loses its Vergütung entirely and owes no Pflichtzahlung, so its monthly_penalty_eur is null and it is excluded from the total. `gesamt` and the total cover every match; page with `nach` = the previous page's `weiter`.",
         meta = mako_service::mcp::read_meta(),
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<AnlagenOhneMastr>()
     )]
-    async fn list_plants_without_mastr(&self) -> Result<CallToolResult, McpError> {
+    async fn list_plants_without_mastr(
+        &self,
+        Parameters(params): Parameters<crate::reads::PageQuery>,
+    ) -> Result<CallToolResult, McpError> {
         mako_service::mcp::answer(
-            crate::reads::list_plants_without_mastr(&self.state.pool, &self.state.tenant).await,
+            crate::reads::list_plants_without_mastr(&self.state.pool, &self.state.tenant, &params)
+                .await,
         )
     }
 
@@ -1893,6 +1914,8 @@ mod contract_tests {
             imesys_rollout_datum: d,
             pilot_wind_basis: None,
             sect51_optin_erklaert_am: d,
+            nulleinspeisung_erklaert_am: d,
+            nulleinspeisung_beendet_am: d,
             verguetungsanspruch_ende_2020: gesetzt.then_some(true),
             veraeusserungsform_notification_sent_at: t,
             foerderung_alert_sent_at: t,
@@ -1909,14 +1932,25 @@ mod contract_tests {
         holds("get_plant", &anlage("TR-2", false));
     }
 
+    fn zeile(tr_id: &str, foerderendedatum: Option<&str>) -> AnlageZeile {
+        AnlageZeile {
+            tr_id: tr_id.to_owned(),
+            malo_id: "51238696012".to_owned(),
+            erzeugungsart: "SOLAR".to_owned(),
+            leistung_kwp: dec!(9.8),
+            foerderendedatum: foerderendedatum.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn list_expiring_answers_its_declared_schema() {
         holds(
             "list_expiring",
             &AuslaufendeAnlagen {
                 horizon_days: 180,
-                count: 2,
-                plants: vec![anlage("TR-1", true), anlage("TR-2", false)],
+                gesamt: 3,
+                plants: vec![zeile("TR-1", Some("2044-12-31")), zeile("TR-2", None)],
+                weiter: Some("TR-2".to_owned()),
             },
         );
     }
@@ -1928,8 +1962,9 @@ mod contract_tests {
             &UnabgerechneteAnlagen {
                 billing_year: 2026,
                 billing_month: 10,
-                unsettled_count: 1,
-                plants: vec![anlage("TR-1", false)],
+                gesamt: 1,
+                plants: vec![zeile("TR-1", None)],
+                weiter: None,
             },
         );
     }
@@ -2007,7 +2042,8 @@ mod contract_tests {
         holds(
             "list_plants_without_mastr",
             &AnlagenOhneMastr {
-                count: 2,
+                gesamt: 2,
+                weiter: None,
                 total_monthly_penalty_eur: dec!(98.0),
                 plants: vec![
                     AnlageOhneMastr {

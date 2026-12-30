@@ -296,6 +296,12 @@ pub async fn put_lokationszuordnung(
         )));
     }
 
+    for (typ, id) in [(req.von_typ, &req.von_id), (req.nach_typ, &req.nach_id)] {
+        if typ == Lokationstyp::Nelo {
+            super::nelo::gueltige_nelo_id(id)?;
+        }
+    }
+
     // The canonical round-trip, never the request body: `upsert_edge` derives
     // the `lokationsbuendelcode` column from this document.
     //

@@ -1,0 +1,102 @@
+- main:
+  - 'button "Rolle: Messstelle. Rolle wechseln"': Messstelle
+  - button "Suchen oder Befehl ⌘K"
+  - heading "Feldaufträge" [level=1]
+  - radiogroup "Nach nächstem Schritt":
+    - radio "Alle" [checked]
+    - text: Alle
+    - radio "Planen"
+    - text: Planen
+    - radio "Vor Ort"
+    - text: Vor Ort
+    - radio "Melden"
+    - text: Melden
+    - radio "Klären"
+    - text: Klären
+  - grid "Feldaufträge":
+    - row "DE00056266802AO6G56M11SN51G21M24S Abgewiesene Meldung klären":
+      - gridcell "DE00056266802AO6G56M11SN51G21M24S Abgewiesene Meldung klären · Änderung der Technik"
+    - row "Lindenweg 4, 33129 Delbrück Ergebnis melden" [selected]:
+      - 'gridcell "Lindenweg 4, 33129 Delbrück Ergebnis melden · Zählerwechsel Frist abgelaufen: vor 2 Tagen"':
+        - text: Lindenweg 4, 33129 Delbrück Ergebnis melden · Zählerwechsel
+        - time: "Frist abgelaufen: vor 2 Tagen"
+    - row "DE00056266802AO6G56M11SN51G21M24S Besuch steht an":
+      - 'gridcell "DE00056266802AO6G56M11SN51G21M24S Besuch steht an · Änderung der Technik Frist: in 1 Tag"':
+        - text: DE00056266802AO6G56M11SN51G21M24S Besuch steht an · Änderung der Technik
+        - time: "Frist: in 1 Tag"
+    - row "Lindenweg 4, 33129 Delbrück Termin planen":
+      - 'gridcell "Lindenweg 4, 33129 Delbrück Termin planen · Zählerwechsel Frist: in 3 Tagen"':
+        - text: Lindenweg 4, 33129 Delbrück Termin planen · Zählerwechsel
+        - time: "Frist: in 3 Tagen"
+    - row "Lindenweg 4, 33129 Delbrück Storniert":
+      - gridcell "Lindenweg 4, 33129 Delbrück Storniert · Zählerwechsel"
+  - region "Feldaufträge":
+    - article:
+      - heading "Ergebnis melden" [level=2]
+      - paragraph:
+        - text: Zählerwechsel · Strom
+        - time: "Frist abgelaufen: abgelaufen vor 2 Tagen"
+      - heading "Was zu tun ist" [level=3]
+      - paragraph: Der Zähler verliert zum Jahresende seine Eichung.
+      - heading "Wann" [level=3]
+      - paragraph: Termin am 02.11.2026, 09:00 bis 11:00 Uhr
+      - paragraph: Vereinbart ist ein Tag vom 02.11.2026 bis 08.11.2026
+      - heading "Wo" [level=3]
+      - text: Lindenweg 4 33129 Delbrück
+      - paragraph: Zähler 1ESY1160123456
+      - paragraph: "Zugang: Zählerschrank im Keller, bitte bei Mustermann klingeln"
+      - radiogroup "Nächster Schritt":
+        - radio "Termin planen"
+        - text: Termin planen
+        - radio "Ergebnis melden" [checked]
+        - text: Ergebnis melden
+        - radio "Stornieren"
+        - text: Stornieren
+      - region "Ergebnis melden":
+        - heading "Ergebnis melden" [level=3]
+        - radiogroup "Ist die Arbeit getan?":
+          - radio "Erledigt" [checked]
+          - text: Erledigt
+          - radio "Nicht erledigt"
+          - text: Nicht erledigt
+        - group "Ausgebauter Zähler":
+          - text: Ausgebauter Zähler Gerätenummer
+          - textbox "Gerätenummer": 1ESY1160123456
+          - text: Zählwerk (OBIS)
+          - textbox "Zählwerk (OBIS)": 1-0:1.8.0
+          - text: Zählerstand
+          - textbox "Zählerstand"
+          - text: kWh
+          - button "Weiteres Zählwerk"
+        - group "Eingebauter Zähler":
+          - text: Eingebauter Zähler Gerätenummer
+          - textbox "Gerätenummer"
+          - text: Zählwerk (OBIS)
+          - textbox "Zählwerk (OBIS)": 1-0:1.8.0
+          - text: Zählerstand
+          - textbox "Zählerstand"
+          - text: kWh
+          - button "Weiteres Zählwerk"
+        - text: Tag des Besuchs
+        - textbox "Tag des Besuchs": 2026-11-02
+        - text: Nummer des Besuchsberichts
+        - textbox "Nummer des Besuchsberichts": MT-2
+        - text: Bemerkung (freiwillig)
+        - textbox "Bemerkung (freiwillig)"
+        - button "Melden" [disabled]
+      - status
+  - complementary "Angaben":
+    - term: Marktlokation
+    - definition: "51238696012"
+    - term: Messlokation
+    - definition: DE00056266802AO6G56M11SN51G21M24S
+    - term: Sparte
+    - definition: Strom
+    - term: Stand
+    - definition: Terminiert
+    - term: Angelegt
+    - definition: 28.10.2026, 09:00 Uhr
+    - term: Zeitraum aus
+    - definition: Eichfrist
+    - term: Dienstleister-Nr.
+    - definition: MT-2

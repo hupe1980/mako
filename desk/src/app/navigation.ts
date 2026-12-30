@@ -9,6 +9,8 @@ interface Destination {
     | "/freigaben"
     | "/ueberblick"
     | "/fristen"
+    | "/sperrauftraege"
+    | "/feldauftraege"
     | "/kunden"
     | "/prozess"
     | "/gegenparteien"
@@ -35,6 +37,10 @@ export function navigation(
     { to: "/freigaben", label: t.shell.freigaben, icon: "check" },
     { to: "/ueberblick", label: t.shell.ueberblick, icon: "bars" },
   ];
+  if (role === "netz")
+    work.push({ to: "/sperrauftraege", label: t.quellen.sperrauftraege, icon: "lock" });
+  if (role === "netz" || role === "messstelle")
+    work.push({ to: "/feldauftraege", label: t.quellen.feldauftraege, icon: "clock" });
   const lookup: Destination[] = [];
   if (role === "lieferant")
     lookup.push({ to: "/kunden", detailPrefix: "/kunde/", label: t.shell.kunden, icon: "person" });
@@ -51,10 +57,11 @@ export function navigation(
     { to: "/assistent", label: t.shell.assistent, icon: "sparkle" },
     { to: "/zustellungen", label: t.zustellungen.titel, icon: "download" },
   ];
-  if (hydrogenBalances) lookup.push({ to: "/wasserstoff", label: t.hydrogen.title, icon: "bars" });
+  if (hydrogenBalances)
+    lookup.push({ to: "/wasserstoff", label: t.shell.wasserstoff, icon: "bars" });
   if (shadowReview && role === "netz")
-    system.push({ to: "/schattenbetrieb", label: t.shadow.title, icon: "flow" });
-  system.push({ to: "/formatwechsel", label: t.formatImpact.title, icon: "flow" });
+    system.push({ to: "/schattenbetrieb", label: t.shell.schattenbetrieb, icon: "flow" });
+  system.push({ to: "/formatwechsel", label: t.shell.formatwechsel, icon: "flow" });
   system.push({ to: "/einrichtung", label: t.einrichtung.nav, icon: "tune" });
   if (import.meta.env.DEV)
     system.push({ to: "/dev/gallery", label: t.shell.gallery, icon: "grid" });

@@ -98,7 +98,7 @@ const ROLE_COLUMNS: &[(&str, &str, Site)] = &[
         "marktrolle",
         Site::At(
             "services/marktd/src/handlers/partner.rs",
-            "record.marktrolle == Some(",
+            "q.marktrolle.as_deref().is_none_or(",
         ),
     ),
     (
@@ -120,6 +120,14 @@ const ROLE_COLUMNS: &[(&str, &str, Site)] = &[
         Site::At(
             "services/processd/src/server.rs",
             "marktrolle: entry.marktrolle.clone()",
+        ),
+    ),
+    (
+        "processd",
+        "rolle",
+        Site::At(
+            "services/processd/src/feld/pg.rs",
+            "WHERE tenant = $1 AND id = $2 AND rolle = ANY($3) FOR UPDATE",
         ),
     ),
 ];

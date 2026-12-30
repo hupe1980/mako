@@ -1121,9 +1121,9 @@ impl ServerHandler for AccountingdMcpHandler {
 /// tools write, so the surface is not "read-only by construction".
 ///
 /// Every tool is mapped, not only the five that write, because accountingd's
-/// *reads* are role-split too: `read-account` is open to any token of the
+/// *reads* are role-split too: `read-account` is open to any role of the
 /// tenant, while `read-banking` and `read-books` are held to LF/MSB. A blanket
-/// gate would let a role-less token read the mandate register and the whole
+/// gate would let an ESA's token read the mandate register and the whole
 /// aging list through MCP, which the REST twins of those tools refuse.
 ///
 /// `None` means the tool is unknown here, which is refused rather than served:

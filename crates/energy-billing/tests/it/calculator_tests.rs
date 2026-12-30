@@ -9,10 +9,10 @@ use billing::Rounding::HalfAwayFromZero;
 use energy_billing::{
     AbschlagDeduction, Absetzung, AbsetzungsGrund, BillingContext, BillingEngine, BillingPeriod,
     DynamicInterval, EegMeterInput, ElectricityProvider, EmobilityMeterInput, GasMeterInput,
-    GasProvider, GridInput, HemsMeterInput, InvoiceType, MeterInput, MeteringMode, MwStProvider,
-    PositionCategory, Product, Quantities, RegulatoryRates, Sect41aAnnualComparison,
-    ServiceMeterInput, SolarMeterInput, WaermeMeterInput, WasserMeterInput,
-    behg_ct_per_kwh_for_year,
+    GasProvider, GridInput, HemsMeterInput, Invoice, InvoiceType, MeterInput, MeteringMode,
+    MwStProvider, PositionCategory, Product, ProsumerMeterInput, Quantities, RegulatoryRates,
+    Sect41aAnnualComparison, ServiceMeterInput, SolarMeterInput, WaermeMeterInput,
+    WasserMeterInput, behg_ct_per_kwh_for_year,
 };
 use rust_decimal::Decimal;
 use rust_decimal::dec;
@@ -5971,6 +5971,7 @@ fn fernwaerme_passes_through_its_co2_cost_and_states_the_emissions() {
     let tariff = j(
         r#"{"category":"WAERME","waerme_arbeitspreis_ct_per_kwh":"9.0",
              "waerme_co2_kosten_ct_per_kwh":"0.9","waerme_co2_emission_g_per_kwh":"180",
+             "waerme_ets_anteil_pct":"0",
              "waerme_erneuerbar_anteil_pct":"35"}"#,
     );
     let r = bill(
@@ -6176,7 +6177,8 @@ fn a_gas_period_without_a_recorded_section_4_price_is_refused() {
 fn fernwaerme_discloses_the_section_4_price_and_refuses_a_year_boundary() {
     let tariff = j(
         r#"{"category":"WAERME","waerme_arbeitspreis_ct_per_kwh":"9.0",
-             "waerme_co2_kosten_ct_per_kwh":"0.9","waerme_co2_emission_g_per_kwh":"180"}"#,
+             "waerme_co2_kosten_ct_per_kwh":"0.9","waerme_co2_emission_g_per_kwh":"180",
+             "waerme_ets_anteil_pct":"0"}"#,
     );
     let heat = || Quantities {
         heat: Some(WaermeMeterInput {
@@ -6211,6 +6213,82 @@ fn fernwaerme_discloses_the_section_4_price_and_refuses_a_year_boundary() {
         matches!(&err, energy_billing::EngineError::RateRefused(r) if r.satz == "CO2KostAufG"),
         "{err}"
     );
+}
+
+/// § 3 Abs. 4 Nr. 4 b CO2KostAufG: heat from EU ETS 1 plants takes the auction
+/// average of the year before the invoice is issued, the rest the § 4 Abs. 1
+/// price of the delivery year. One price for all of it misstates both parts.
+#[test]
+fn fernwaerme_prices_the_eu_ets_share_by_the_year_of_issue() {
+    let bill_with = |anteil: &str, issue_date: Option<time::Date>| {
+        let tariff = j(&format!(
+            r#"{{"category":"WAERME","waerme_arbeitspreis_ct_per_kwh":"9.0",
+                 "waerme_co2_emission_g_per_kwh":"180"{anteil}}}"#
+        ));
+        let (from, to) = (date!(2026 - 12 - 01), date!(2026 - 12 - 31));
+        let mut ctx = ctx_for(from, to);
+        ctx.issue_date = issue_date;
+        tariff.build_engine(&no_grid(), &rates_2026()).bill(
+            ctx,
+            &Quantities {
+                heat: Some(WaermeMeterInput {
+                    kwh_waerme: dec!(1000),
+                    months: Some(dec!(1)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let bestandteile = |anteil: &str, issued: time::Date| -> Vec<String> {
+        bill_with(anteil, Some(issued))
+            .expect("billable")
+            .positions
+            .iter()
+            .filter(|p| p.description.starts_with("Preisbestandteil"))
+            .map(|p| p.description.clone())
+            .collect()
+    };
+    let januar = date!(2027 - 01 - 15);
+    // 180 kg: 60 % at 60 EUR/t (delivered 2026), 40 % at 80.63 EUR/t (billed 2027).
+    let geteilt = bestandteile(r#","waerme_ets_anteil_pct":"40""#, januar);
+    assert_eq!(
+        geteilt,
+        [
+            "Preisbestandteil CO₂-Kosten (übrige Wärme, 60 %): 0.108 t CO₂ × 60 EUR/t = 6.48 EUR \
+             netto, 7.71 EUR mit Umsatzsteuer (19 %)",
+            "Preisbestandteil CO₂-Kosten (Wärme aus EU-ETS-Anlagen, 40 %): 0.072 t CO₂ × 80.63 \
+             EUR/t = 5.81 EUR netto, 6.91 EUR mit Umsatzsteuer (19 %)",
+        ]
+    );
+    // The same delivery billed in December takes the 2026 figure.
+    let dezember = bestandteile(r#","waerme_ets_anteil_pct":"100""#, date!(2026 - 12 - 31));
+    assert_eq!(dezember.len(), 1, "{dezember:?}");
+    assert!(
+        dezember[0].contains("0.18 t CO₂ × 73.86 EUR/t"),
+        "{dezember:?}"
+    );
+
+    for (anteil, issued, warum) in [
+        ("", Some(januar), "no share"),
+        (
+            r#","waerme_ets_anteil_pct":"140""#,
+            Some(januar),
+            "a share above 100 %",
+        ),
+        (r#","waerme_ets_anteil_pct":"40""#, None, "no issue date"),
+        (
+            r#","waerme_ets_anteil_pct":"40""#,
+            Some(date!(2028 - 01 - 15)),
+            "no published average",
+        ),
+    ] {
+        let err = bill_with(anteil, issued).expect_err(warum);
+        assert!(
+            matches!(&err, energy_billing::EngineError::RateRefused(r) if r.satz == "CO2KostAufG"),
+            "{warum}: {err}"
+        );
+    }
 }
 
 /// § 40 Abs. 2 EnWG applies to a dynamic tariff exactly as it does to a fixed
@@ -7500,7 +7578,7 @@ fn a_nutzungsplan_whose_shares_are_percentages_is_refused() {
 #[test]
 fn a_merged_invoice_derives_its_vat_once_from_the_merged_lines() {
     let tariff: Product = serde_json::from_str(
-        r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"3","stromsteuer_ct_per_kwh_override":"0"}"#,
+        r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"3","stromsteuer_tarif":{"art":"BEFREIUNG","grund":"NOTSTROM"}}"#,
     )
     .unwrap();
     let leg = |from, to| {
@@ -7565,4 +7643,103 @@ fn a_dynamic_position_is_rounded_once_to_the_cent() {
         .find(|p| p.has_tag("§41a"))
         .expect("the § 41a Arbeitspreis line");
     assert_eq!(ap.net_eur, dec!(0.00), "0,004995 EUR rounds once, to 0,00");
+}
+
+/// § 118 Abs. 5b Satz 3 EnWG: a Stromlieferant's invoice for 2027, 2028 or 2029
+/// names the § 24d subsidy and the Netzbetreiber's publication. A gas invoice
+/// owes no such notice, nor does a Strom invoice for another year.
+#[test]
+fn a_strom_invoice_names_the_grid_subsidy_for_2027_to_2029_only() {
+    let strom = r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"30"}"#;
+    let gas = r#"{"category":"GAS","gas_arbeitspreis_ct_per_kwh_hs":"8"}"#;
+    let rechnung = |product: &str, from, to| {
+        let product: Product = serde_json::from_str(product).unwrap();
+        let ctx = BillingContext {
+            malo_id: "51238696781".to_owned(),
+            rechnungsnummer: "R-24D".to_owned(),
+            period: BillingPeriod::new(from, to).unwrap(),
+            regulatory_rates: rates_2026(),
+            ..Default::default()
+        };
+        let mut quantities = elec(dec!(100));
+        quantities.gas = Some(GasMeterInput {
+            kwh_hs: Some(dec!(100)),
+            ..Default::default()
+        });
+        let invoice = product
+            .build_engine(&no_grid(), &rates_2026())
+            .bill(ctx, &quantities)
+            .expect("a priced period");
+        invoice.assert_valid();
+        invoice
+    };
+    let zahl = |i: &Invoice| i.positions_by_tag("netzentgeltzuschuss").count();
+    for (jahr, erwartet) in [(2026, 0), (2027, 1), (2028, 1), (2029, 1), (2030, 0)] {
+        let tag = |m| time::Date::from_calendar_date(jahr, m, 1).unwrap();
+        let i = rechnung(strom, tag(time::Month::March), tag(time::Month::April));
+        assert_eq!(zahl(&i), erwartet, "{jahr}");
+        for p in i.positions_by_tag("netzentgeltzuschuss") {
+            assert!(p.description.contains("§ 24d EnWG"));
+            assert!(p.description.contains("Internetseite"));
+            assert_eq!(p.net_eur, Decimal::ZERO);
+        }
+    }
+    let (von, bis) = (date!(2027 - 03 - 01), date!(2027 - 03 - 31));
+    assert_eq!(zahl(&rechnung(gas, von, bis)), 0);
+
+    // Two legs of one year merge into one notice.
+    let zusammen = rechnung(strom, von, bis)
+        .merge(rechnung(
+            strom,
+            date!(2027 - 04 - 01),
+            date!(2027 - 04 - 30),
+        ))
+        .unwrap();
+    assert_eq!(zahl(&zusammen), 1);
+}
+
+/// A product cannot state a Stromsteuer rate of its own: one written while
+/// 2,05 ct/kWh applied would bill it in 2027, when the rate is 0,1 ct/kWh.
+#[test]
+fn a_product_states_no_stromsteuer_rate() {
+    let err = serde_json::from_str::<Product>(
+        r#"{"category":"STROM","arbeitspreis_ct_per_kwh":"3","stromsteuer_ct_per_kwh_override":"2.05"}"#,
+    )
+    .expect_err("an unknown field");
+    assert!(err.to_string().contains("stromsteuer_ct_per_kwh_override"));
+}
+
+/// The exemption's ground reaches the grid draw of a prosumer too.
+#[test]
+fn a_prosumers_grid_draw_follows_the_stromsteuer_tarif() {
+    let bill = |tarif: &str| {
+        let product: Product = serde_json::from_str(&format!(
+            r#"{{"category":"STROM","arbeitspreis_ct_per_kwh":"30","stromsteuer_tarif":{tarif}}}"#
+        ))
+        .unwrap();
+        let ctx = BillingContext {
+            malo_id: "51238696781".to_owned(),
+            rechnungsnummer: "R-PRO".to_owned(),
+            period: BillingPeriod::new(date!(2026 - 03 - 01), date!(2026 - 03 - 31)).unwrap(),
+            regulatory_rates: rates_2026(),
+            ..Default::default()
+        };
+        let quantities = Quantities {
+            prosumer: Some(ProsumerMeterInput {
+                grid_consumption_kwh: dec!(100),
+                self_consumption_kwh: dec!(50),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        product
+            .build_engine(&no_grid(), &rates_2026())
+            .bill(ctx, &quantities)
+            .unwrap()
+            .positions_by_tag("stromsteuer")
+            .map(|p| p.net_eur)
+            .sum::<Decimal>()
+    };
+    assert_eq!(bill(r#"{"art":"REGEL"}"#), dec!(2.05));
+    assert_eq!(bill(r#"{"art":"BEFREIUNG","grund":"NOTSTROM"}"#), dec!(0));
 }

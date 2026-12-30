@@ -117,10 +117,23 @@ pub const GELI_SPERRUNG_BEAUFTRAGEN: &str = "geli.sperrung.beauftragen";
 pub const GELI_ENTSPERRUNG_BEAUFTRAGEN: &str = "geli.entsperrung.beauftragen";
 /// LFG: cancel either order while the GNB has not carried it out (ORDCHG 39000).
 pub const GELI_SPERRUNG_STORNIEREN: &str = "geli.sperrung.stornieren";
-/// NB: report a Sperrauftrag as carried out (IFTSTA on the 17115 process).
-pub const GPKE_SPERRUNG_BESTAETIGEN: &str = "gpke.sperrung.bestaetigen";
-/// NB: report a Sperrauftrag as not carried out (IFTSTA on the 17115 process).
-pub const GPKE_SPERRUNG_FEHLGESCHLAGEN: &str = "gpke.sperrung.fehlgeschlagen";
+/// NB → LF: answer a received Sperr- or Entsperrauftrag out of `E_0470` /
+/// `E_0497` (ORDRSP 19116 / 19117). Body: [`SperrungBeantworten`].
+pub const GPKE_SPERRUNG_BEANTWORTEN: &str = "gpke.sperrung.beantworten";
+/// NB → LF: answer the Stornierung 39000 out of `E_0468` (ORDRSP 19128 /
+/// 19129). Body: [`SperrungStornierungBeantworten`].
+pub const GPKE_SPERRUNG_STORNIERUNG_BEANTWORTEN: &str = "gpke.sperrung.stornierung.beantworten";
+/// NB → LF and MSB: report the outcome of a confirmed order (IFTSTA 21039).
+/// Body: [`SperrungAusfuehrungMelden`].
+pub const GPKE_SPERRUNG_AUSFUEHRUNG_MELDEN: &str = "gpke.sperrung.ausfuehrung.melden";
+/// GNB: [`GPKE_SPERRUNG_BEANTWORTEN`] in the Sparte Gas, out of `E_1000` /
+/// `E_1004`.
+pub const GELI_SPERRUNG_BEANTWORTEN: &str = "geli.sperrung.beantworten";
+/// GNB: [`GPKE_SPERRUNG_STORNIERUNG_BEANTWORTEN`] in the Sparte Gas, out of
+/// `E_1006`.
+pub const GELI_SPERRUNG_STORNIERUNG_BEANTWORTEN: &str = "geli.sperrung.stornierung.beantworten";
+/// GNB: [`GPKE_SPERRUNG_AUSFUEHRUNG_MELDEN`] in the Sparte Gas.
+pub const GELI_SPERRUNG_AUSFUEHRUNG_MELDEN: &str = "geli.sperrung.ausfuehrung.melden";
 
 // ── GeLi Gas ──────────────────────────────────────────────────────────────────
 
@@ -319,6 +332,9 @@ pub const GELI_ANFRAGE_SPERRUNG_BEANTWORTEN: &str = "geli.anfrage-sperrung.beant
 /// MSB: answer a received ORDERS 17011 Änderung der Technik with ORDRSP 19005
 /// / 19006 out of `E_0249` / `E_0250` / `E_0279` / `E_0283`.
 pub const WIM_TECHNIK_AENDERUNG_BEANTWORTEN: &str = "wim.technik-aenderung.beantworten";
+/// MSB: report the visit on a confirmed 17011: a failure goes to the Besteller
+/// as IFTSTA 21027 / 21025 out of `E_0286`. Body: [`TechnikAusfuehrungMelden`].
+pub const WIM_TECHNIK_AUSFUEHRUNG_MELDEN: &str = "wim.technik-aenderung.ausfuehrung-melden";
 /// MSB: refuse an Anfrage / Anforderung / Reklamation von Werten (ORDERS
 /// 17102 / 17004 / 17113) with ORDRSP 19102 / 19007 / 19114.
 pub const GPKE_DATENABRUF_ABLEHNEN: &str = "gpke.datenabruf.ablehnen";
@@ -453,8 +469,12 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     GELI_SPERRUNG_BEAUFTRAGEN,
     GELI_ENTSPERRUNG_BEAUFTRAGEN,
     GELI_SPERRUNG_STORNIEREN,
-    GPKE_SPERRUNG_BESTAETIGEN,
-    GPKE_SPERRUNG_FEHLGESCHLAGEN,
+    GPKE_SPERRUNG_BEANTWORTEN,
+    GPKE_SPERRUNG_STORNIERUNG_BEANTWORTEN,
+    GPKE_SPERRUNG_AUSFUEHRUNG_MELDEN,
+    GELI_SPERRUNG_BEANTWORTEN,
+    GELI_SPERRUNG_STORNIERUNG_BEANTWORTEN,
+    GELI_SPERRUNG_AUSFUEHRUNG_MELDEN,
     GELI_EOG_ANMELDEN,
     GELI_STAMMDATEN_AENDERUNG_BEANTWORTEN,
     GELI_STAMMDATEN_AENDERUNG_SENDEN,
@@ -472,6 +492,7 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     GPKE_ANFRAGE_SPERRUNG_BEANTWORTEN,
     GELI_ANFRAGE_SPERRUNG_BEANTWORTEN,
     WIM_TECHNIK_AENDERUNG_BEANTWORTEN,
+    WIM_TECHNIK_AUSFUEHRUNG_MELDEN,
     GPKE_DATENABRUF_ABLEHNEN,
     GPKE_DATENABRUF_WERTE_SENDEN,
     GPKE_CONFIGURATION_ORDER,
@@ -610,6 +631,77 @@ pub struct ZukuenftigeZuordnung {
     pub mp_id: String,
     /// The Zuordnungsbeginn the NB confirmed, `YYYY-MM-DD` or `YYYYMMDD`.
     pub zuordnungsbeginn: String,
+}
+
+/// The `payload` of [`WIM_TECHNIK_AUSFUEHRUNG_MELDEN`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TechnikAusfuehrungMelden {
+    /// MP-ID of the NB or LF that sent the Auftrag.
+    pub absender_mp_id: String,
+    /// The Auftrag's `BGM` DE 1004.
+    pub dokumentennummer: String,
+    /// The reference of the documented visit.
+    pub field_report: String,
+    /// The German calendar day of the visit, not before the confirmed period.
+    pub visit_on: time::Date,
+    /// `ERFOLGREICH`, or why it failed in the words of `E_0286`
+    /// (`mako_pruefung::msb::technik::TechnikDurchfuehrung`).
+    pub outcome: String,
+    /// What happened — Muss beside `SONSTIGES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// The `payload` of [`GPKE_SPERRUNG_BEANTWORTEN`] and
+/// [`GELI_SPERRUNG_BEANTWORTEN`]. See [`GpkeEogAnmelden`] for why it is shared.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SperrungBeantworten {
+    /// The Marktlokation of the order.
+    pub malo_id: String,
+    /// The process the order opened, as its notice names it.
+    pub process_id: mako_engine::ids::ProcessId,
+    /// The code of the Sparte's tree; its Cluster picks 19116 or 19117.
+    pub antwortcode: String,
+    /// `SG2 FTX+AAP` — the reason, Muss beside `A05` of a Sperrauftrag and
+    /// `A99`, refused beside any other code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bemerkung: Option<String>,
+    /// The individual costs, Muss beside `A09` of a Sperrauftrag and refused
+    /// beside any other code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kosten: Option<mako_engine::payload::Einzelkosten>,
+}
+
+/// The `payload` of [`GPKE_SPERRUNG_STORNIERUNG_BEANTWORTEN`] and
+/// [`GELI_SPERRUNG_STORNIERUNG_BEANTWORTEN`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SperrungStornierungBeantworten {
+    /// The Marktlokation of the order.
+    pub malo_id: String,
+    /// The process of the order the LF cancels.
+    pub process_id: mako_engine::ids::ProcessId,
+    /// The code of `E_0468` resp. `E_1006`; its Cluster picks 19128 or 19129.
+    pub antwortcode: String,
+}
+
+/// The `payload` of [`GPKE_SPERRUNG_AUSFUEHRUNG_MELDEN`] and
+/// [`GELI_SPERRUNG_AUSFUEHRUNG_MELDEN`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SperrungAusfuehrungMelden {
+    /// The Marktlokation of the order.
+    pub malo_id: String,
+    /// The process of the confirmed order.
+    pub process_id: mako_engine::ids::ProcessId,
+    /// What happened on site.
+    pub ergebnis: mako_engine::sperrung_nb::Ausfuehrung,
+    /// The MSB a success is reported to as well. Absent, `makod` takes the one
+    /// `marktd` assigns to the Marktlokation on the day of the act.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msb_mp_id: Option<String>,
 }
 
 /// The `payload` of [`GELI_EOG_ANMELDEN`] — the GNB's Anmeldung `EoG` 44013.

@@ -226,7 +226,12 @@ pub async fn post_zaehlerstandsgang(
             Err(error) => return error.into_response(),
         };
 
-    let factors = if sparte.requires_conversion() {
+    let register: Option<metering::ObisCode> =
+        req.obis_code.as_deref().and_then(|s| s.parse().ok());
+    // A thermal gas meter counts kWh already; only a volume is converted.
+    let factors = if sparte.requires_conversion()
+        && crate::domain::register::register_unit(sparte, register) == sparte.measured_unit()
+    {
         match super::convert::gas_factors(req.brennwert_kwh_per_m3, req.zustandszahl) {
             Ok(pair) => Some(pair),
             Err(error) => return error.into_response(),
@@ -267,8 +272,6 @@ pub async fn post_zaehlerstandsgang(
     // ── Parse the readings ───────────────────────────────────────────────────
     let mut zsg: Vec<Zaehlerstand> = Vec::with_capacity(req.readings.len());
     let mut rejected: Vec<String> = Vec::new();
-    let register: Option<metering::ObisCode> =
-        req.obis_code.as_deref().and_then(|s| s.parse().ok());
     for r in &req.readings {
         // A register counts upward from zero; a negative Zählerstand is a decode
         // fault, not a measurement.
@@ -446,7 +449,13 @@ pub async fn post_zaehlerstandsgang(
             quality: iv.quality(),
             pid: 0,
             sparte,
-            obis_code: iv.obis().map(|c| c.to_string()),
+            obis_code: iv
+                .obis()
+                .map(|c| match factors {
+                    Some(_) => crate::domain::register::converted_code(c),
+                    None => c,
+                })
+                .map(|c| c.to_string()),
             tenant: tenant.clone(),
             source: ingestion_source,
             push_session: Some(session_id.clone()),
@@ -632,7 +641,11 @@ pub(crate) async fn get_zaehlerstandsgang(
                         "zaehlerstand": r.zaehlerstand.to_string(),
                         // The unit the register counts, not the settlement unit:
                         // a gas Zählerstand is m³ and stays m³.
-                        "unit": r.sparte.measured_unit().as_str(),
+                        "unit": crate::domain::register::register_unit(
+                            r.sparte,
+                            r.obis_code.as_deref().and_then(|s| s.parse().ok()),
+                        )
+                        .as_str(),
                         "quality": crate::store::quality_to_str(r.quality),
                         "obis_code": r.obis_code,
                     })
@@ -737,7 +750,7 @@ mod tests {
         // Value group C is a Messgröße on a gas code, not a direction, so there
         // is no Lastgang code to map onto and inventing one would relabel the
         // series with something that means a different quantity.
-        let gas: ObisCode = "7-1:99.33.17".parse().expect("obis");
+        let gas: ObisCode = "7-1:33.2.0".parse().expect("obis");
         assert_eq!(lastgang_code(Some(gas)), None);
         assert_eq!(lastgang_code(None), None);
     }

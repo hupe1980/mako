@@ -54,7 +54,7 @@
 //! | 55006 | Ablehnung Abmeldung (NB → LF)                   | 55004 reject |
 //!
 //!
-//! ORDERS Sperrung (PIDs 17115/17116/17117) is handled by `GpkeSperrungWorkflow` — see
+//! ORDERS Sperrung (PIDs 17115/17117) is handled by `GpkeSperrungWorkflow` — see
 //! the [`sperrung`][crate::sperrung] module.
 //!
 //! **PID 55555** is "Anfrage Daten der individuellen Bestellung" (GPKE Teil 4) —
@@ -78,8 +78,6 @@
 //! - **APERAK** — technical acknowledgement, **45 Minuten** (Sonntag 12:00 on a Saturday)
 //!   (APERAK AHB 1.1 Kap. 2.4.1), a different clock from the business answer
 
-use std::collections::HashMap;
-
 use mako_fristen::antwort::{
     CONSUMPTION_REGISTRATION_ANSWER_PIDS, DEREGISTRATION_ANSWER_PIDS,
     GENERATION_REGISTRATION_ANSWER_PIDS, SUPPLIER_TERMINATION_ANSWER_PIDS,
@@ -89,11 +87,9 @@ use mako_engine::envelope::{Richtung, Verlauf};
 use mako_engine::types::Pruefidentifikator;
 use mako_engine::{
     deadline::Deadline,
-    envelope::EventEnvelope,
     error::WorkflowError,
     ids::DeadlineId,
     outbox::PendingOutbox,
-    projection::Projection,
     types::{MaLo, MarktpartnerCode, MessageRef},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
@@ -138,7 +134,7 @@ pub const WORKFLOW_NAME: &str = "gpke-supplier-change";
 /// | 55004 | Abmeldung / Lieferende verb. MaLo (LFN → NB)      | S2.1–S2.2 ✅ |
 /// | 55077 | Anmeldung Lieferbeginn erz. MaLo (LFN → NB)       | S2.1–S2.2 ✅ |
 ///
-/// ORDERS Sperrung (PIDs 17115/17116/17117) is handled by `GpkeSperrungWorkflow`
+/// ORDERS Sperrung (PIDs 17115/17117) is handled by `GpkeSperrungWorkflow`
 /// (see `sperrung` module). **PID 55555** is the GPKE Teil 4 data request
 /// („Anfrage Daten der individuellen Bestellung", `gpke-anfrage-bestellung`) and
 /// **PID 55557** the Änderung MSB-Abrechnungsdaten der MaLo, which is an
@@ -1006,7 +1002,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                 // PID guard — accepts only inbound ANFRAGE PIDs per UTILMD AHB S2.1/S2.2.
                 // Response PIDs 55002/55003, 55005/55006 are outbound; they are derived
                 // internally by response_pid_for() and stored in AntwortGesendet events.
-                // ORDERS Sperrung (17115/17116/17117) is routed to GpkeSperrungWorkflow.
+                // ORDERS Sperrung (17115/17117) is routed to GpkeSperrungWorkflow.
                 // PID 55555 is "Anfrage Daten der individuellen Bestellung" (GPKE Teil 4).
                 //
                 // PIDs 55007–55009 (NB-seitiges Lieferende, NB→LF) are routed to
@@ -1016,7 +1012,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     return Err(WorkflowError::rejected(format!(
                         "expected an inbound ANFRAGE PID (55001, 55004 or 55077), \
                          got {pid}. Response PIDs (55002/55003, 55005/55006) \
-                         are outbound only. ORDERS Sperrung (17115/17116/17117) \
+                         are outbound only. ORDERS Sperrung (17115/17117) \
                          routes to GpkeSperrungWorkflow.",
                     )));
                 }
@@ -1496,131 +1492,6 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     Ok(WorkflowOutput::with_outbox(vec![event], outbox))
                 }
             }
-        }
-    }
-}
-
-// ── Read-model projection ─────────────────────────────────────────────────────
-
-/// Business data available once the process has been initiated.
-///
-/// All fields are guaranteed present once the `Initiated` event has been applied.
-/// Use [`SupplierChangeRecord::details`] to access this.
-#[derive(Debug, Clone)]
-pub struct InitiatedDetails {
-    /// EIC/MaLo supply location code.
-    pub location_id: MaLo,
-    /// New supplier GLN.
-    pub new_supplier: MarktpartnerCode,
-    /// Grid operator GLN.
-    pub grid_operator: MarktpartnerCode,
-    /// BDEW Prüfidentifikator (e.g. 55001).
-    pub pruefidentifikator: Pruefidentifikator,
-}
-
-/// Read-model record for a single supplier-change process stream.
-///
-/// Starts in the `New` state (no business data yet). Once the `Initiated` event
-/// is applied, [`details`][Self::details] carries the full `InitiatedDetails`.
-/// Callers downstream of `Initiated` can call `details().expect("…")` or match on it.
-#[derive(Debug)]
-pub struct SupplierChangeRecord {
-    /// Current lifecycle status label (e.g. `"Initiated"`, `"Active"`).
-    pub status: &'static str,
-    /// Business data populated on `Initiated`; `None` while still in `New` state.
-    pub details: Option<InitiatedDetails>,
-    /// Total events processed for this stream.
-    pub event_count: usize,
-}
-
-impl Default for SupplierChangeRecord {
-    fn default() -> Self {
-        Self {
-            status: "New",
-            details: None,
-            event_count: 0,
-        }
-    }
-}
-
-/// In-process read model that tracks status across all GPKE supplier-change
-/// streams. Feed via [`mako_engine::projection::ProjectionRunner`].
-#[derive(Debug, Default)]
-pub struct SupplierChangeProjection {
-    /// Map of stream ID → record.
-    pub records: HashMap<String, SupplierChangeRecord>,
-    /// Highest event sequence number processed.
-    pub last_seq: u64,
-}
-
-impl Projection for SupplierChangeProjection {
-    fn name(&self) -> &'static str {
-        "SupplierChangeProjection"
-    }
-
-    fn handle_event(&mut self, envelope: &EventEnvelope) {
-        self.last_seq = self.last_seq.max(envelope.sequence_number);
-
-        let record = self
-            .records
-            .entry(envelope.stream_id.as_str().to_owned())
-            .or_default();
-        record.event_count += 1;
-
-        let Ok(event) = GpkeSupplierChangeWorkflow::decode_event(
-            &envelope.event_type,
-            envelope.schema_version,
-            envelope.payload.clone(),
-        ) else {
-            return;
-        };
-
-        match event {
-            SupplierChangeEvent::Initiated {
-                location_id,
-                new_supplier,
-                grid_operator,
-                pruefidentifikator,
-                ..
-            } => {
-                record.status = "Initiated";
-                record.details = Some(InitiatedDetails {
-                    location_id,
-                    new_supplier,
-                    grid_operator,
-                    pruefidentifikator,
-                });
-            }
-            SupplierChangeEvent::ValidationPassed { .. } => {
-                record.status = "ValidationPassed";
-            }
-            SupplierChangeEvent::AntwortGesendet { accepted, .. } => {
-                record.status = if accepted {
-                    "AntwortGesendet"
-                } else {
-                    "Rejected"
-                };
-            }
-            SupplierChangeEvent::Activated => {
-                record.status = "Active";
-            }
-            SupplierChangeEvent::Rejected { .. } => {
-                record.status = "Rejected";
-            }
-            SupplierChangeEvent::DeadlineExpired { .. } => {
-                record.status = "FristAbgelaufen";
-            }
-            SupplierChangeEvent::AufhebungGesendet(_) => {
-                // Informational — does not change the status label.
-            }
-        }
-    }
-
-    fn last_sequence(&self) -> Option<u64> {
-        if self.last_seq == 0 {
-            None
-        } else {
-            Some(self.last_seq)
         }
     }
 }

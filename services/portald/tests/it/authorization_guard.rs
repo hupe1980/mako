@@ -26,7 +26,7 @@ use tower::ServiceExt as _;
 ///
 /// The MaLo belongs to somebody else; the point of each case is that the answer
 /// must not depend on whether it exists.
-fn routes() -> Vec<(Method, &'static str, Option<&'static str>)> {
+pub(super) fn routes() -> Vec<(Method, &'static str, Option<&'static str>)> {
     vec![
         (Method::GET, "/api/v1/portal/51238696012/dashboard", None),
         (Method::GET, "/api/v1/portal/51238696012/lastgang", None),
@@ -60,7 +60,9 @@ fn routes() -> Vec<(Method, &'static str, Option<&'static str>)> {
         (
             Method::POST,
             "/api/v1/portal/51238696012/tarifwechsel",
-            Some(r#"{"new_product_code":"OEKO24","wirksamkeit":"2027-01-01"}"#),
+            Some(
+                r#"{"angebot_id":"0195f6c2-0000-7000-8000-000000000003","wirksamkeit":"2027-02-01"}"#,
+            ),
         ),
         (
             Method::POST,
@@ -111,7 +113,11 @@ async fn stub_upstreams(verdict: StatusCode) -> String {
 }
 
 pub(super) async fn app(vertragd_verdict: StatusCode) -> axum::Router {
-    let base = stub_upstreams(vertragd_verdict).await;
+    app_on(&stub_upstreams(vertragd_verdict).await).await
+}
+
+/// The portal with every upstream at `base`.
+pub(super) async fn app_on(base: &str) -> axum::Router {
     let toml_src = format!(
         r#"
 tenant = "stadtwerke-musterstadt"
@@ -122,6 +128,7 @@ billingd_url    = "{base}"
 accountingd_url = "{base}"
 einsd_url       = "{base}"
 marktd_url      = "{base}"
+outputd_url     = "{base}"
 "#
     );
     let cfg: portald::config::PortaldConfig = toml::from_str(&toml_src).expect("config parses");

@@ -603,20 +603,37 @@ pub trait OutboxStore: Send + Sync {
     #[must_use = "dropping an enqueue Result silently loses outbound EDIFACT messages"]
     async fn enqueue(&self, messages: &[OutboxMessage]) -> Result<(), EngineError>;
 
-    /// Return up to `limit` messages ready for delivery as of `now`.
+    /// Return up to `limit` messages ready for delivery as of `now` that
+    /// `wanted` accepts, oldest first.
     ///
-    /// A message is ready when `deliver_after` is `None` or `<= now`.
-    /// Results are ordered **oldest-first** by `created_at`.
+    /// A message is ready when `deliver_after` is `None` or `<= now`. The limit
+    /// counts accepted messages only: one outbox feeds several workers, and a
+    /// limit applied first would let a backlog of one worker's messages hide
+    /// every message of another.
     ///
     /// # Errors
     ///
     /// Returns [`EngineError::Outbox`] on storage failure.
     #[must_use = "dropping a pending Result silently discards outbox delivery work"]
+    async fn pending_where(
+        &self,
+        limit: usize,
+        now: OffsetDateTime,
+        wanted: &(dyn Fn(&OutboxMessage) -> bool + Sync),
+    ) -> Result<Vec<OutboxMessage>, EngineError>;
+
+    /// [`OutboxStore::pending_where`] over every message.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Outbox`] on storage failure.
     async fn pending(
         &self,
         limit: usize,
         now: OffsetDateTime,
-    ) -> Result<Vec<OutboxMessage>, EngineError>;
+    ) -> Result<Vec<OutboxMessage>, EngineError> {
+        self.pending_where(limit, now, &|_| true).await
+    }
 
     /// Return up to `limit` messages ready for delivery right now.
     ///
@@ -698,12 +715,13 @@ impl<S: OutboxStore> OutboxStore for Arc<S> {
         self.as_ref().enqueue(messages).await
     }
 
-    async fn pending(
+    async fn pending_where(
         &self,
         limit: usize,
         now: OffsetDateTime,
+        wanted: &(dyn Fn(&OutboxMessage) -> bool + Sync),
     ) -> Result<Vec<OutboxMessage>, EngineError> {
-        self.as_ref().pending(limit, now).await
+        self.as_ref().pending_where(limit, now, wanted).await
     }
 
     async fn acknowledge(&self, id: OutboxMessageId) -> Result<(), EngineError> {
@@ -767,10 +785,11 @@ impl OutboxStore for NoopOutboxStore {
         Ok(())
     }
 
-    async fn pending(
+    async fn pending_where(
         &self,
         _limit: usize,
         _now: OffsetDateTime,
+        _wanted: &(dyn Fn(&OutboxMessage) -> bool + Sync),
     ) -> Result<Vec<OutboxMessage>, EngineError> {
         Ok(Vec::new())
     }
@@ -838,15 +857,16 @@ impl OutboxStore for InMemoryOutboxStore {
         Ok(())
     }
 
-    async fn pending(
+    async fn pending_where(
         &self,
         limit: usize,
         now: OffsetDateTime,
+        wanted: &(dyn Fn(&OutboxMessage) -> bool + Sync),
     ) -> Result<Vec<OutboxMessage>, EngineError> {
         let map = self.inner.read().await;
         let mut ready: Vec<_> = map
             .values()
-            .filter(|m| m.deliver_after.is_none_or(|d| d <= now))
+            .filter(|m| m.deliver_after.is_none_or(|d| d <= now) && wanted(m))
             .cloned()
             .collect();
         // Stable ordering: oldest first so the delivery worker processes in

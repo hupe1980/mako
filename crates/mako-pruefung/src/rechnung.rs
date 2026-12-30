@@ -1722,13 +1722,18 @@ mod tests {
     }
 
     /// `E_0264` and `E_0406` share catch-all letters and mean different things:
-    /// `A99` is „sonstiger Fehler auf Positionsebene" in both, but `A24` is the
-    /// ESA total check where `E_0406` uses `A70`. Resolving a code without
+    /// `A99` is „Sonstiger Fehler auf Positionsebene" in both, but `A24` is the
+    /// ESA total check and a wrong Umsatzsteuersatz in `E_0406`, whose total
+    /// check is `A70`. Resolving a code without
     /// naming its tree is what this guards.
     #[test]
     fn the_esa_total_check_is_not_the_netznutzung_one() {
         assert!(lookup(ESA.rechnung, "A70").is_none());
-        assert!(lookup(crate::codes::EBD_NETZNUTZUNGSRECHNUNG, "A24").is_none());
+        let a24 = |tree| lookup(tree, "A24").expect("published").bedeutung;
+        assert_ne!(
+            a24(ESA.rechnung),
+            a24(crate::codes::EBD_NETZNUTZUNGSRECHNUNG)
+        );
     }
 
     // ── Family-exhaustive guards ─────────────────────────────────────────────

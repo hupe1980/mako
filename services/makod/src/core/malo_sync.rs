@@ -108,7 +108,13 @@ pub struct MarktdMalo {
 #[derive(Debug, Deserialize)]
 struct MarktdPage {
     items: Vec<MarktdMalo>,
-    total: u64,
+    /// MaLo-IDs `marktd` could not read and left out of `items`.
+    #[serde(default)]
+    undecodable: Vec<String>,
+    /// Where the next page starts; `null` on the last. Required: an answer
+    /// that does not say whether it is complete is no backfill.
+    #[serde(deserialize_with = "Option::deserialize")]
+    weiter: Option<String>,
 }
 
 /// The cache record for `rec`, as of `today`.
@@ -305,13 +311,15 @@ impl MaloSync {
     /// The first page read or cache write that fails.
     pub async fn backfill(&self) -> Result<usize, SyncError> {
         let mut cached = 0_usize;
-        let mut page = 0_u32;
+        let mut nach: Option<String> = None;
         loop {
             let url = format!("{}/api/v1/malos", self.base_url);
+            let mut query = vec![("limit", PAGE_SIZE.to_string())];
+            query.extend(nach.clone().map(|n| ("nach", n)));
             let resp = self
                 .http
                 .get(&url)
-                .query(&[("page", page), ("size", PAGE_SIZE)])
+                .query(&query)
                 .bearer_auth(self.api_key.expose_secret())
                 .send()
                 .await
@@ -321,7 +329,12 @@ impl MaloSync {
                 .json()
                 .await
                 .map_err(|e| SyncError::Marktd(format!("GET {url}: {e}")))?;
-            let n = body.items.len();
+            if !body.undecodable.is_empty() {
+                warn!(
+                    malos = ?body.undecodable,
+                    "malo sync: marktd cannot read these MaLos; they are not in the cache"
+                );
+            }
             for rec in &body.items {
                 let newer = self
                     .applied
@@ -333,11 +346,15 @@ impl MaloSync {
                     cached += 1;
                 }
             }
-            let seen = u64::from(page + 1) * u64::from(PAGE_SIZE);
-            if n < PAGE_SIZE as usize || seen >= body.total {
-                return Ok(cached);
+            match body.weiter {
+                None => return Ok(cached),
+                Some(next) if nach.as_ref().is_some_and(|n| next <= *n) => {
+                    return Err(SyncError::Marktd(format!(
+                        "GET {url} does not advance past {next}"
+                    )));
+                }
+                Some(next) => nach = Some(next),
             }
-            page += 1;
         }
     }
 

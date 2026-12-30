@@ -121,7 +121,7 @@ fn unauthenticated_by_design(handler: &str) -> Option<&'static str> {
         "ingest_webhook" => {
             Some("authenticated by the inbound Standard Webhooks signature, not by a bearer token")
         }
-        "metrics" => Some("Prometheus scrape target; aggregates only, no per-customer data"),
+        "metrics" => Some("operations listener only; aggregates, no per-customer data"),
         _ => None,
     }
 }

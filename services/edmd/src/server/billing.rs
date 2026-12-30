@@ -10,6 +10,35 @@ use crate::calendar::as_time;
 const IMBALANCE_LEGAL_BASIS: &str =
     "GPKE (BK6-24-174) Teil 1 Kap. 8.4 (Strom) · GaBi Gas 2.1 (BK7-24-01-008) Ziff. 3a (Gas)";
 
+/// A failed settlement read, answered. An interval no reading divides at the
+/// period's edge is `422 interval_crosses_period`, naming the interval; every
+/// other failure is edmd's own.
+fn settlement_read_failed(err: crate::domain::error::EdmError, what: String) -> ApiError {
+    if let crate::domain::error::EdmError::IntervalCrossesPeriod {
+        malo_id,
+        interval_from,
+        interval_to,
+        period_from,
+        period_to,
+    } = &err
+    {
+        let rfc3339 = |t: &OffsetDateTime| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_else(|_| t.to_string())
+        };
+        return ApiError::unprocessable(err.to_string())
+            .with_code("interval_crosses_period")
+            .with_fields(serde_json::json!({
+                "malo_id": malo_id,
+                "interval_from": rfc3339(interval_from),
+                "interval_to": rfc3339(interval_to),
+                "period_from": period_from.to_string(),
+                "period_to": period_to.to_string(),
+            }));
+    }
+    ApiError::internal(anyhow::Error::from(err).context(what))
+}
+
 /// The commodity a settlement query balances on: `?sparte=`, else the Sparte
 /// the MaLo's readings are stored under (`domain::settlement_sparte`). A gas
 /// period runs on the 06:00–06:00 Gastag, so a read assuming Strom would carry
@@ -212,10 +241,10 @@ pub(crate) async fn get_imbalance(
         Err(crate::domain::error::EdmError::InvalidMaloId { malo_id, reason }) => {
             ApiError::bad_request(format!("{malo_id}: {reason}")).into_response()
         }
-        Err(err) => ApiError::internal(
-            anyhow::Error::from(err).context(format!("get_imbalance failed (malo_id {malo_id})")),
-        )
-        .into_response(),
+        Err(err) => {
+            settlement_read_failed(err, format!("get_imbalance failed (malo_id {malo_id})"))
+                .into_response()
+        }
     }
 }
 
@@ -254,6 +283,8 @@ pub(crate) struct BillingPeriodParams {
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
+        (status = 404, description = "No billable reading in the period", body = mako_service::ApiError),
+        (status = 422, description = "`interval_crosses_period`: an interval runs across the period's edge and no reading divides it; or no Sparte is stored", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
     )
 )]
@@ -315,9 +346,9 @@ pub(crate) async fn get_billing_period(
     match state.repo.billing_period(&q).await {
         Ok(Some(period)) => Json(serde_json::to_value(period).unwrap_or_default()).into_response(),
         Ok(None) => ApiError::NotFound.into_response(),
-        Err(err) => ApiError::internal(
-            anyhow::Error::from(err)
-                .context(format!("get_billing_period failed (malo_id {malo_id})")),
+        Err(err) => settlement_read_failed(
+            err,
+            format!("get_billing_period failed (malo_id {malo_id})"),
         )
         .into_response(),
     }
@@ -345,6 +376,7 @@ pub(crate) async fn get_billing_period(
 /// This is the collection form; `GET /api/v1/billing-period/{malo_id}` returns
 /// the aggregate for a single MaLo.
 #[derive(serde::Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct BillingPeriodsParams {
     /// Period start date inclusive (YYYY-MM-DD). Defaults to the start of the
@@ -355,9 +387,39 @@ pub(crate) struct BillingPeriodsParams {
     /// Optional tenant filter. It must equal the authorised tenant; it exists so
     /// a caller can assert which tenant it believes it is talking to.
     tenant: Option<String>,
-    /// Max MaLos to return (default 1000, hard cap 5000). The collection is a
-    /// discovery surface, so it is always bounded.
+    /// Only MaLos of this commodity (`STROM`, `GAS`).
+    sparte: Option<String>,
+    /// MaLos per page (default 1000, at most 5000).
     limit: Option<i64>,
+    /// The `weiter` of the previous page.
+    nach: Option<String>,
+}
+
+/// One MaLo with readings in the window.
+#[derive(Debug, serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct DiscoveredMalo {
+    malo_id: String,
+    /// Start of the first reading in the window.
+    first_interval: String,
+    /// End of the last reading in the window.
+    last_interval: String,
+    /// The commodity the readings are stored under.
+    sparte: Option<String>,
+    interval_count: i64,
+}
+
+/// A page of the MaLos with readings in a window, in `malo_id` order.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct BillingPeriodsPage {
+    billing_periods: Vec<DiscoveredMalo>,
+    #[schema(format = Date)]
+    from: String,
+    #[schema(format = Date)]
+    to: String,
+    /// Pass as `nach` for the next page; `null` states that the list is
+    /// complete, and is always present for a caller to require.
+    #[schema(required)]
+    weiter: Option<String>,
 }
 
 #[utoipa::path(
@@ -366,8 +428,8 @@ pub(crate) struct BillingPeriodsParams {
     tag = "billing",
     params(BillingPeriodsParams),
     responses(
-        (status = 200, description = "OK", body = serde_json::Value),
-        (status = 400, description = "Malformed request", body = mako_service::ApiError),
+        (status = 200, description = "A page of the MaLos with readings in the window", body = BillingPeriodsPage),
+        (status = 400, description = "Malformed request, or an unknown Sparte", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
@@ -430,69 +492,108 @@ pub(crate) async fn list_billing_periods(
     };
     let (from_ts, to_ts) = (first.start(), last.end());
 
-    // Cross-MaLo discovery over the version-resolved relation. `from` is a SQL
-    // reserved word, hence quoted; the bounds and the tenant travel as bound
-    // parameters so no value reaches the SQL text, and `limit` is clamped above
-    // before it is rendered.
+    let sparte = match params.sparte.as_deref() {
+        None => None,
+        Some(raw) => match crate::domain::settlement_sparte(Some(raw), None) {
+            Ok(s) => Some(s.as_str().to_uppercase()),
+            Err(e) => return ApiError::bad_request(e).into_response(),
+        },
+    };
+    let nach = params.nach.filter(|n| !n.is_empty());
+
     let store = state.repo.store();
-    let sql = format!(
+    // One row past the page, so a page of exactly `limit` MaLos is known to be
+    // the last one.
+    let sql = discovery_sql(
+        &store.resolved_table(),
+        sparte.is_some(),
+        nach.is_some(),
+        limit + 1,
+    );
+    let text = |v: String| datafusion::scalar::ScalarValue::Utf8(Some(v));
+    let mut bound = vec![
+        text(resource_tenant.to_owned()),
+        ts_param(as_time(from_ts)),
+        ts_param(as_time(to_ts)),
+    ];
+    bound.extend(sparte.map(text));
+    bound.extend(nach.map(text));
+
+    let rows = match store
+        .query_with_params(&sql, bound)
+        .await
+        .and_then(|r| r.to_json())
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            return ApiError::internal(
+                anyhow::Error::from(e).context("list_billing_periods failed"),
+            )
+            .into_response();
+        }
+    };
+    match rows
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<Vec<DiscoveredMalo>, _>>()
+    {
+        Ok(rows) => {
+            let (billing_periods, weiter) = page(rows, limit);
+            Json(BillingPeriodsPage {
+                billing_periods,
+                from: from_date.to_string(),
+                to: to_date.to_string(),
+                weiter,
+            })
+            .into_response()
+        }
+        Err(e) => {
+            ApiError::internal(anyhow::Error::from(e).context("a discovery row does not read"))
+                .into_response()
+        }
+    }
+}
+
+/// Cross-MaLo discovery over the version-resolved relation: `$1` tenant, `$2`
+/// and `$3` the window, then the Sparte and the MaLo-ID the page starts after,
+/// each where asked for. Every value is bound; `probe` is a clamped number.
+/// `from` is a SQL reserved word, hence quoted.
+fn discovery_sql(table: &str, sparte: bool, nach: bool, probe: i64) -> String {
+    let sparte_clause = if sparte {
+        r#" AND UPPER("sparte") = $4"#
+    } else {
+        ""
+    };
+    let nach_clause = match (nach, sparte) {
+        (false, _) => "",
+        (true, false) => r#" AND "malo_id" > $4"#,
+        (true, true) => r#" AND "malo_id" > $5"#,
+    };
+    format!(
         r#"SELECT "malo_id",
                   MIN("from")  AS first_interval,
                   MAX("to")    AS last_interval,
                   MIN("sparte") AS sparte,
                   COUNT(*)     AS interval_count
              FROM "{table}"
-            WHERE "tenant" = $1 AND "from" >= $2 AND "from" < $3
+            WHERE "tenant" = $1 AND "from" >= $2 AND "from" < $3{sparte_clause}{nach_clause}
             GROUP BY "malo_id"
             ORDER BY "malo_id"
-            LIMIT {probe}"#,
-        table = store.resolved_table(),
-        // One row past the cap, so a list of exactly `limit` MaLos is known to
-        // be complete rather than reported as truncated.
-        probe = limit + 1,
-    );
-
-    match store
-        .query_with_params(
-            &sql,
-            vec![
-                datafusion::scalar::ScalarValue::Utf8(Some(resource_tenant.to_owned())),
-                ts_param(as_time(from_ts)),
-                ts_param(as_time(to_ts)),
-            ],
-        )
-        .await
-        .and_then(|r| r.to_json())
-    {
-        Ok(rows) => {
-            let (rows, truncated) = capped(rows, limit);
-            Json(serde_json::json!({
-                "billing_periods": rows,
-                "count":           rows.len(),
-                "from":            from_date.to_string(),
-                "to":              to_date.to_string(),
-                // A silently capped discovery list reads as "that is all of
-                // them", which is exactly the MaBiS gap this endpoint exists to
-                // prevent.
-                "truncated":       truncated,
-                "limit":           limit,
-            }))
-            .into_response()
-        }
-        Err(e) => ApiError::internal(anyhow::Error::from(e).context("list_billing_periods failed"))
-            .into_response(),
-    }
+            LIMIT {probe}"#
+    )
 }
 
-/// `rows` cut to `limit`, and whether anything was cut.
-///
-/// The query reads one row past the cap: `rows.len() > limit` is truncation,
-/// `rows.len() == limit` is a complete list that happens to fill it.
-fn capped(mut rows: Vec<serde_json::Value>, limit: i64) -> (Vec<serde_json::Value>, bool) {
+/// `rows`, read one past `limit`, cut to the page, and the MaLo-ID the next
+/// page starts after — `None` when the list ends here.
+fn page(mut rows: Vec<DiscoveredMalo>, limit: i64) -> (Vec<DiscoveredMalo>, Option<String>) {
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let truncated = rows.len() > limit;
+    let more = rows.len() > limit;
     rows.truncate(limit);
-    (rows, truncated)
+    let weiter = rows
+        .last()
+        .filter(|_| more)
+        .map(|last| last.malo_id.clone());
+    (rows, weiter)
 }
 
 /// The first day of the month before the one containing `day`.
@@ -504,30 +605,46 @@ fn previous_month_start(day: time::Date) -> time::Date {
 }
 
 #[cfg(test)]
-mod discovery_cap_tests {
-    use super::capped;
+mod discovery_page_tests {
+    use super::{DiscoveredMalo, discovery_sql, page};
 
-    fn rows(n: usize) -> Vec<serde_json::Value> {
+    fn rows(n: usize) -> Vec<DiscoveredMalo> {
         (0..n)
-            .map(|i| serde_json::json!({ "malo_id": i }))
+            .map(|i| DiscoveredMalo {
+                malo_id: format!("M{i:05}"),
+                first_interval: "2026-01-01T00:00:00Z".to_owned(),
+                last_interval: "2026-02-01T00:00:00Z".to_owned(),
+                sparte: Some("STROM".to_owned()),
+                interval_count: 1,
+            })
             .collect()
     }
 
-    /// A list that exactly fills the cap is complete — `netzbilanzd` refuses a
-    /// truncated discovery, so calling it truncated would refuse a filing whose
-    /// MaLos are all there.
+    /// A list that exactly fills the page is complete: a `weiter` there would
+    /// send every caller for one more, empty page.
     #[test]
-    fn a_list_that_fills_the_cap_is_not_truncated() {
-        let (out, truncated) = capped(rows(1_000), 1_000);
-        assert_eq!(out.len(), 1_000);
-        assert!(!truncated);
+    fn a_list_that_fills_the_page_ends_there() {
+        let (out, weiter) = page(rows(1_000), 1_000);
+        assert_eq!((out.len(), weiter), (1_000, None));
     }
 
-    /// One row past the cap is truncation, and the row is cut.
+    /// One row past the page is cut, and `weiter` names the last MaLo listed —
+    /// a list cut without it reads as „that is all of them".
     #[test]
-    fn one_row_past_the_cap_is_truncated() {
-        let (out, truncated) = capped(rows(1_001), 1_000);
+    fn a_longer_list_names_where_the_next_page_starts() {
+        let (out, weiter) = page(rows(1_001), 1_000);
         assert_eq!(out.len(), 1_000);
-        assert!(truncated);
+        assert_eq!(weiter.as_deref(), Some("M00999"));
+    }
+
+    /// Each clause names the parameter bound for it, in the order bound.
+    #[test]
+    fn the_clauses_and_their_parameters_agree() {
+        let sql = |sparte, nach| discovery_sql("t", sparte, nach, 11);
+        assert!(!sql(false, false).contains("$4"));
+        assert!(sql(true, false).contains(r#"UPPER("sparte") = $4"#));
+        assert!(sql(false, true).contains(r#""malo_id" > $4"#));
+        let both = sql(true, true);
+        assert!(both.contains(r#"UPPER("sparte") = $4"#) && both.contains(r#""malo_id" > $5"#));
     }
 }

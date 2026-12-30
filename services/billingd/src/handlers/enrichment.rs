@@ -129,7 +129,7 @@ pub(crate) async fn enrich_gas_meter(
                     ),
                 ));
             }
-            Err(e) => return Err(BillingError::upstream("edmd", e)),
+            Err(e) => return Err(billing_period_refused(&e)),
         }
     }
 
@@ -259,8 +259,50 @@ pub(crate) async fn resolve_strom_meter(
             "NO_METER_DATA",
             format!("edmd has no billing period for MaLo {malo_id} in {period_from}..{period_to}"),
         )),
-        Err(e) => Err(BillingError::upstream("edmd", e)),
+        Err(e) => Err(billing_period_refused(&e)),
     }
+}
+
+/// A failed `billing-period` read, as billingd answers it.
+///
+/// edmd refuses a period whose edge falls inside a metered interval. That is a
+/// fact about the readings, not an outage, so it is a `422` naming the interval
+/// and what resolves it; everything else is `502`.
+fn billing_period_refused(err: &anyhow::Error) -> BillingError {
+    use mako_service::http::UpstreamError;
+    if let Some(UpstreamError::Status { status, body, .. }) = err.downcast_ref::<UpstreamError>()
+        && *status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    {
+        let detail: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        if detail["code"] == "interval_crosses_period" {
+            let field = |key: &str| detail[key].as_str().unwrap_or("?").to_owned();
+            let fields: serde_json::Map<String, serde_json::Value> = [
+                "malo_id",
+                "interval_from",
+                "interval_to",
+                "period_from",
+                "period_to",
+            ]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), detail.get(key)?.clone())))
+            .collect();
+            return BillingError::unprocessable_with(
+                "METER_INTERVAL_CROSSES_PERIOD",
+                format!(
+                    "MaLo {}: the reading interval {} – {} crosses an edge of {}..{}. Store a \
+                     reading at that date, or bill each side as its own period with its own \
+                     metered quantity",
+                    field("malo_id"),
+                    field("interval_from"),
+                    field("interval_to"),
+                    field("period_from"),
+                    field("period_to"),
+                ),
+                serde_json::Value::Object(fields),
+            );
+        }
+    }
+    BillingError::upstream("edmd", format!("{err:#}"))
 }
 
 /// The 15-minute Lastgang a §41a dynamic tariff is priced from.
@@ -605,5 +647,69 @@ mod nehs_overlay_tests {
         );
         // Beyond the tabled years the overlay declines rather than guessing.
         assert!(energy_billing::behg_ct_per_kwh_from_price(dec!(65), 2031).is_err());
+    }
+}
+
+#[cfg(test)]
+mod billing_period_refusal_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use time::macros::date;
+
+    async fn edmd(status: StatusCode, body: serde_json::Value) -> EdmdClient {
+        let app = axum::Router::new().route(
+            "/api/v1/billing-period/{malo_id}",
+            axum::routing::get(move || {
+                let body = body.clone();
+                async move { (status, axum::Json(body)) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        EdmdClient::new(&format!("http://{addr}"), None)
+    }
+
+    /// The operator has to learn which reading is missing. Answered as `502`,
+    /// the refusal reads as an outage and is retried for ever.
+    #[tokio::test]
+    async fn an_interval_across_the_edge_names_itself_and_is_not_an_outage() {
+        let refusal = serde_json::json!({
+            "error": "crosses", "code": "interval_crosses_period",
+            "malo_id": "51238696012",
+            "interval_from": "2026-06-30T22:00:00Z", "interval_to": "2027-06-30T22:00:00Z",
+            "period_from": "2026-07-01", "period_to": "2026-12-31",
+        });
+        let edmd = edmd(StatusCode::UNPROCESSABLE_ENTITY, refusal).await;
+        let (from, to) = (date!(2026 - 07 - 01), date!(2026 - 12 - 31));
+        let strom =
+            resolve_strom_meter(&CalculateRequest::default(), "51238696012", from, to, &edmd)
+                .await
+                .expect_err("no quantity for a divided interval");
+        assert_eq!(strom.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(strom.code(), "METER_INTERVAL_CROSSES_PERIOD");
+        assert_eq!(strom.body()["error"]["interval_to"], "2027-06-30T22:00:00Z");
+
+        let gas = edmd
+            .get_gas_billing_period("51238696012", from, to)
+            .await
+            .expect_err("gas reads the same route");
+        assert_eq!(
+            billing_period_refused(&gas).code(),
+            "METER_INTERVAL_CROSSES_PERIOD"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edmd_fault_stays_an_upstream_error() {
+        let edmd = edmd(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({})).await;
+        let err = edmd
+            .get_billing_period("51238696012", date!(2026 - 07 - 01), date!(2026 - 12 - 31))
+            .await
+            .expect_err("edmd failed");
+        assert_eq!(
+            billing_period_refused(&err).status(),
+            StatusCode::BAD_GATEWAY
+        );
     }
 }

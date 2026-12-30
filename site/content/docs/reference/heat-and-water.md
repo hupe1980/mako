@@ -139,6 +139,15 @@ the margin and set `fixed_share = margin / P0`, `weight = 1 − fixed_share` and
   of [§ 3 Abs. 1 CO2KostAufG](https://www.gesetze-im-internet.de/co2kostaufg/__3.html),
   also at zero cost. See [billingd](@/docs/services/billingd.md) for the price
   behind them.
+- **Heat from EU ETS plants.** `data.waerme_ets_anteil_pct` states the share of
+  the heat from plants in the EU ETS 1 in percent, `0` for a network without one.
+  An emission figure without the share is refused.
+  - That share is priced at the auction average of the calendar year before the
+    invoice is issued (§ 3 Abs. 4 Nr. 4 b CO2KostAufG): 80.63 EUR/t for an invoice
+    issued in 2027. The rest takes the § 4 Abs. 1 price of the delivery year, and
+    the invoice shows both parts.
+  - For a building first connected after 1 January 2023 the act does not cover
+    heat from such plants (§ 2 Abs. 4): use a product without the emission figure.
 - **Renewable share.** `data.waerme_erneuerbar_anteil_pct` prints the renewable
   share of the delivered heat in percent (`35` = 35 %). It moves no money and
   does not change the VAT rate.

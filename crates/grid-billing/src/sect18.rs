@@ -169,7 +169,7 @@ pub fn settle_dezentrale_einspeisung(
 
     let mut positions = Vec::new();
     let mut warnings = Vec::new();
-    // Exempt from `ensure_berechenbar` (the AgNeS guard): the §18 payment has
+    // Exempt from `ensure_berechenbar` (the AgNes guard): the §18 payment has
     // its own, earlier sunset — GBK-25-02-1#1 ends it with 2028, and a 2029+
     // period settles to zero with the Info below. Nothing is ever priced under
     // lapsed rules here, so refusing on the Entgelt axis would only turn an

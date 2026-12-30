@@ -29,7 +29,7 @@
 //! | GET  | `/obs/overdue` | `read-overdue` | Past their Antwortfrist |
 //! | GET  | `/api/v1/audit/gleichbehandlung` | `read-kpi` | § 7a Abs. 5 EnWG parity evidence |
 //! | POST | `/api/v1/obs/rebuild` | `rebuild-projection` | Replay `marktd`'s event log |
-//! | GET  | `/obs/metrics` | none — restrict at the ingress | Business gauges, Prometheus text |
+//! | GET  | `/obs/metrics` | none — operations listener only | Business gauges, Prometheus text |
 //!
 //! ## Event mapping
 //!
@@ -62,11 +62,7 @@ pub(crate) mod mcp;
 pub mod pg;
 pub mod project;
 pub mod rebuild;
-pub mod repository;
 pub mod rest;
 pub mod worker;
 
-pub use rest::router;
-
-#[cfg(test)]
-mod testing;
+pub use rest::{operations, router};

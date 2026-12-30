@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/api/v1/aggregatorvertraege": {
@@ -952,7 +952,7 @@
           "kunden"
         ],
         "summary": "`GET /api/v1/kunden/authenticate?malo_id=…` — the portal authorization check.",
-        "description": "The `sub` comes from the **verified** token, then this answers whether that\ncustomer owns `malo_id` within their site scope.\n\n## Anti-enumeration\n\nEvery \"not authorized\" outcome — unknown sub, sub with no customer, customer\nthat does not own the MaLo, MaLo outside the identity's `standort_filter` —\nreturns the **same 403**. A distinct 404 for \"no such customer\" would let a\nholder of any valid token probe which subjects and MaLo IDs exist\n(DSGVO Art. 32). Only a genuine server fault returns 500.",
+        "description": "The `sub` comes from the **verified** token, then this answers whether that\ncustomer owns `malo_id` within their site scope.\n\n`supplies` are the customer's own supply periods at the Marktlokation, ended\nones included, and `sole_occupant` says that nobody else was ever supplied\nthere. A Marktlokation outlives its customers, so data keyed by `malo_id`\nalone is the caller's only inside these periods.\n\n## Anti-enumeration\n\nEvery \"not authorized\" outcome — unknown sub, sub with no customer, customer\nthat does not own the MaLo, MaLo outside the identity's `standort_filter` —\nreturns the **same 403**. A distinct 404 for \"no such customer\" would let a\nholder of any valid token probe which subjects and MaLo IDs exist\n(DSGVO Art. 32). Only a genuine server fault returns 500.",
         "operationId": "authenticate",
         "parameters": [
           {
@@ -4364,7 +4364,9 @@
             "description": "",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TarifwechselErgebnis"
+                }
               }
             }
           },
@@ -4400,6 +4402,100 @@
           },
           "422": {
             "description": "A refusal naming the rule that decided",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/vertraege/{id}/tarifwechsel/angebot": {
+      "post": {
+        "tags": [
+          "vertraege"
+        ],
+        "summary": "`POST /api/v1/vertraege/{id}/tarifwechsel/angebot` — the customer accepts\nan offer for a running supply.",
+        "description": "The product comes from the frozen offer in `productd`, which must price\nexactly this component's Marktlokation. The switch takes effect after today\nand never lifts a Preisgarantie.",
+        "operationId": "tarifwechsel_angebot",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The resource's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AngebotTarifwechselInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TarifwechselErgebnis"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The offer does not carry the switch; `code` names why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No productd is configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -4606,7 +4702,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "webhook_signature": []
+          }
+        ]
       }
     },
     "/api/v1/webhooks/deliveries/{id}/replay": {
@@ -5184,6 +5285,39 @@
         },
         "additionalProperties": false
       },
+      "AngebotTarifwechselInput": {
+        "type": "object",
+        "description": "Move one component to the product of an offer the customer accepted.\n\nNames no product and no price: both come from the offer as `productd` froze\nit, so a caller cannot choose a product nobody offered this customer.",
+        "required": [
+          "komp_id",
+          "angebot_id",
+          "wirksamkeit"
+        ],
+        "properties": {
+          "angebot_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The frozen Endkunden-Angebot in `productd`."
+          },
+          "grund": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "komp_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The Vertragskomponente the switch applies to."
+          },
+          "wirksamkeit": {
+            "type": "string",
+            "format": "date",
+            "description": "When the new tariff takes effect — after today."
+          }
+        },
+        "additionalProperties": false
+      },
       "AngezeigteInformationen": {
         "type": "object",
         "description": "The information § 312j Abs. 2 BGB requires „unmittelbar bevor der\nVerbraucher seine Bestellung abgibt\", by the Art. 246a § 1 Abs. 1 Satz 1\nEGBGB number it answers. Each is optional on the wire so that a missing one\nis named rather than refused as a parse error. Nr. 11a concerns a\nmanufacturer's durability guarantee for a *Ware* and has no\nenergy-supply content.",
@@ -5554,7 +5688,7 @@
               "string",
               "null"
             ],
-            "description": "The last attempt's failure."
+            "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
           },
           "last_status": {
             "type": [
@@ -5592,6 +5726,19 @@
             "description": "`pending`, `delivered` or `dead_lettered`."
           }
         }
+      },
+      "DeliveryError": {
+        "type": "string",
+        "description": "Why an attempt did not deliver, as the endpoint's owner sees it.\n\nA code and never the client's error text: that names what a host name\nresolves to inside the deployment's network, and an endpoint's owner may be\na sales partner. The text is logged.",
+        "enum": [
+          "endpoint_not_allowed",
+          "connect_failed",
+          "timeout",
+          "request_failed",
+          "http_status",
+          "endpoint_gone",
+          "internal"
+        ]
       },
       "DeliveryFilter": {
         "type": "string",
@@ -5825,6 +5972,54 @@
         },
         "additionalProperties": false
       },
+      "Frist": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A day-denominated period. Weeks are exact multiples of 7 days, so they\nare expressed here.",
+            "required": [
+              "tage",
+              "einheit"
+            ],
+            "properties": {
+              "einheit": {
+                "type": "string",
+                "enum": [
+                  "TAGE"
+                ]
+              },
+              "tage": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Number of days."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A month-denominated period under § 188 Abs. 2 BGB.",
+            "required": [
+              "monate",
+              "einheit"
+            ],
+            "properties": {
+              "einheit": {
+                "type": "string",
+                "enum": [
+                  "MONATE"
+                ]
+              },
+              "monate": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Number of months.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "The shape of a statutory notice period.\n\nWeeks and months are **not** interchangeable with a day count. § 188 Abs. 2\nBGB ends a month-denominated period on the day of the following month that\nbears the same number as the start day — so „1 Monat\" from 1 January ends on\n1 February (31 days), and from 1 February on 1 March (28). A flat 30 days is\none day *short* of the statute for every 31-day month, and two days longer\nthan it for February."
+      },
       "Initiator": {
         "type": "string",
         "description": "The party that changes the tariff.",
@@ -6020,7 +6215,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The last attempt's failure."
+                  "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
                 },
                 "last_status": {
                   "type": [
@@ -6283,6 +6478,33 @@
         },
         "additionalProperties": false
       },
+      "Preisanpassungsregime": {
+        "type": "object",
+        "description": "How much notice a price change needs, and under which rule.",
+        "required": [
+          "frist",
+          "rechtsgrundlage",
+          "bezeichnung",
+          "nur_zum_monatsersten"
+        ],
+        "properties": {
+          "bezeichnung": {
+            "type": "string",
+            "description": "Human-readable period."
+          },
+          "frist": {
+            "$ref": "#/components/schemas/Frist",
+            "description": "The statutory period, in the unit the statute uses."
+          },
+          "nur_zum_monatsersten": {
+            "type": "boolean",
+            "description": "§ 5 Abs. 2 GVV lets a Grundversorgungs-price change take effect only at\nthe start of a month."
+          },
+          "rechtsgrundlage": {
+            "type": "string"
+          }
+        }
+      },
       "Reconciliation": {
         "type": "object",
         "required": [
@@ -6475,6 +6697,59 @@
         },
         "additionalProperties": false
       },
+      "TarifwechselErgebnis": {
+        "type": "object",
+        "description": "A component's product change, as written.",
+        "required": [
+          "vertrag_id",
+          "komp_id",
+          "new_product_code",
+          "wirksamkeit",
+          "rueckwirkend",
+          "initiator",
+          "preisanpassungsanzeige_erforderlich"
+        ],
+        "properties": {
+          "ankuendigungsfrist": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Preisanpassungsregime",
+                "description": "Its notice period, where one is owed."
+              }
+            ]
+          },
+          "initiator": {
+            "$ref": "#/components/schemas/Initiator"
+          },
+          "komp_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "new_product_code": {
+            "type": "string"
+          },
+          "preisanpassungsanzeige_erforderlich": {
+            "type": "boolean",
+            "description": "A Preisänderungsanzeige is owed to the customer (§ 41 Abs. 5 EnWG)."
+          },
+          "rueckwirkend": {
+            "type": "boolean",
+            "description": "The change starts today or before."
+          },
+          "vertrag_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wirksamkeit": {
+            "type": "string",
+            "format": "date",
+            "description": "First day of the new product."
+          }
+        }
+      },
       "TarifwechselInput": {
         "type": "object",
         "description": "Change the product of one component.",
@@ -6535,11 +6810,15 @@
             "description": "Whether the endpoint answered 2xx."
           },
           "error": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why it was not delivered."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryError",
+                "description": "Why it was not delivered."
+              }
+            ]
           },
           "latency_ms": {
             "type": [
@@ -6649,8 +6928,26 @@
         },
         "additionalProperties": false
       }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An access token of the issuer named in `[oidc]`, sent as `Authorization: Bearer <token>`. Its roles decide what it reaches."
+      },
+      "webhook_signature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "webhook-signature",
+        "description": "Standard Webhooks: `v1,<base64>` over `{webhook-id}.{webhook-timestamp}.{body}`, with the secret both sides hold."
+      }
     }
   },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
     {
       "name": "kunden",

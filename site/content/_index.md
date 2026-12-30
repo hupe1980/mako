@@ -11,6 +11,18 @@ question = "What is MaKo?"
 answer = "MaKo, short for Marktkommunikation, is the regulated data exchange between the parties of the German electricity and gas markets: Netzbetreiber, Lieferanten, Messstellenbetreiber and others. The Bundesnetzagentur sets its processes, such as GPKE, GeLi Gas, WiM and MaBiS. The BDEW publishes the EDIFACT formats, which travel over AS4."
 
 [[extra.faq]]
+question = "Which market roles does mako support?"
+answer = "Netzbetreiber, Lieferant and Messstellenbetreiber for electricity and gas; Energieserviceanbieter, Bilanzkreisverantwortlicher and Einsatzverantwortlicher for electricity; Transportkunde for gas. One installation can serve several roles, each under its own market partner ID."
+path = "@/docs/guide/for-utilities.md"
+link = "See what each role covers"
+
+[[extra.faq]]
+question = "Which BDEW format version does mako use?"
+answer = "The one in force on the date of the message. mako carries the dated EDI@Energy profiles side by side, including the release of 1 October 2026, and a running process keeps the format version it started with."
+path = "@/docs/compliance/release-lifecycle.md"
+link = "How a format change works"
+
+[[extra.faq]]
 question = "Can I use the EDIFACT validator on its own?"
 answer = "Yes. The browser validator needs no account, and your message stays in the tab. In Rust, add the edi-energy crate. In Python, install makotest."
 path = "@/validator.md"

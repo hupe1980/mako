@@ -2,10 +2,8 @@
   - 'button "Rolle: Netz. Rolle wechseln"': Netz
   - button "Suchen oder Befehl ⌘K"
   - heading "Formatwechsel prüfen" [level=1]
-  - text: Konsultationsfassung
-  - textbox "Konsultationsfassung":
-    - /placeholder: fv20270401
-    - text: fv20270401
+  - text: Fassung gültig ab
+  - textbox "Fassung gültig ab": 2027-04-01
   - button "Vergleichen"
   - heading "fv20270401" [level=2]
   - paragraph: Zeitraum 18.10.2026 – 17.11.2026

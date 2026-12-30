@@ -7,7 +7,6 @@ mod db_scenarios {
     use std::sync::Arc;
 
     use processd::obs::project::{ObsState, project};
-    use processd::obs::repository::ProcessProjectionRepository as _;
     use time::OffsetDateTime;
     use time::format_description::well_known::Rfc3339;
     use time::macros::{date, datetime};

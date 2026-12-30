@@ -1,6 +1,6 @@
 +++
 title = "Strompreis 2027 — was die Umlagen ändern"
-description = "Die gesetzlichen Bestandteile einer kWh Strom 2026 und 2027 — § 19 StromNEV-Umlage, Offshore-Netzumlage, KWKG-Umlage, Stromsteuer — jeweils mit ihrer Veröffentlichung."
+description = "Die gesetzlichen Bestandteile einer kWh Strom 2026 und 2027 mit Quelle: § 19 StromNEV-Umlage, Offshore-Netzumlage, KWKG-Umlage und Stromsteuer."
 template = "validator-tool.html"
 path = "de/rechner/strompreis-2027"
 

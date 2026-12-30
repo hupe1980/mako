@@ -150,7 +150,7 @@ fn every_rest_handler_authenticates_and_authorizes() {
             continue;
         };
         // The signature plus the first statements of the body.
-        let body = &text[start..text.len().min(start + 1_400)];
+        let body = &text[start..text.floor_char_boundary(start + 1_400)];
         if !body.contains("claims: Claims") {
             offenders.push(format!(
                 "{module}::{name}: no `Claims` extractor — reachable without a bearer token"
@@ -178,7 +178,7 @@ fn the_webhook_verifies_its_signature() {
     let start = text
         .find("pub async fn post_remadv_webhook(")
         .expect("the REMADV webhook is defined");
-    let body = &text[start..text.len().min(start + 1_400)];
+    let body = &text[start..text.floor_char_boundary(start + 1_400)];
     assert!(
         body.contains("mako_service::webhook::verify_cloud_event("),
         "post_remadv_webhook takes no token and does not verify the inbound HMAC, so a \
@@ -232,8 +232,8 @@ fn the_policy_grants_no_action_the_code_never_checks() {
     );
 }
 
-/// Reading and writing are separable, so a token that carries no market role —
-/// an auditor's — reaches the § 147 AO export and dispatches nothing.
+/// Reading and writing are separable, so a role that bills nothing here reaches
+/// the § 147 AO export and dispatches nothing.
 #[test]
 fn an_auditor_reads_the_export_and_dispatches_nothing() {
     let cedar = mako_service::cedar::CedarEnforcer::from_policy_str(POLICY)
@@ -241,12 +241,12 @@ fn an_auditor_reads_the_export_and_dispatches_nothing() {
     let auditor = mako_service::cedar::CedarPrincipal {
         sub: "auditor".to_owned(),
         tenant: "9900357000004".to_owned(),
-        roles: vec![],
+        roles: vec!["LF".to_owned()],
     };
     for action in ["export-audit", "read-settlement", "read-kostenblatt"] {
         assert!(
             cedar.check(&auditor, action, "9900357000004").is_ok(),
-            "a role-less caller of the tenant must reach `{action}`"
+            "any role of the tenant must reach `{action}`"
         );
     }
     for action in [
@@ -263,7 +263,7 @@ fn an_auditor_reads_the_export_and_dispatches_nothing() {
     ] {
         assert!(
             cedar.check(&auditor, action, "9900357000004").is_err(),
-            "`{action}` moves money and must not be reachable without a market role"
+            "`{action}` moves money and must not be reachable by a reading role"
         );
     }
 }

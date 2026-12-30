@@ -154,7 +154,7 @@ async fn spawn_marktd(record: Shared) -> String {
     }
     async fn all(State(m): State<Shared>) -> Json<Value> {
         let items: Vec<Value> = m.lock().expect("lock").iter().cloned().collect();
-        Json(json!({ "items": items, "total": items.len(), "page": 0, "size": 500 }))
+        Json(json!({ "items": items, "weiter": null }))
     }
     let app = Router::new()
         .route("/api/v1/malos", get(all))

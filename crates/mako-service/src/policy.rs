@@ -543,7 +543,7 @@ impl PolicyReport {
 }
 
 /// `{key, value, quelle}` — the reading a result was computed under.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct PolicyTriple {
     /// The setting's key.
     pub key: String,
@@ -1115,7 +1115,7 @@ mod tests {
             secrecy::SecretString::from("k-1".to_owned()),
             "caller",
             "t1",
-            vec![],
+            vec!["NB".to_owned()],
             vec![],
         )]);
         let cedar = crate::cedar::CedarEnforcer::from_policy_str(

@@ -38,15 +38,16 @@ fn actions_used_in_code() -> BTreeSet<String> {
         "obs/rest.rs",
         "obs/counterparty.rs",
         "sperr/handlers.rs",
+        "feld/handlers.rs",
     ] {
         let text = src(file);
-        for call in ["authorize(", ".check(", ".authorize("] {
+        for call in ["authorize(", ".check(", ".authorize(", "zugelassen("] {
             let mut rest = text.as_str();
             while let Some(idx) = rest.find(call) {
                 rest = &rest[idx + call.len()..];
                 // The action is the first quoted literal in the call, and calls
                 // never span more than a few lines.
-                let window = &rest[..rest.len().min(200)];
+                let window = &rest[..rest.floor_char_boundary(200)];
                 if let Some(open) = window.find('"')
                     && let Some(close) = window[open + 1..].find('"')
                 {
@@ -147,7 +148,7 @@ fn every_rest_handler_authenticates_and_authorizes() {
             continue;
         };
         // The signature plus the first statements of the body.
-        let body = &server[start..server.len().min(start + 1_400)];
+        let body = &server[start..server.floor_char_boundary(start + 1_400)];
         if !body.contains("claims: Claims") {
             offenders.push(format!(
                 "{name}: no `Claims` extractor — reachable without a bearer token"
@@ -178,6 +179,7 @@ fn no_handler_extracts_claims_as_a_request_extension() {
         "obs/mcp.rs",
         "sperr/handlers.rs",
         "sperr/mcp.rs",
+        "feld/handlers.rs",
     ] {
         assert!(
             !src(file).contains("Extension<Claims>"),
@@ -187,9 +189,8 @@ fn no_handler_extracts_claims_as_a_request_extension() {
     }
 }
 
-/// Every route of the process read model takes `Claims` and checks Cedar, but
-/// for the business gauges — unauthenticated by design and restricted at the
-/// ingress, like the runner's own `/metrics`.
+/// Every route of the process read model takes `Claims` and checks Cedar. The
+/// business gauges are none of them: they are served on the operations listener.
 #[test]
 fn every_read_model_route_authenticates_and_authorizes() {
     let rest = src("obs/rest.rs");
@@ -208,18 +209,15 @@ fn every_read_model_route_authenticates_and_authorizes() {
             .skip(1)
             .filter_map(|s| s.split(')').next()),
     );
-    assert!(routed.len() >= 6, "the route parser found only {routed:?}");
+    assert!(routed.len() >= 5, "the route parser found only {routed:?}");
 
     let mut offenders = Vec::new();
     for name in routed {
-        if name == "metrics" {
-            continue;
-        }
         let Some(start) = rest.find(&format!("async fn {name}(")) else {
             offenders.push(format!("{name}: routed but not defined"));
             continue;
         };
-        let body = &rest[start..rest.len().min(start + 900)];
+        let body = &rest[start..rest.floor_char_boundary(start + 900)];
         if !body.contains("claims: Claims") {
             offenders.push(format!("{name}: no `Claims` extractor"));
         }
@@ -234,4 +232,35 @@ fn every_read_model_route_authenticates_and_authorizes() {
         "`authorize` must be the Cedar decision"
     );
     assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+/// Every Feldauftrag route takes `Claims` and asks Cedar for the caller's
+/// Marktrollen before it reads or writes.
+#[test]
+fn every_feldauftrag_route_authenticates_and_authorizes() {
+    let handlers = src("feld/handlers.rs");
+    let openapi = src("openapi.rs");
+    let routed: Vec<&str> = openapi
+        .split("crate::feld::handlers::")
+        .skip(1)
+        .filter_map(|s| s.split(|c: char| !c.is_alphanumeric() && c != '_').next())
+        .collect();
+    assert!(routed.len() >= 7, "the route parser found only {routed:?}");
+    for name in routed {
+        let start = handlers
+            .find(&format!("pub async fn {name}("))
+            .unwrap_or_else(|| panic!("{name} is routed but not defined"));
+        let body = &handlers[start..];
+        let body = &body[..body.find("\n}\n").expect("a body")];
+        let first = body.split_once("{\n").expect("a block").1.trim_start();
+        assert!(body.contains("claims: Claims"), "{name} takes no `Claims`");
+        assert!(
+            first
+                .lines()
+                .next()
+                .unwrap()
+                .contains("zugelassen(&claims, &cedar,"),
+            "{name} works before it authorizes"
+        );
+    }
 }

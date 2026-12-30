@@ -25,7 +25,8 @@
         "integer",
         "null"
       ],
-      "format": "int32",
+      "format": "uint32",
+      "minimum": 0,
       "description": "17115 or 17117; absent for an order an operator created by hand."
     },
     "process_id": {
@@ -34,6 +35,10 @@
         "null"
       ],
       "description": "The makod process the order came in on."
+    },
+    "sparte": {
+      "$ref": "#/$defs/Sparte",
+      "description": "`STROM` or `GAS`: whose technician goes."
     },
     "order_type": {
       "$ref": "#/$defs/OrderType",
@@ -46,6 +51,14 @@
       ],
       "description": "`DTM+203` — the fixed day the Lieferant requires.",
       "format": "date"
+    },
+    "ausfuehrung_um": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The hour of that day, RFC 3339, where the Lieferant fixes one.",
+      "format": "date-time"
     },
     "fruehestens_am": {
       "type": [
@@ -89,8 +102,10 @@
     "lf_mp_id",
     "pid",
     "process_id",
+    "sparte",
     "order_type",
     "ausfuehrung_am",
+    "ausfuehrung_um",
     "fruehestens_am",
     "ausfuehrung_faellig_am",
     "arbeitszeit",
@@ -101,6 +116,13 @@
   "title": "AuftragEingegangen",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "Sparte": {
+      "type": "string",
+      "enum": [
+        "STROM",
+        "GAS"
+      ]
+    },
     "OrderType": {
       "oneOf": [
         {

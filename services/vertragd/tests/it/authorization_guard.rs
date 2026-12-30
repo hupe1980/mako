@@ -2,11 +2,10 @@
 //!
 //! `vertragd` is the only service an **end customer's own token** reaches:
 //! `portald` forwards it verbatim to the portal authorization check, because
-//! the identity that check is about is the customer's. That makes a route which
-//! authenticates and then forgets to authorize a privilege escalation, not
-//! merely a missing check — the customer holds a first-class `Claims` for every
-//! route in the service, and the tenant the extractor pins is satisfied by
-//! construction.
+//! the identity that check is about is the customer's. That makes a route
+//! that takes `CustomerClaims` and then forgets to authorize a privilege
+//! escalation, not merely a missing check — the tenant the extractor pins is
+//! satisfied by construction.
 //!
 //! Nothing in the type system notices a discarded `Claims`, so it is pinned
 //! here, in the four failure classes this repo has met before:
@@ -15,8 +14,7 @@
 //!    global auth middleware; `Claims` is a `FromRequestParts` extractor, so a
 //!    handler that does not name it is served to anyone.
 //! 2. **A handler that extracts `Claims` and never authorizes** is reachable by
-//!    every principal that holds any token for this tenant — a customer's
-//!    included.
+//!    every principal of this tenant holding any market role.
 //! 3. **A Cedar action checked in code but in no policy is a permanent 403**,
 //!    because Cedar is default-deny.
 //! 4. **A policy action nothing checks is a dead grant** — either the endpoint
@@ -208,6 +206,7 @@ fn every_rest_handler_authenticates_and_authorizes() {
     );
 
     let mut offenders = Vec::new();
+    let mut customer_routes = BTreeSet::new();
     for (module, name) in routed {
         let text = src(&format!("handlers/{module}.rs"));
         let Some(start) = text.find(&format!("pub async fn {name}(")) else {
@@ -217,7 +216,12 @@ fn every_rest_handler_authenticates_and_authorizes() {
         let body = compact(item_source(&text, start));
         // `(claims:Claims` / `,claims:Claims` and never `_claims`: a discarded
         // extractor is the shape this whole file exists to catch.
-        if !body.contains("(claims:Claims") && !body.contains(",claims:Claims") {
+        // A customer's token reaches the two routes about its own subject only.
+        let customer = body.contains("(CustomerClaims(claims):CustomerClaims,");
+        if customer {
+            customer_routes.insert(name.clone());
+        }
+        if !customer && !body.contains("(claims:Claims") && !body.contains(",claims:Claims") {
             offenders.push(format!(
                 "{module}::{name}: no `Claims` extractor, or one bound to `_claims` and \
                  discarded — the token is verified and then ignored"
@@ -235,6 +239,11 @@ fn every_rest_handler_authenticates_and_authorizes() {
         offenders.is_empty(),
         "REST handlers missing authentication or authorization:\n  {}",
         offenders.join("\n  ")
+    );
+    assert_eq!(
+        customer_routes,
+        ["authenticate".to_owned(), "get_kunde_by_sub".to_owned()].into(),
+        "`CustomerClaims` admits a token without a market role; every other route takes `Claims`"
     );
 }
 
@@ -446,6 +455,7 @@ fn the_account_takeover_routes_are_operator_actions() {
         ),
         (&vertraege, "kuendigen", "kuendigen-vertrag"),
         (&vertraege, "tarifwechsel", "tarifwechsel-vertrag"),
+        (&vertraege, "tarifwechsel_angebot", "tarifwechsel-vertrag"),
     ] {
         let start = text
             .find(&format!("pub async fn {handler}("))

@@ -18,7 +18,8 @@
           "requested_period": {
             "first_day": "2027-03-16",
             "last_day": "2027-04-02"
-          }
+          },
+          "produkte": []
         },
         "validation_passed": true,
         "validation_errors": []
@@ -26,14 +27,14 @@
     },
     "events": [
       {
-        "event_id": "570b81b7-74e0-4dfb-afe1-6866cbf8c49e",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/b9aed7b5-326d-45b6-a445-8cf8b02c7a6b",
+        "event_id": "67817f1e-fcc8-4a95-93aa-2d24711514a0",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c472ed71-0e77-4be1-bdf1-adc1ede624aa",
         "sequence_number": 1,
-        "timestamp": "2026-12-13T20:45:35.255141Z",
-        "correlation_id": "71f8493c-c9de-4a96-919d-723e3517f45e",
+        "timestamp": "2026-12-28T09:22:45.166771Z",
+        "correlation_id": "0cee216d-60b7-4ab6-8f67-de8f3653efd0",
         "causation_id": null,
-        "conversation_id": "61a4e468-abc0-45b0-9206-4089e1cad391",
-        "process_id": "b9aed7b5-326d-45b6-a445-8cf8b02c7a6b",
+        "conversation_id": "5f45d576-53ba-4158-bf69-337d24c36630",
+        "process_id": "c472ed71-0e77-4be1-bdf1-adc1ede624aa",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "wim-technik-aenderung",
@@ -55,7 +56,8 @@
               "requested_period": {
                 "first_day": "2027-03-16",
                 "last_day": "2027-04-02"
-              }
+              },
+              "produkte": []
             }
           }
         },
@@ -69,7 +71,30 @@
         }
       }
     ],
-    "outbox": [],
+    "outbox": [
+      {
+        "message_type": "ProcessInitiated",
+        "recipient": "",
+        "payload": {
+          "pid": 17011,
+          "sparte": "STROM",
+          "own_role": "MSB",
+          "own_mp_id": "9900555000005",
+          "partner_mp_id": "9900000000003",
+          "document_number": "TECH-4711",
+          "answer_context": "owed",
+          "melo_id": "DE00056266802AO6G56M11SN51G21M24S",
+          "produkte": [],
+          "fruehestens_am": "2027-03-16",
+          "spaetestens_am": "2027-04-02"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
     "deadlines": [],
     "state": {
       "status": "AuftragEingegangen",
@@ -85,7 +110,8 @@
           "requested_period": {
             "first_day": "2027-03-16",
             "last_day": "2027-04-02"
-          }
+          },
+          "produkte": []
         }
       }
     }
@@ -115,22 +141,22 @@
     },
     "events": [
       {
-        "event_id": "fc230dcc-1529-44d2-81f0-c4dc4d3dbec3",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/b9aed7b5-326d-45b6-a445-8cf8b02c7a6b",
+        "event_id": "8d088155-2bfd-4aa8-a42b-0f79b33a16f3",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c472ed71-0e77-4be1-bdf1-adc1ede624aa",
         "sequence_number": 2,
-        "timestamp": "2026-12-13T20:45:35.255808Z",
+        "timestamp": "2026-12-28T09:22:45.171917Z",
         "deadlines": [
           {
-            "id": "ef876f79-34aa-4134-9e35-7e2d1059ecba",
+            "id": "692236c1-c8f9-4c4c-8b37-a0dcc9aa1dd4",
             "label": "wim-technik-execution",
             "due_at": "2027-04-07T23:59:59.999999999+02:00",
             "fired": false
           }
         ],
-        "correlation_id": "9f21cf31-58e4-4691-8892-ebb6de68fa26",
+        "correlation_id": "b80784f8-860d-4af5-b99f-3ba1adf13af5",
         "causation_id": null,
-        "conversation_id": "0aea2b9b-af45-4bb4-af46-1cb9c9a3453f",
-        "process_id": "b9aed7b5-326d-45b6-a445-8cf8b02c7a6b",
+        "conversation_id": "f181e1d3-a1be-48e4-ad0b-57a122ace0bb",
+        "process_id": "c472ed71-0e77-4be1-bdf1-adc1ede624aa",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "wim-technik-aenderung",
@@ -198,6 +224,31 @@
         "caused_by_event_index": 0,
         "occurred_at": null,
         "eingriff": null
+      },
+      {
+        "message_type": "ProcessAnswered",
+        "recipient": "",
+        "payload": {
+          "pid": 17011,
+          "sparte": "STROM",
+          "own_role": "MSB",
+          "own_mp_id": "9900555000005",
+          "partner_mp_id": "9900000000003",
+          "document_number": "TECH-4711",
+          "answer_context": "owed",
+          "melo_id": "DE00056266802AO6G56M11SN51G21M24S",
+          "produkte": [],
+          "fruehestens_am": "2027-03-16",
+          "spaetestens_am": "2027-04-02",
+          "besteller": "LF",
+          "antwortcode": "A06",
+          "codeliste": "E_0283"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
       }
     ],
     "deadlines": [
@@ -228,7 +279,8 @@
             "requested_period": {
               "first_day": "2027-03-16",
               "last_day": "2027-04-02"
-            }
+            },
+            "produkte": []
           }
         },
         "ordrsp_pid": 19005,
@@ -250,14 +302,14 @@
     },
     "events": [
       {
-        "event_id": "2fa8a0c5-9831-48a2-8839-765ea31726d4",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/b9aed7b5-326d-45b6-a445-8cf8b02c7a6b",
+        "event_id": "3c87fd83-5135-4991-8f1c-ee8549dfee47",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c472ed71-0e77-4be1-bdf1-adc1ede624aa",
         "sequence_number": 3,
-        "timestamp": "2026-12-13T20:45:35.256701Z",
-        "correlation_id": "a0ccb998-a10c-4004-84f1-3cb8d6c15972",
+        "timestamp": "2026-12-28T09:22:45.174039Z",
+        "correlation_id": "80e0b3cd-0b07-4d9a-a44e-6208c25742ee",
         "causation_id": null,
-        "conversation_id": "51bf78c1-7b36-4fe6-871c-cc0d08db1496",
-        "process_id": "b9aed7b5-326d-45b6-a445-8cf8b02c7a6b",
+        "conversation_id": "2ff0cdfe-2e35-4785-8f65-9a98a7203f5c",
+        "process_id": "c472ed71-0e77-4be1-bdf1-adc1ede624aa",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "wim-technik-aenderung",
@@ -305,7 +357,8 @@
                 "requested_period": {
                   "first_day": "2027-03-16",
                   "last_day": "2027-04-02"
-                }
+                },
+                "produkte": []
               }
             },
             "ordrsp_pid": 19005,
@@ -334,14 +387,14 @@
     },
     "events": [
       {
-        "event_id": "519edf68-272d-44da-90f6-0d6aa51e0ccf",
-        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/b9aed7b5-326d-45b6-a445-8cf8b02c7a6b",
+        "event_id": "f3e48373-d065-4d58-a1c7-873f0d7eb8ae",
+        "stream_id": "process/872f27e5-928d-5ad2-a1a4-eab299a94ebf/c472ed71-0e77-4be1-bdf1-adc1ede624aa",
         "sequence_number": 4,
-        "timestamp": "2026-12-13T20:45:35.25724Z",
-        "correlation_id": "7b1f22ea-69ef-4b36-bec7-bf8d65f022be",
+        "timestamp": "2026-12-28T09:22:45.17501Z",
+        "correlation_id": "dc747dac-d2e2-4a6a-b9b2-59f846ae897a",
         "causation_id": null,
-        "conversation_id": "0b89d40c-af01-4c00-936a-be309ebb8083",
-        "process_id": "b9aed7b5-326d-45b6-a445-8cf8b02c7a6b",
+        "conversation_id": "ae706756-e26b-4e4e-90d1-deadf21911cf",
+        "process_id": "c472ed71-0e77-4be1-bdf1-adc1ede624aa",
         "tenant_id": "872f27e5-928d-5ad2-a1a4-eab299a94ebf",
         "workflow_id": {
           "name": "wim-technik-aenderung",
@@ -363,7 +416,33 @@
         }
       }
     ],
-    "outbox": [],
+    "outbox": [
+      {
+        "message_type": "ProcessCompleted",
+        "recipient": "",
+        "payload": {
+          "pid": 17011,
+          "sparte": "STROM",
+          "own_role": "MSB",
+          "own_mp_id": "9900555000005",
+          "partner_mp_id": "9900000000003",
+          "document_number": "TECH-4711",
+          "answer_context": "owed",
+          "melo_id": "DE00056266802AO6G56M11SN51G21M24S",
+          "produkte": [],
+          "fruehestens_am": "2027-03-16",
+          "spaetestens_am": "2027-04-02",
+          "besteller": "LF",
+          "outcome": "executed",
+          "besuch_am": "2027-04-02"
+        },
+        "deliver_after": null,
+        "payload_schema": null,
+        "caused_by_event_index": 0,
+        "occurred_at": null,
+        "eingriff": null
+      }
+    ],
     "deadlines": [],
     "state": {
       "status": "Beantwortet",
@@ -381,7 +460,8 @@
             "requested_period": {
               "first_day": "2027-03-16",
               "last_day": "2027-04-02"
-            }
+            },
+            "produkte": []
           }
         },
         "ordrsp_pid": 19005,

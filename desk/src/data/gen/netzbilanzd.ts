@@ -73,7 +73,8 @@ export interface NetzbilanzdTools {
          */
         id: string;
         /**
-         * The last attempt's failure.
+         * Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,
+         * `timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`.
          */
         last_error?: string | null;
         /**
@@ -201,9 +202,30 @@ export interface Korrekturbedarf {
    */
   pruefmitteilung_id: string;
   /**
-   * The Bilanzierungsgebiet (EIC) the Summenzeitreihe covers.
+   * The run that filed the refused series; a correction names it as
+   * `corrects_run_id`.
+   */
+  run_id: string;
+  /**
+   * The refused series.
+   */
+  series_id: string;
+  /**
+   * The MaBiS-Zählpunkt it was filed under.
+   */
+  mabis_zp_id: string;
+  /**
+   * The Bilanzierungsgebiet (EIC) the series covers.
    */
   bilanzierungsgebiet_id: string;
+  /**
+   * The Bilanzkreis (EIC) the series settles.
+   */
+  bilanzkreis_id: string;
+  /**
+   * Its Zeitreihentyp, e.g. `LGS`.
+   */
+  zeitreihentyp: string;
   /**
    * First day of the period the Prüfmitteilung concerns.
    */
@@ -249,4 +271,4 @@ export interface TotalEstimate1 {
 export const netzbilanzdUntyped = ["get_billing_summary","get_draft","get_policy","get_submission_run","get_submission_status","list_corrections","list_disputed","list_drafts","list_failed_submissions","list_kostenblatt_gaps","list_pending_kostenblatt","list_undispatched"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const netzbilanzdOberflaeche: Record<string, string> = {"list_korrekturbedarf":"4e7f44c1","list_webhook_deliveries":"83cc44d8","list_webhook_endpoints":"834d761c"};
+export const netzbilanzdOberflaeche: Record<string, string> = {"list_korrekturbedarf":"68f9045d","list_webhook_deliveries":"8eb9690d","list_webhook_endpoints":"834d761c"};

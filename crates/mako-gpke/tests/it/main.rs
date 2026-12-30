@@ -11,5 +11,6 @@ mod lf_abmeldung;
 mod lf_antwort_reaches_the_wire;
 mod nb_antwort_reaches_the_wire;
 mod sperrung;
+mod sperrung_nb;
 mod stornierung;
 mod wechselprozesse;

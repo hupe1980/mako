@@ -1,0 +1,89 @@
+{
+  "zaehlereinbau": {
+    "ausgang": "erledigt",
+    "besuch_am": "2026-11-02",
+    "bericht": "MT-1",
+    "angaben": {
+      "eingebaut": {
+        "geraetenummer": "1EMH0014782937",
+        "zaehlerstaende": [
+          {
+            "obis": "1-0:1.8.0",
+            "stand": "0"
+          },
+          {
+            "obis": "1-0:2.8.0",
+            "stand": "0.5"
+          }
+        ]
+      }
+    }
+  },
+  "zaehlerwechsel": {
+    "ausgang": "erledigt",
+    "besuch_am": "2026-11-02",
+    "bericht": "MT-2",
+    "angaben": {
+      "ausgebaut": {
+        "geraetenummer": "1ESY1160123456",
+        "zaehlerstaende": [
+          {
+            "obis": "1-0:1.8.0",
+            "stand": "12345.6"
+          }
+        ]
+      },
+      "eingebaut": {
+        "geraetenummer": "1EMH0014782937",
+        "zaehlerstaende": [
+          {
+            "obis": "1-0:1.8.0",
+            "stand": "0"
+          }
+        ]
+      }
+    }
+  },
+  "imsys_einbau": {
+    "ausgang": "erledigt",
+    "besuch_am": "2026-11-02",
+    "bericht": "MT-3",
+    "angaben": {
+      "eingebaut": {
+        "geraetenummer": "1EMH0014782937",
+        "zaehlerstaende": [
+          {
+            "obis": "1-0:1.8.0",
+            "stand": "0"
+          }
+        ]
+      },
+      "smgw_id": "EPPC0212345678",
+      "gateway_erreichbar": false
+    }
+  },
+  "inbetriebsetzung": {
+    "ausgang": "erledigt",
+    "besuch_am": "2026-11-02",
+    "bericht": "MT-4",
+    "angaben": {
+      "in_betrieb_seit": "2026-11-01"
+    }
+  },
+  "technikaenderung": {
+    "ausgang": "erledigt",
+    "besuch_am": "2026-11-02",
+    "bericht": "MT-5",
+    "angaben": {
+      "ausgefuehrt": "Wandler eingebaut",
+      "geraetenummern": ["WDL-1", "WDL-2"]
+    }
+  },
+  "gescheitert": {
+    "ausgang": "gescheitert",
+    "besuch_am": "2026-11-02",
+    "bericht": "MT-6",
+    "bemerkung": "Der Keller steht unter Wasser",
+    "grund": "sonstiges"
+  }
+}

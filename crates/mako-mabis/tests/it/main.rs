@@ -4,4 +4,3 @@
 
 mod bilanzkreisabrechnung;
 mod clearingliste;
-mod zp_register;

@@ -2382,7 +2382,8 @@ fn account_ref_json(account: &crate::sepa::AccountRef) -> serde_json::Value {
 
 // ── Prometheus metrics ────────────────────────────────────────────────────────
 
-/// `GET /metrics` — Prometheus exposition of live financial + operational gauges.
+/// `GET /accountingd/metrics` on the operations listener — live financial and
+/// operational gauges.
 ///
 /// Queried on scrape (no in-memory counters to drift). Exposes the money-path
 /// signals an SRE alerts on: open receivables, credit balances awaiting refund,

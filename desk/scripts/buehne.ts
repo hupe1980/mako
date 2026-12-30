@@ -25,8 +25,9 @@ export async function aufnehmen(context: BrowserContext, run: string): Promise<v
     (url) => url.pathname.startsWith("/svc/") && !url.pathname.endsWith("/schritte"),
     async (route) => {
       const req = route.request();
+      const { pathname, search } = new URL(req.url());
       const a = beantworten(
-        { pathname: new URL(req.url()).pathname, method: req.method(), body: req.postData() },
+        { pathname, suche: search, method: req.method(), body: req.postData() },
         run,
       );
       return route.fulfill({

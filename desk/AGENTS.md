@@ -58,6 +58,9 @@ script (`allowScripts` in `package.json`).
   in it is a function (`zeile: (pid, zustand) => …`), so word order is the
   language's. The market's vocabulary (MaLo, Frist, PID, APERAK, Lieferbeginn,
   Klärfall, Werktag, Antwortcode, process names) stays German in `en.ts` too.
+  The words only one lazily loaded view needs live in
+  `src/i18n/ansichten/<view>.ts`, both languages in the one file, read with
+  `useWorte(…)`: they ship with the view and stay out of the first paint.
   `cargo xtask check-desk` refuses JSX text and a literal `aria-label`,
   `title`, `placeholder`, `label`, `textValue` or `alt` in any `.tsx`, with no
   file exempt, and in any `.ts` module a literal text property (`label:`,

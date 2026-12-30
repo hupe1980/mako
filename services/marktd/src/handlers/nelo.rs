@@ -4,10 +4,11 @@
 //!   PUT  /api/v1/nelos/:id           — upsert a NeLo (schema-validated `Netzlokation` BO4E)
 //!   GET  /api/v1/nelos/:id           — get a single NeLo — returns typed `Netzlokation`
 //!   GET  /api/v1/nelos               — list NeLos (?nb_mp_id=… filters by Netzbetreiber)
+//!   GET  /api/v1/nelos/missing       — Marktlokationen of an NB without a Netzlokation
 //!
-//! NeLos are network element locations used in BDEW Redispatch 2.0 processes.
-//! The `nelo_id` is typically a 16-char EIC code (ENTSO-E) or a 13-digit BDEW
-//! Codenummer.
+//! A Netzlokation is where energy crosses the operator's grid boundary. The
+//! `nelo_id` is a NeLo-ID ([`rubo4e::identifiers::NeloId`]), neither an EIC nor
+//! a BDEW-Codenummer.
 //!
 //! ## Hard cut — typed API (same pattern as Marktlokation)
 //!
@@ -44,7 +45,7 @@ use rubo4e::current::Netzlokation;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::pg::PgNeLoRepository;
+use crate::pg::{PgNeLoRepository, nelo::MaloOhneNelo};
 
 use super::{
     Claims, IfMatch, IntoMdmResponse as _, Tenant, etag, malformed_if_match, parse_if_match,
@@ -114,7 +115,7 @@ pub struct NeLoUpsertRequest {
 /// GET response — returns typed `Netzlokation` BO4E payload.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct NetzlokationResponse {
-    /// 16-char EIC code or 13-digit BDEW Codenummer.
+    /// The NeLo-ID: `E`, nine characters `[A-Z0-9]` and a check digit.
     pub nelo_id: String,
     /// Owning Netzbetreiber MP-ID.
     pub nb_mp_id: String,
@@ -196,6 +197,45 @@ fn default_size() -> u32 {
     50
 }
 
+/// From this day every Netzlokation has a NeLo-ID: „Ausnahmslose Vergabe von
+/// Netzlokations-ID ab dem 01.10.2027“ (BK6-24-210-1, Tz. 9 c, S. 4).
+pub const NELO_ID_PFLICHT_AB: time::Date = time::macros::date!(2027 - 10 - 01);
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct NeLoMissingQuery {
+    /// The Netzbetreiber whose grid is listed.
+    #[param(value_type = String, example = "9900357000004")]
+    pub nb_mp_id: rubo4e::identifiers::MarktpartnerId,
+    #[param(example = 0)]
+    #[serde(default)]
+    pub page: u32,
+    #[param(example = 50)]
+    #[serde(default = "default_size")]
+    pub size: u32,
+}
+
+/// The Marktlokationen the NB has yet to assign a NeLo-ID to.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NeLoMissingResponse {
+    /// The day from which none may be missing.
+    #[schema(value_type = String, format = Date)]
+    pub required_from: time::Date,
+    pub total: u64,
+    pub page: u32,
+    pub items: Vec<MaloOhneNelo>,
+}
+
+/// The NeLo-ID, or the refusal of one whose shape or check digit is wrong.
+pub(super) fn gueltige_nelo_id(id: &str) -> Result<String, ApiError> {
+    rubo4e::identifiers::NeloId::new(id)
+        .map(|id| id.to_string())
+        .map_err(|e| {
+            ApiError::unprocessable(format!("`{id}` is not a NeLo-ID: {e}"))
+                .with_code("invalid_nelo_id")
+        })
+}
+
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
 /// PUT /api/v1/nelos/:id
@@ -237,11 +277,26 @@ pub async fn put_nelo(
         .into_response();
     }
 
+    let nelo_id = match gueltige_nelo_id(&nelo_id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+
     // Validate and canonicalise the BO4E Netzlokation payload.
     let (typed_nelo, canonical_data) = match normalize_netzlokation(body.data) {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
+
+    if let Some(im_dokument) = &typed_nelo.netzlokations_id
+        && im_dokument.to_string() != nelo_id
+    {
+        return ApiError::unprocessable(format!(
+            "the document names Netzlokation {im_dokument}, the path {nelo_id}"
+        ))
+        .with_code("nelo_id_mismatch")
+        .into_response();
+    }
 
     // The mako profile for this endpoint: BO4E makes `sparte` optional, marktd
     // does not — it is an indexed column every query filters on, and MaKo knows
@@ -402,5 +457,62 @@ pub async fn list_nelos(
     match page_result {
         Ok(page) => Json(NetzlokationListResponse::from(page)).into_response(),
         Err(e) => e.into_response(),
+    }
+}
+
+/// GET /api/v1/nelos/missing
+///
+/// The Strom Marktlokationen in the Netzbetreiber's grid that no Netzlokation is
+/// assigned to today — the work list for the NeLo-ID every Netzlokation carries
+/// from `required_from`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/nelos/missing",
+    tag = "nelo",
+    params(NeLoMissingQuery),
+    responses(
+        (status = 200, description = "OK", body = NeLoMissingResponse),
+        (status = 401, description = "No valid credentials", body = ApiError),
+        (status = 403, description = "Cedar refused the action", body = ApiError),
+    )
+)]
+pub async fn list_missing_nelos(
+    Extension(enforcer): Extension<Arc<CedarEnforcer>>,
+    claims: Claims,
+    Extension(Tenant(tenant)): Extension<Tenant>,
+    Extension(repo): Extension<NeLoRepoExt>,
+    Query(query): Query<NeLoMissingQuery>,
+) -> mako_service::ApiResult<Json<NeLoMissingResponse>> {
+    enforcer
+        .check(&claims.principal(), "read-nelo", &tenant)
+        .map_err(|_| ApiError::Forbidden)?;
+    let page = repo
+        .malos_ohne_nelo(
+            query.nb_mp_id.as_ref(),
+            &tenant,
+            mako_fristen::heute(),
+            query.page,
+            query.size,
+        )
+        .await
+        .map_err(|e| ApiError::Internal(anyhow::Error::new(e)))?;
+    Ok(Json(NeLoMissingResponse {
+        required_from: NELO_ID_PFLICHT_AB,
+        total: page.total,
+        page: page.page,
+        items: page.items,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_nelo_id_with_its_check_digit_is_stored() {
+        assert_eq!(gueltige_nelo_id("E0000000001").unwrap(), "E0000000001");
+        for falsch in ["E0000000002", "11XEXAMPLE-NB--W", "9900357000004", ""] {
+            assert!(gueltige_nelo_id(falsch).is_err(), "{falsch}");
+        }
     }
 }

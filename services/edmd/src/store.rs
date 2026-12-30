@@ -236,6 +236,32 @@ fn period_window(
     }
 }
 
+/// How far before a period an interval reaching into it is searched for.
+///
+/// The bound keeps the archive scan finite. An interval that began earlier is
+/// not found; the period then reports the days as uncovered (`coverage_pct`).
+const CROSSING_LOOKBACK: time::Duration = time::Duration::days(3 * 366);
+
+/// The first Bezug interval that overlaps `[from, to)` without lying inside it.
+///
+/// A store range selects by interval **start**, so an interval that crosses an
+/// edge is either returned whole or not at all: the energy of an annual reading
+/// lands in the period it starts in, and the next period holds nothing.
+fn crossing_interval(
+    spans: impl IntoIterator<Item = (OffsetDateTime, OffsetDateTime, Option<ObisCode>)>,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> Option<(OffsetDateTime, OffsetDateTime)> {
+    spans
+        .into_iter()
+        .filter(|(_, _, code)| {
+            EnergyDirection::Bezug.matches(*code)
+                && code.is_none_or(crate::domain::register::is_energy_register)
+        })
+        .map(|(start, end, _)| (start, end))
+        .find(|(start, end)| *start < to && *end > from && (*start < from || *end > to))
+}
+
 /// The deployment's subject registry, or the configuration fault that left it
 /// without one. Every edmd table is built with the registry, so a store without
 /// it is a construction error, never a reading to store unattributed.
@@ -462,6 +488,7 @@ pub async fn build_stores(
         .build()
         .await?;
     catalog.create_tables().await?; // hot + registry (cold already provisioned)
+    admit_every_unit(database_url).await?;
 
     anyhow::ensure!(
         registry.orphaned_suppressions().await?.is_empty(),
@@ -469,6 +496,47 @@ pub async fn build_stores(
     );
 
     Ok((catalog.scoped(TENANT_COL, tenant).await?, cold_tier))
+}
+
+/// Let the hot tables hold every unit an OBIS-Kennzahl can name.
+///
+/// meterstore's encoder requires a reactive register in `KVARH`, while the
+/// `unit_known` check it renders lists only the units a Sparte is measured or
+/// billed in, so every kvarh write is refused. The encoder still holds each unit
+/// against its code.
+async fn admit_every_unit(database_url: &str) -> anyhow::Result<()> {
+    use sqlx::Connection as _;
+    let codes = Unit::CODES
+        .iter()
+        .map(|code| format!("'{code}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut conn = sqlx::PgConnection::connect(database_url).await?;
+    let mut tx = conn.begin().await?;
+    // Two replicas starting together take turns.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('edmd:unit_known'))")
+        .execute(&mut *tx)
+        .await?;
+    for table in [READS_TABLE, TYP2_TABLE, ZSG_TABLE] {
+        let admits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint \
+              WHERE conrelid = to_regclass($1) AND conname = 'unit_known' \
+                AND pg_get_constraintdef(oid) LIKE '%KVARH%')",
+        )
+        .bind(table)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !admits {
+            sqlx::query(mako_service::sql::dynamic(format!(
+                "ALTER TABLE {table} DROP CONSTRAINT IF EXISTS unit_known, \
+                 ADD CONSTRAINT unit_known CHECK (unit IN ({codes}))"
+            )))
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// The subject registry, with the suppression key ring when one is configured.
@@ -754,6 +822,72 @@ impl MeterStoreTimeSeriesRepository {
         })
     }
 
+    /// Refuse a period one of whose billable Bezug intervals crosses its edge.
+    ///
+    /// `reads` are the intervals starting inside `window`; those starting before
+    /// it are looked up here, because a range read never returns them.
+    async fn refuse_crossing_interval(
+        &self,
+        malo_id: &str,
+        tenant: &str,
+        reads: &[MeterRead],
+        (period_from, period_to): (Date, Date),
+        (from, to): (OffsetDateTime, OffsetDateTime),
+    ) -> Result<(), EdmError> {
+        let billable = billable_qualities()
+            .iter()
+            .map(|q| format!("'{}'", quality_to_str(*q)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            r#"SELECT "from" AS von, "to" AS bis, "obis_code" AS obis
+                 FROM "{table}"
+                WHERE "tenant" = $1 AND "malo_id" = $2
+                  AND "from" >= $3 AND "from" < $4 AND "to" > $4
+                  AND "quality" IN ({billable})
+                ORDER BY "from""#,
+            table = self.store.resolved_table(),
+        );
+        let rows = self
+            .store
+            .query_with_params(
+                &sql,
+                vec![
+                    ScalarValue::Utf8(Some(tenant.to_owned())),
+                    ScalarValue::Utf8(Some(malo_id.to_owned())),
+                    crate::server::ts_param(from - CROSSING_LOOKBACK),
+                    crate::server::ts_param(from),
+                ],
+            )
+            .await
+            .and_then(|r| r.to_json())
+            .map_err(store_err)?;
+        let instant = |v: &serde_json::Value| {
+            crate::surveillance::json_timestamp(v).ok_or_else(|| {
+                EdmError::Internal(format!("unreadable interval bound {v} for MaLo {malo_id}"))
+            })
+        };
+        let mut spans = Vec::with_capacity(rows.len() + reads.len());
+        for row in &rows {
+            let obis = row["obis"].as_str().and_then(|s| s.parse().ok());
+            spans.push((instant(&row["von"])?, instant(&row["bis"])?, obis));
+        }
+        spans.extend(reads.iter().filter(|r| r.quality.is_billable()).map(|r| {
+            let obis = r.obis_code.as_deref().and_then(|s| s.parse().ok());
+            (r.dtm_from, r.dtm_to, obis)
+        }));
+        match crossing_interval(spans, from, to) {
+            None => Ok(()),
+            Some((interval_from, interval_to)) => Err(EdmError::IntervalCrossesPeriod {
+                malo_id: malo_id.to_owned(),
+                interval_from,
+                interval_to,
+                period_from,
+                period_to,
+            }),
+        }
+    }
+
     /// Aggregate a billing period from the resolved series and re-cache it.
     ///
     /// The read-through half of [`TimeSeriesRepository::billing_period`], split
@@ -777,6 +911,14 @@ impl MeterStoreTimeSeriesRepository {
             to_ts,
             Some(q.sparte),
             true,
+        )
+        .await?;
+        self.refuse_crossing_interval(
+            &q.malo_id,
+            &q.tenant,
+            &reads,
+            (q.period_from, q.period_to),
+            (from_ts, to_ts),
         )
         .await?;
         if reads.is_empty() {
@@ -1169,21 +1311,6 @@ async fn read_all_channels(
         .collect())
 }
 
-/// The unit a stored quantity is expressed in — always the Sparte's **billing**
-/// unit, never its measured one.
-///
-/// Every ingest door converts gas from the m³ its register counts into kWh_Hs
-/// before the value reaches the store (§ 25 Nr. 4 MessEV / DVGW G 685), so the
-/// column holds kWh and must say kWh. Labelling it `CubicMetre` — the *measured*
-/// unit — described a gas reading as roughly a tenth of itself to every consumer
-/// that trusts the unit: the BO4E `Mengeneinheit` on `Zeitreihe`/`Energiemenge`,
-/// and anything reading the cold tier through the Iceberg facade. Water is the
-/// one Sparte whose measured and billed unit coincide (m³), so it is unaffected;
-/// heat registers kWh_th on-device and needs no conversion either.
-fn stored_unit(sparte: Sparte) -> Unit {
-    sparte.billing_unit()
-}
-
 // A register's default cadence may differ from the actual delivered grid.
 fn interval_resolution(from: OffsetDateTime, to: OffsetDateTime) -> Option<metering::Resolution> {
     let span = to - from;
@@ -1288,7 +1415,7 @@ fn read_to_stored(
         ScopedVersion::new(scope, version),
         store_timestamp(recorded_at)?,
     )
-    .in_unit(stored_unit(r.sparte))
+    .in_unit(crate::domain::register::stored_unit(r.sparte, obis))
     .with_extra(
         "market_context",
         ScalarValue::Utf8(Some(format!("{} {}", r.sparte.as_str(), r.pid))),
@@ -1814,6 +1941,8 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
             true,
         )
         .await?;
+        self.refuse_crossing_interval(malo_id, tenant, &reads, (from, to), (from_ts, to_ts))
+            .await?;
         if reads.is_empty() {
             return Err(EdmError::NoData {
                 malo_id: malo_id.to_owned(),
@@ -2324,7 +2453,10 @@ impl TimeSeriesRepository for MeterStoreTimeSeriesRepository {
                 store_timestamp(recorded_at)?,
             )
             // A register carries its native unit. Only differences pass through conversion.
-            .in_unit(key.sparte.measured_unit())
+            .in_unit(crate::domain::register::register_unit(
+                key.sparte,
+                Some(key.obis),
+            ))
             .with_melo_id(key.melo)
             .with_extra(
                 "market_context",
@@ -2620,7 +2752,7 @@ fn typ2_to_stored(
         ScopedVersion::new(scope, version),
         store_timestamp(recorded_at)?,
     )
-    .in_unit(stored_unit(r.sparte))
+    .in_unit(crate::domain::register::stored_unit(r.sparte, obis))
     .with_extra(
         "market_context",
         ScalarValue::Utf8(Some(format!("{} {}", r.sparte.as_str(), r.pid))),
@@ -2888,6 +3020,29 @@ mod tests {
     use super::*;
     use time::macros::datetime;
 
+    /// An annual reading belongs to neither side of 1 January as a whole; the
+    /// year it covers, and a register that is not Bezug energy, stay billable.
+    #[test]
+    fn an_interval_is_billed_only_by_a_period_that_contains_it() {
+        let (von, bis) = (
+            datetime!(2026-06-30 22:00 UTC),
+            datetime!(2027-06-30 22:00 UTC),
+        );
+        let neujahr = datetime!(2026-12-31 23:00 UTC);
+        let bezug = || vec![(von, bis, "1-0:1.8.0".parse::<ObisCode>().ok())];
+        assert_eq!(crossing_interval(bezug(), von, neujahr), Some((von, bis)));
+        assert_eq!(crossing_interval(bezug(), neujahr, bis), Some((von, bis)));
+        assert_eq!(crossing_interval(bezug(), von, bis), None);
+        // Touching an edge is not crossing it.
+        assert_eq!(
+            crossing_interval(bezug(), bis, bis + time::Duration::days(1)),
+            None
+        );
+        let einspeisung = vec![(von, bis, "1-0:2.8.0".parse::<ObisCode>().ok())];
+        assert_eq!(crossing_interval(einspeisung, von, neujahr), None);
+        assert!(crossing_interval(vec![(von, bis, None)], von, neujahr).is_some());
+    }
+
     /// The wire version, when there is one, is what resolution orders by — so a
     /// correction stays superseding no matter when a replay of the original
     /// arrives.
@@ -2947,42 +3102,6 @@ mod tests {
         let smallest_stated =
             version_of(Some(10_000_000_000_000), datetime!(2020-01-01 0:00 UTC)).expect("version");
         assert!(smallest_stated.get() > fallback.get());
-    }
-
-    /// A stored quantity carries the unit it is stored *in*, which for gas is
-    /// kWh — not the m³ its register counts.
-    ///
-    /// Every ingest door applies the Brennwert conversion before the value
-    /// reaches the store, so tagging gas `CubicMetre` described the reading as
-    /// roughly a tenth of itself to everything that reads the unit: the BO4E
-    /// `Mengeneinheit` on an exported `Zeitreihe`, and any external engine
-    /// reading the cold tier through the Iceberg facade.
-    #[test]
-    fn a_stored_quantity_is_labelled_in_the_unit_it_is_stored_in() {
-        assert_eq!(
-            stored_unit(Sparte::Gas),
-            Unit::KiloWattHour,
-            "gas is converted at ingest (§ 25 Nr. 4 MessEV) and stored as energy"
-        );
-        assert_eq!(stored_unit(Sparte::Strom), Unit::KiloWattHour);
-        assert_eq!(
-            stored_unit(Sparte::Waerme),
-            Unit::KiloWattHour,
-            "a heat meter integrates on-device and registers kWh_th"
-        );
-        assert_eq!(
-            stored_unit(Sparte::Wasser),
-            Unit::CubicMetre,
-            "water is the one Sparte measured and billed in the same unit"
-        );
-        for sparte in Sparte::ALL {
-            assert_eq!(
-                stored_unit(sparte),
-                sparte.billing_unit(),
-                "{} must be stored in its settlement unit",
-                sparte.as_str()
-            );
-        }
     }
 
     /// Gas balances on the Gastag, electricity on the calendar day.

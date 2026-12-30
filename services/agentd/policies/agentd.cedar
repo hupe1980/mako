@@ -7,12 +7,13 @@
 //   "read-policy" — GET /api/v1/policy (the operator policy report)
 //   "read-config" — GET /admin/einrichtung (the configuration findings)
 //
-// Both are read-only and carry no secret, so any authenticated caller of the
+// Both are read-only and carry no secret, so any role of the
 // tenant may read them.
 permit(
     principal,
     action in [Action::"read-policy", Action::"read-config"],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };

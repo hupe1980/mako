@@ -37,7 +37,7 @@
 // bottom.
 
 // ── Reads ─────────────────────────────────────────────────────────────────────
-// Any authenticated caller may read their own tenant's invoices and preview a
+// Any role may read their own tenant's invoices and preview a
 // calculation. A preview persists nothing and emits nothing, so it is a read.
 permit(
     principal,
@@ -49,7 +49,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // The tenant's unbilled periods and deadline counts disclose the LF's portfolio.
@@ -160,5 +161,6 @@ permit(
     action == Action::"use-mcp",
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };

@@ -285,7 +285,7 @@ pub async fn assess_delivery(
 }
 
 /// A DataFusion timestamp rendered into JSON, back as an instant.
-fn json_timestamp(v: &serde_json::Value) -> Option<OffsetDateTime> {
+pub(crate) fn json_timestamp(v: &serde_json::Value) -> Option<OffsetDateTime> {
     let s = v.as_str()?;
     OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
         .ok()

@@ -187,8 +187,7 @@ pub use lf_stornierung::ANTWORT_PIDS_LF as STORNIERUNG_ANTWORT_PIDS_LF;
 pub use lieferbeginn::{
     ANFRAGE_PIDS as LIEFERBEGINN_ANFRAGE_PIDS, ANTWORT_PIDS as LIEFERBEGINN_ANTWORT_PIDS,
     AbmeldungsanfrageStand, GNB_ANTWORT_PIDS, GasProcessVariant, GasSupplierChangeCommand,
-    GasSupplierChangeData, GasSupplierChangeEvent, GasSupplierChangeProjection,
-    GasSupplierChangeRecord, GasSupplierChangeRecordData, GasSupplierChangeState,
+    GasSupplierChangeData, GasSupplierChangeEvent, GasSupplierChangeState,
     GeliGasSupplierChangeWorkflow, GnbAbmeldungsanfrage,
     RESPONSE_WINDOW_LABEL as LIEFERBEGINN_RESPONSE_WINDOW_LABEL, UTILMD_PIDS, WORKFLOW_NAME,
     gnb_anfrage_key, gnb_antwort_accepted, response_pid_for,
@@ -210,11 +209,11 @@ pub use sperrung_lf::{
     WORKFLOW_NAME as GELI_GAS_SPERRUNG_LF_WORKFLOW_NAME,
 };
 pub use sperrung_nb::{
-    ANTWORT_WINDOW_LABEL as GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL, GasSperrungNbCommand,
-    GasSperrungNbData, GasSperrungNbEvent, GasSperrungNbState, GeliGasSperrungNbWorkflow,
+    ANTWORT_WINDOW_LABEL as GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL, GeliGasSperrungNbWorkflow,
     MSB_ANTWORT_PIDS as GELI_GAS_SPERRUNG_NB_MSB_ANTWORT_PIDS,
     ORDCHG_STORNIERUNG_PIDS as GELI_GAS_SPERRUNG_NB_ORDCHG_PIDS,
     SPERRUNG_PIDS as GELI_GAS_SPERRUNG_NB_PIDS,
+    STORNIERUNG_WINDOW_LABEL as GELI_GAS_SPERRUNG_NB_STORNIERUNG_WINDOW_LABEL,
     WORKFLOW_NAME as GELI_GAS_SPERRUNG_NB_WORKFLOW_NAME,
 };
 pub use stornierung::{
@@ -383,12 +382,7 @@ impl GeliGasModule {
         // resolve by the recipient's Sparte (registered Gas-qualified above).
         // Basis: BDEW-AWH Sperrprozesse Gas V1.0 Kap. 3.
         // Business answer window: per-PID via `mako_fristen::antwort`. APERAK sending Frist: nächster Werktag 12 Uhr (APERAK AHB 1.1 Kap. 2.3.1).
-        // 17116 is the GNB's own outbound Anfrage to the gMSB; the gMSB
-        // receives it on `geli-gas-sperrung-msb` (`register_pids_with_roles`).
-        for &pid in sperrung_nb::SPERRUNG_PIDS
-            .iter()
-            .filter(|&&p| p != sperrung_msb::ANFRAGE_PID)
-        {
+        for &pid in sperrung_nb::SPERRUNG_PIDS {
             sperrung_pid(router, pid, sperrung_nb::WORKFLOW_NAME);
         }
         for &pid in sperrung_nb::ORDCHG_STORNIERUNG_PIDS {

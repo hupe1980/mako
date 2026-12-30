@@ -38,9 +38,10 @@ gateway and identity provider determine effective session lifetimes and
 provider logout. [OAuth2 Proxy sign-out](https://oauth2-proxy.github.io/oauth2-proxy/features/endpoints/#sign-out)
 
 Each service verifies that token as it does any other, so its
-`[oidc] audience` must be in the token's `aud` — an audience mapper at the
-identity provider, or one audience shared by all of them. Cedar decides what the
-person may do; the Desk keeps no role map. Its CSP allows the bundle's own
+`[oidc] audience` must be in the token's `aud` — an audience mapper on the
+Desk's client at the identity provider. No customer-facing client gets that
+mapper, and a token without a market role is refused by every route a customer
+has no business on. Cedar decides what the person may do; the Desk keeps no role map. Its CSP allows the bundle's own
 script and stylesheet only, plus a per-request nonce for the styles React
 Aria injects.
 
@@ -102,19 +103,21 @@ left out of an earlier Stand, because they say nothing about it. It is the
 same read, fewer rows.
 
 Its **Verlauf** threads the market messages: received on the left, sent on the
-right, each with PID, Berlin time and document number, as the workflow
-recorded them. The heading names the role the process acts in — „als
-Lieferant" — and a message between two of your own roles, the NB's invoice to
-its own LF, carries „im Haus". An answer also states its code and the BDEW's wording from the
-list that defines it („A02 — Marktlokation … nimmt nicht an der
-Marktkommunikation teil"); where that list publishes no wording for the code,
-the line names the list alone. Steps between two messages fold into one quiet
-row („2 interne Schritte"). Pending Fristen close the thread, each named for what it is — an
-„Eingangsbestätigung (APERAK)", a „Syntaxquittung (CONTRL)" or a „Frist des
-Prozesses". Under each step stands who caused it, as makod recorded it:
-„automatisch", „von einer Person", or — in the assistant's colour, because a
-proposal was involved — „freigegeben, Vorschlag unverändert" or „freigegeben,
-Vorschlag geändert".
+right, each with PID, Berlin time and document number.
+
+- The heading names the role the process acts in, „als Lieferant". A message
+  between two of your own roles, such as the NB's invoice to its own LF, carries
+  „im Haus".
+- An answer states its code and the BDEW's wording („A02 — Marktlokation … nimmt
+  nicht an der Marktkommunikation teil"). Where the list publishes no wording for
+  the code, the line names the list.
+- Steps between two messages fold into one quiet row („2 interne Schritte").
+- Pending Fristen close the thread, each named for what it is: an
+  „Eingangsbestätigung (APERAK)", a „Syntaxquittung (CONTRL)" or a „Frist des
+  Prozesses".
+- Under each step stands who caused it: „automatisch", „von einer Person", or, in
+  the assistant's colour, „freigegeben, Vorschlag unverändert" or „freigegeben,
+  Vorschlag geändert".
 
 The **Frist-Uhr** says how far a deadline is: plain while it is far, amber
 inside a day, red inside two hours and once it has lapsed — tinted text, never
@@ -219,7 +222,8 @@ A Tranche review tells you which share or assignment to check. Expand **Details*
 Some answers the Prozessüberwachung does not send on its own: an Anmeldung of
 an affiliated supplier held for a person, or a case its Entscheidungsbaum
 could not settle. **Freigaben** lists them for the Rolle you wear, the
-earliest Frist first; the sidebar shows how many wait.
+earliest Frist first; the sidebar shows how many wait. A long queue is paged,
+and you can search it by MaLo-ID.
 
 Before you decide, the Freigabe shows what approving would send: the
 Prozessüberwachung rehearses the decision, and the Marktkommunikation renders
@@ -364,9 +368,9 @@ Each item is something a service holds open for this Rolle:
 
 | Rolle | What Heute lists |
 |---|---|
-| Netz | Freigaben, Klärfälle, received invoices held at an open Prüfschritt, Korrekturbedarf after a negative Prüfmitteilung |
+| Netz | Freigaben, Klärfälle, Sperraufträge and Stornierungen waiting on your answer, Feldaufträge to plan, report or clear, received invoices held at an open Prüfschritt, Korrekturbedarf after a negative Prüfmitteilung |
 | Lieferant | Anmeldungen waiting on the Netzbetreiber, Freigaben, Klärfälle, disputed invoices, received invoices held at an open Prüfschritt, invoices held for review, bookings the ledger refused, Anmeldungen not yet sent, Mahnungen due, billing periods not yet billed — each with the reason in words, its due date and the days left as the Abrechnung counts them |
-| Messstelle | Freigaben, Klärfälle, overdue reading orders |
+| Messstelle | Freigaben, Klärfälle, Feldaufträge to plan, report or clear, overdue reading orders |
 | Energieservice | Freigaben, Klärfälle, received invoices held at an open Prüfschritt |
 
 The list is read in bands — **Überfällig**, **Heute**, **Nächste 7 Tage**,
@@ -424,12 +428,15 @@ open day. Opening the decision takes the proposal in, marked as the
 assistant's; nothing is booked until you send it and its hold ends. Where the reads do not settle
 it, no proposal is shown.
 
-A Korrekturbedarf opens nothing: the Desk has no Netzentgelte view.
+A Korrekturbedarf has no view of its own: press <kbd>↵</kbd> to read the next
+step under its row.
 
 A **Klärfall** groups signals for the same partner and message within the tenant.
 Its row shows the recorded cause, the suggested action and the number of
 occurrences. An APERAK, a dead letter or a missed Frist can open a case.
 Open the row to see which Marktrolle owns it and decide what to do.
+**Klärfälle** lists every open case. **Häufigste Ursachen** above the list
+groups them by partner and cause: choose a group to see only its cases.
 
 On the **Überblick**, „Ohne Eingriff" counts the processes of a PID that ended
 this month with no person touching them, as the Prozessüberwachung counts
@@ -532,7 +539,7 @@ every process behind a figure. The terms are defined under „Begriffe";
 [![A Gegenpartei's record: figures, refusals with their wording, the processes, export as evidence](gegenpartei-light.png)](gegenpartei-light.png)
 [![A Gegenpartei's record: figures, refusals with their wording, the processes, export as evidence](gegenpartei-dark.png)](gegenpartei-dark.png)
 
-## Klärfälle, Zahlungen, Anlagen
+## Klärfälle, Sperraufträge, Feldaufträge, Zahlungen, Anlagen
 
 For a held Strom Lieferbeginn, open the original Klärfall and look under **Zustellung im Lieferbeginn**. The confirmation to the applicant and the end notice to the incumbent each show an outstanding, signed AS4 or local delivery. The intended recipient stays visible while you wait. Expand **Nachweisdetails** for the message and evidence identifiers. After closure, find the process by its business key and follow **Ursprünglichen Klärfall öffnen**. If a later Anmeldung occupies that MaLo, search for the original process ID.
 
@@ -552,6 +559,44 @@ write actions. A lost reply
 leaves the result unknown. On reload, the Desk reads the case again and links
 to its recorded status and Verlauf. That read sends no decision. A later case
 status can also reflect a colleague's action.
+
+**Sperraufträge** lists, for the Netzbetreiber, every open Sperr- and
+Entsperrauftrag, the earliest Frist first. The buttons above the list narrow it
+to one step: **Stornierung**, **Antwort**, **Vor Ort** or **Rückmeldung**.
+
+- **Answer an order.** Choose **Bestätigen** or **Ablehnen**, then the
+  Antwortcode by its wording. For an order that came too late the matching
+  refusal is already chosen and marked as proposed; you can choose another.
+  Some codes ask for a reason or for the costs.
+- **Answer a Stornierung.** It comes before everything else on the order.
+- **Report a visit.** Say whether it was carried out, not carried out, or
+  refused by the Messstellenbetreiber. The Desk says before you send whether
+  the order ends or stays open for another visit.
+
+Each of them is held for undo like a Freigabe. If the reply is lost, the order
+is read again before you decide anew, and a visit is not counted twice.
+
+[![A Sperrauftrag that came too late, with the matching refusal proposed](sperrauftraege-light.png)](sperrauftraege-light.png)
+[![A Sperrauftrag that came too late, with the matching refusal proposed](sperrauftraege-dark.png)](sperrauftraege-dark.png)
+
+**Feldaufträge** lists, for the Netzbetreiber and the Messstellenbetreiber, the
+work that needs somebody on site: a Zählerwechsel, an iMSys, an Inbetriebsetzung
+or an Änderung der Technik a market partner ordered. The buttons above the list
+narrow it to one step: **Planen**, **Vor Ort**, **Melden** or **Klären**.
+
+- **Plan the visit.** Set the day and the hours, and the order number of your
+  contractor. The Desk names the last working day of the agreed period.
+- **Report the result.** Say whether the work is done, then fill in what this
+  kind of work asks for, such as both meters with their Zählerstände. If
+  somebody goes again, move the appointment instead: the report ends the order.
+- **Withdraw an order.** Say why. An order from a market partner ends with its
+  result only.
+
+A refused report stands on top until it is cleared. A connected workforce tool
+fills in the same orders, so you see its appointments and results here.
+
+[![A Zählerwechsel whose result is due, with both meters to fill in](feldauftraege-light.png)](feldauftraege-light.png)
+[![A Zählerwechsel whose result is due, with both meters to fill in](feldauftraege-dark.png)](feldauftraege-dark.png)
 
 **Zahlungen** lists, for the Lieferant, every payment no account took — each
 with the account the Kundenkonten propose and one key, <kbd>A</kbd>, to assign
@@ -736,22 +781,7 @@ writes — a finding, a refusal, a reason — appears in its own words.
 - **Decide who may act** — it offers every action and the service's policy
   answers.
 
-## The design system
-
-Every view sits in one page container, leading-aligned at one gutter, in one
-of two widths — reading (≈720 px) for a document-like view, work for a list
-or grid — so a title never moves between views. The type is the macOS ramp
-(Large Title 26 pt down to Caption 11 pt, Regular and Semibold only); status
-is tinted text on its own faint fill, and the only solid fill is the one
-primary button. There is one accent colour, teal, for every role — the
-primary button, a selection, a link; the only other hue is the assistant's
-violet, kept for what a model wrote: upright text behind a thin violet rule
-and its sparkle. The tokens come from the platform stack's `stack.css`, copied
-with its stamp, and the stack's own contrast check holds every text colour to
-WCAG AA on every surface, light and dark; `desk/src/design/stack.test.ts`
-refuses a copy whose stamp differs and a Desk token that redefines a stack
-one, and `desk/lint/gestaltung.grit` refuses a raw colour, duration, radius or
-type size outside the ramp.
+## Changed services and repeated requests
 
 When a service's contract differs from the Desk's generated snapshot, the
 banner names the service. The process, Freigabe and Klärfall views withhold
@@ -775,14 +805,14 @@ the pre-send check can be taken in („Übernehmen"); a refused or unchecked one
 says why, and the bar's one action is „Bearbeiten", which opens the decision
 empty. The decision itself never waits on the assistant.
 
+## For developers
+
 `/dev/gallery` (development builds) shows every colour token, the type ramp,
 each status and every control in every state, light and dark side by side —
 the page a design change is reviewed on. The screenshots on this page are
 taken from the production build.
 
 [![The design system gallery, light and dark side by side](gallery.png)](gallery.png)
-
-## For developers
 
 | Command | What it does |
 |---|---|
@@ -807,9 +837,10 @@ Two lint rules sit beside `check-desk`: Biome's plugin `desk/lint/zahlen.grit`
 refuses `Number(` and `parseFloat(` outside `src/format/` as you type — an
 amount is a `Decimal` string, and a float would lose or invent a Cent — and
 `desk/scripts/umfang.ts` fails `desk-check` when the entry script or the
-stylesheet outgrows its gzip budget. The drift banner compares each tool's
-fingerprint (`src/data/oberflaeche.ts`), written into `src/data/gen` by
-`npm run gen`, with the one computed over what the service lists.
+stylesheet outgrows its gzip budget. The drift banner asks each service the view reads
+with one `HEAD` on its document and compares the two fingerprints it states —
+of the document (`ETag`) and of its typed tools (`mako-mcp-surface`) — with
+those `npm run gen` wrote into `src/data`.
 
 The Desk is becoming a client of the documented REST API: `npm run gen` also
 merges every committed `services/<service>/openapi.json` into

@@ -182,44 +182,6 @@ impl std::str::FromStr for Lokationstyp {
     }
 }
 
-// ── ProcessStatus ─────────────────────────────────────────────────────────────
-
-/// Status of a correlated MaKo process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ProcessStatus {
-    /// The process has started and not yet ended.
-    Running,
-    /// The process ended successfully.
-    Completed,
-    /// The process ended in failure.
-    Failed,
-}
-
-impl std::fmt::Display for ProcessStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Running => write!(f, "RUNNING"),
-            Self::Completed => write!(f, "COMPLETED"),
-            Self::Failed => write!(f, "FAILED"),
-        }
-    }
-}
-
-impl std::str::FromStr for ProcessStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "RUNNING" => Ok(Self::Running),
-            "COMPLETED" => Ok(Self::Completed),
-            "FAILED" => Ok(Self::Failed),
-            other => Err(format!("unknown process status: {other}")),
-        }
-    }
-}
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 /// A ProcessInitiated from an INVOIC carries the original transport receipt instant.
 #[must_use]
 pub const fn invoice_receipt_pid(pid: u32) -> bool {

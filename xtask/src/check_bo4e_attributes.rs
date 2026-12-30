@@ -61,6 +61,10 @@ const REGISTRY: &[(&str, &str)] = &[
     ),
     ("mako:marktpartnercode", "the issuing Marktpartner's code"),
     (
+        "mako:mastr_nummer",
+        "the plant's MaStR number on an EEG Gutschrift",
+    ),
+    (
         "mako:positionskategorie",
         "the engine's PositionCategory for a Rechnungsposition (Commodity, Tax, Levy, Info, …)",
     ),

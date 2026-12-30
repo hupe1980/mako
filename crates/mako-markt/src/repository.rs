@@ -15,7 +15,7 @@ use uuid::Uuid;
 pub use crate::paket_assignment::{DatedPaketOperation, PaketChange, PaketOperation, PaketOrigin};
 
 use crate::{
-    domain::{Lokationstyp, MaloId, MarktpartnerId, MeloId, ProcessStatus, Sparte},
+    domain::{Lokationstyp, MaloId, MarktpartnerId, MeloId, Sparte},
     error::MdmError,
 };
 
@@ -344,41 +344,6 @@ impl PartnerRecord {
     }
 }
 
-/// Process correlation entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CorrelationEntry {
-    /// `makod` process ID (WorkflowId) this entry correlates.
-    pub process_id: Uuid,
-    /// Workflow family name (e.g. `"gpke-supplier-change"`).
-    pub workflow_name: Option<String>,
-    /// Prüfidentifikator of the process.
-    pub pid: Option<i32>,
-    /// MaLo the process concerns, when known.
-    pub malo_id: Option<MaloId>,
-    /// MeLo the process concerns, when known.
-    pub melo_id: Option<MeloId>,
-    /// Contract the process concerns, when known.
-    pub contract_id: Option<String>,
-    /// The ERP's own reference for that contract, when supplied.
-    pub erp_contract_id: Option<String>,
-    /// The ERP's order reference for the command that started the process, when supplied.
-    pub erp_order_id: Option<String>,
-    /// EDIFACT conversation ID, from the `makoconvid` CloudEvents extension.
-    pub edifact_conv_id: Option<Uuid>,
-    /// Role the operator holds in the process (`NB`, `LF`, `MSB`, `UNB`, …).
-    pub marktrolle: Option<String>,
-    /// Format version the process runs under (e.g. `"FV2026-10-01"`).
-    pub format_version: Option<String>,
-    /// Lifecycle state of the process.
-    pub status: ProcessStatus,
-    /// When the process started (UTC).
-    #[serde(with = "time::serde::rfc3339")]
-    pub initiated_at: time::OffsetDateTime,
-    /// When the process completed or failed (UTC); `None` while it runs.
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub completed_at: Option<time::OffsetDateTime>,
-}
-
 // ── Pagination ────────────────────────────────────────────────────────────────
 
 /// A paged collection returned by list operations.
@@ -413,21 +378,21 @@ pub struct MaloFilter {
     /// Filter by `regelzone` EIC code (e.g. `"10YDE-EON------1"`).
     /// Maps to the controlling ÜNB for MABIS IFTSTA and Redispatch 2.0.
     pub regelzone: Option<String>,
-    /// Zero-based page index.
-    pub page: u32,
-    /// Page size.
-    pub size: u32,
+    /// The MaLo-ID the page starts after; the first page without one.
+    pub nach: Option<String>,
+    /// MaLos per page.
+    pub limit: u32,
 }
 
-/// Filters for `GET /api/v1/correlations`.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-pub struct CorrelationFilter {
-    /// Only entries with this ERP order reference.
-    pub erp_order_id: Option<String>,
-    /// Only entries concerning this MaLo.
-    pub malo_id: Option<MaloId>,
-    /// Only entries in this lifecycle state.
-    pub status: Option<ProcessStatus>,
+/// A page of MaLos in `malo_id` order.
+#[derive(Debug, Clone)]
+pub struct MaloPage {
+    /// The page.
+    pub items: Vec<MaloRecord>,
+    /// How many MaLos the filter selects, counted on the first page only.
+    pub gesamt: Option<i64>,
+    /// The MaLo-ID the next page starts after; `None` on the last page.
+    pub weiter: Option<String>,
 }
 
 // ── Traits ────────────────────────────────────────────────────────────────────
@@ -454,7 +419,7 @@ pub struct MaloTypedFields {
     /// Billing mode — `"SLP"` | `"RLM"` | `"IMS"`.
     ///
     /// Derived from UTILMD `TM+EM` at supply-start and updated by `marktd`
-    /// `patch_typenmerkmal()`.  Drives `netzbilanzd` MMM SLP variant selection
+    /// `patch_typenmerkmal_tx()`.  Drives `netzbilanzd` MMM SLP variant selection
     /// (H0/G0/L0) and `processd` NB billing-mode check.
     pub bilanzierungsmethode: Option<String>,
     /// Gas GaBi RLM Fallgruppe.
@@ -715,32 +680,7 @@ pub struct PreisblattHardwareRecord {
     pub updated_at: time::OffsetDateTime,
 }
 
-// ── PriCat (versioned PreisblattNetznutzung history + dispatch) ──────────────
-
-/// Dispatch state of a versioned PRICAT snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PriCatDispatchState {
-    /// Not yet dispatched to any LF partner.
-    Pending,
-    /// Dispatch task has picked this version up; may be in-flight.
-    Queued,
-    /// All active LF partners for this NB have been successfully sent PRICAT 27003.
-    Done,
-    /// Dispatch failed (see `dispatch_error`); will be retried on next poll.
-    Error,
-}
-
-impl std::fmt::Display for PriCatDispatchState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Pending => write!(f, "pending"),
-            Self::Queued => write!(f, "queued"),
-            Self::Done => write!(f, "done"),
-            Self::Error => write!(f, "error"),
-        }
-    }
-}
+// ── PriCat (versioned PreisblattNetznutzung history) ─────────────────────────
 
 /// A single versioned PRICAT snapshot for an NB GLN.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -762,40 +702,12 @@ pub struct PriCatVersion {
     pub bo4e_version: String,
     /// How this version entered the system.
     pub source: PreisblattSource,
-    /// Current dispatch state.
-    pub dispatch_state: PriCatDispatchState,
-    /// Last dispatch error message, if any.
-    pub dispatch_error: Option<String>,
     /// When the record was first stored (UTC).
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: time::OffsetDateTime,
     /// Time of the last write (UTC).
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: time::OffsetDateTime,
-}
-
-/// One row in the PRICAT dispatch audit log.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PriCatDispatchEntry {
-    /// Surrogate primary key (UUID v4).
-    pub id: uuid::Uuid,
-    /// The [`PriCatVersion`] that was sent.
-    pub pricat_version_id: uuid::Uuid,
-    /// MP-ID of the NB whose price sheet was sent.
-    pub nb_mp_id: String,
-    /// MP-ID of the Lieferant it was sent to.
-    pub lf_mp_id: String,
-    /// Tenant identifier — data-isolation key written to every database row. Typically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid.
-    pub tenant: String,
-    /// `makod` process ID returned by `MakodClient`, or `None` if dispatch failed.
-    pub process_id: Option<uuid::Uuid>,
-    /// When the dispatch was attempted (UTC).
-    #[serde(with = "time::serde::rfc3339")]
-    pub dispatched_at: time::OffsetDateTime,
-    /// `ok` or `error`.
-    pub outcome: String,
-    /// Error message when `outcome` is `error`.
-    pub error_detail: Option<String>,
 }
 
 // ── NbContract (NB network contracts — typed, not opaque JSONB) ──────────────
@@ -1536,6 +1448,28 @@ pub struct BilanzierungRecord {
     pub updated_at: time::OffsetDateTime,
 }
 
+/// What one Bilanzierung says about the Summenzeitreihe a Strom Marktlokation's
+/// energy belongs in, for the span it is in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BilanzierungszuordnungRecord {
+    /// Marktlokations-ID.
+    pub malo_id: String,
+    /// The Marktlokation's Bilanzierungsgebiet (EIC), its current value.
+    pub bilanzierungsgebiet: Option<String>,
+    /// Validity start.
+    #[serde(with = "time::serde::rfc3339")]
+    pub bilanzierungsbeginn: time::OffsetDateTime,
+    /// Validity end, exclusive. `None` = open-ended.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub bilanzierungsende: Option<time::OffsetDateTime>,
+    /// Bilanzkreis (EIC).
+    pub bilanzkreis: Option<String>,
+    /// BO4E `zeitreihentyp`, e.g. `LGS`.
+    pub zeitreihentyp: Option<String>,
+    /// See [`BilanzierungRecord::aggregationszustaendigkeit`].
+    pub aggregationszustaendigkeit: Option<String>,
+}
+
 /// Why a [`BilanzierungRecord`] could not be built from a BO4E document.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BilanzierungRecordError {
@@ -1623,14 +1557,11 @@ impl BilanzierungRecord {
 
 /// Stored NeLo record.
 ///
-/// A Netz-Element-Lokation (NeLo) is a network element location used in
-/// BDEW Redispatch 2.0 processes.  The `nelo_id` is typically a 16-char
-/// EIC code (ENTSO-E) or a 13-digit BDEW Codenummer.
-///
-/// Source: BDEW Redispatch 2.0 Implementierungsleitfaden v2.x.
+/// A Netzlokation is where energy crosses the operator's grid boundary; its
+/// `nelo_id` is a NeLo-ID ([`rubo4e::identifiers::NeloId`]) the NB assigns.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NeLoRecord {
-    /// EIC or BDEW Codenummer.
+    /// The NeLo-ID.
     pub nelo_id: String,
     /// Tenant identifier — data-isolation key written to every database row. Typically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid.
     pub tenant: String,
@@ -3594,39 +3525,32 @@ mod partner_record_tests {
 
 // ── MabisZpRecord ─────────────────────────────────────────────────────────────
 
-/// The MaBiS-Zählpunkt a Bilanzierungsgebiet's Summenzeitreihen are filed under.
+/// One activation of the MaBiS-Zählpunkt a BK-SZR (Kategorie A) is filed under.
 ///
-/// MSCONS Summenzeitreihen (PIDs 13003/13023) carry three distinct SG6 `LOC`
-/// qualifiers: `172` the **Meldepunkt** (this MaBiS-Zählpunkt), `107` the
-/// Bilanzierungsgebiet, and `237` the Bilanzkreis. They are different
-/// identifiers with different meanings, and both are free text at the MIG level
-/// — so filing a Summenzeitreihe under the wrong Meldepunkt produces a message
-/// that parses, validates, and is indistinguishable to the BIKO from a correct
-/// one.
-///
-/// Holding the mapping as master data rather than service configuration is what
-/// lets a territory without an assignment fail loudly at submission time instead
-/// of silently substituting the Bilanzierungsgebiet EIC.
-///
-/// There is deliberately no `sparte`: MaBiS is the *Marktregeln für die
-/// Durchführung der Bilanzkreisabrechnung **Strom***. Gas balancing runs under
-/// GaBi Gas, which has no MaBiS-Zählpunkt, so a Gas row described a thing that
-/// does not exist and invited an operator to record one.
-///
-/// Regulatory basis: **BNetzA BK6-24-174 Anlage 3 (MaBiS)**; MSCONS AHB 3.2 SG6.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Keyed on Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp: every
+/// combination has its own Zählpunkt (BK6-24-174 Anlage 3 Kap. 3.6, S. 16).
+/// The MSCONS 13003 names the series by `SG6 LOC+172` alone, so a combination
+/// without an activation must fail its filing instead of borrowing another's.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MabisZpRecord {
-    /// Bilanzierungsgebiet-EIC this assignment is keyed on (16 characters).
+    /// Bilanzierungsgebiet, a Y-type EIC.
     pub bilanzierungsgebiet: String,
-    /// The MaBiS-Zählpunkt filed as `LOC+172` for this territory.
+    /// Bilanzkreis, an EIC.
+    pub bilanzkreis: String,
+    /// Zeitreihentyp code, e.g. `LGS`.
+    pub zeitreihentyp: String,
+    /// The 33-character Zählpunktbezeichnung filed as `LOC+172`.
     pub mabis_zp_id: String,
-    /// Where the assignment came from: `manual`, `erp`, or an import name.
+    /// First day the Zählpunkt is active, the first of a month.
+    pub aktiviert_ab: Date,
+    /// First day it is no longer active; `None` while it stays active.
+    pub deaktiviert_ab: Option<Date>,
+    /// Where the entry came from: `manual`, `erp`, or an import name.
     pub source: String,
-    /// Deployment tenant.
+    /// Tenant identifier — data-isolation key written to every database row.
+    /// Typically the operator's BDEW- or DVGW-Codenummer, but any stable unique
+    /// string is valid.
     pub tenant: String,
-    /// Last write time, set by the repository.
-    #[serde(with = "time::serde::rfc3339")]
-    pub updated_at: time::OffsetDateTime,
 }
 
 /// One Zuordnungsermächtigung a BKV has given the NB by UTILMD 55071 and, once

@@ -9,7 +9,15 @@ use serde::Serialize;
 pub(crate) struct CorrectionOpened {
     #[schemars(extend("format" = "uuid"))]
     pub pruefmitteilung_id: String,
+    /// The run that filed the refused series; a correction names it.
+    #[schemars(extend("format" = "uuid"))]
+    pub run_id: String,
+    #[schemars(extend("format" = "uuid"))]
+    pub series_id: String,
+    pub mabis_zp_id: String,
     pub bilanzierungsgebiet_id: String,
+    pub bilanzkreis_id: String,
+    pub zeitreihentyp: String,
     #[schemars(extend("format" = "date"))]
     pub period_from: String,
     #[schemars(extend("format" = "date"))]
@@ -30,7 +38,6 @@ impl EventPayload for CorrectionOpened {
 pub(crate) struct SubmissionFailed {
     #[schemars(extend("format" = "uuid"))]
     pub run_id: String,
-    pub bilanzierungsgebiet_id: String,
     #[schemars(extend("format" = "date"))]
     pub period_from: String,
     #[schemars(extend("format" = "date"))]

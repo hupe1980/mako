@@ -20,26 +20,33 @@ fn malo() -> MaloId {
     MALO.parse().expect("valid MaLo")
 }
 
+/// One supply transition in a transaction of its own, as the ingest commits it.
+macro_rules! transition {
+    ($pool:expr, $method:ident($($arg:expr),* $(,)?)) => {{
+        let mut tx = $pool.begin().await.expect("begin");
+        PgVersorgungsStatusRepository::$method(&mut tx, $($arg),*)
+            .await
+            .expect(stringify!($method));
+        tx.commit().await.expect("commit");
+    }};
+}
+
 /// Announce a whole-Marktlokation Anmeldung — the ordinary untranchierte case.
-async fn announce(
-    vs: &PgVersorgungsStatusRepository,
-    m: &MaloId,
-    lf: &str,
-    beginn: time::Date,
-    origin: uuid::Uuid,
-) {
-    vs.announce_lf_next(
-        m,
-        TENANT,
-        lf,
-        Some(beginn),
-        Decimal::ONE_HUNDRED,
-        None,
-        NB,
-        Some(origin),
-    )
-    .await
-    .expect("announce");
+async fn announce(pool: &PgPool, m: &MaloId, lf: &str, beginn: time::Date, origin: uuid::Uuid) {
+    transition!(
+        pool,
+        announce_lf_next_tx(
+            m,
+            TENANT,
+            lf,
+            Some(beginn),
+            None,
+            Decimal::ONE_HUNDRED,
+            None,
+            NB,
+            Some(origin),
+        )
+    );
 }
 
 // ── The 55004/44004 gap: a cancelled Lieferbeginn clears lf_mp_id_next ─────────
@@ -53,7 +60,7 @@ async fn cancelled_lieferbeginn_clears_the_announced_future_supplier() {
     let origin = uuid::Uuid::new_v4();
 
     // GPKE 55001: NB records the announced future supplier.
-    announce(&vs, &m, "9911111111111", date!(2026 - 10 - 01), origin).await;
+    announce(&pool, &m, "9911111111111", date!(2026 - 10 - 01), origin).await;
     let after_announce = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(
         after_announce.lf_mp_id_next(),
@@ -63,9 +70,7 @@ async fn cancelled_lieferbeginn_clears_the_announced_future_supplier() {
 
     // Ablehnung Anmeldung: the announcement must be reset, or the next
     // supplier's Anmeldung is rejected against a stale marker.
-    vs.clear_lf_next(&m, TENANT, None, Some(origin))
-        .await
-        .expect("clear");
+    transition!(pool, clear_lf_next_tx(&m, TENANT, None, Some(origin)));
     let after_clear = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert!(
         after_clear.lf_mp_id_next().is_none() && after_clear.lf_next_lieferbeginn().is_none(),
@@ -74,9 +79,7 @@ async fn cancelled_lieferbeginn_clears_the_announced_future_supplier() {
 
     // Idempotent: a second cancellation is a no-op (no version bump).
     let v = after_clear.version;
-    vs.clear_lf_next(&m, TENANT, None, Some(origin))
-        .await
-        .expect("clear again");
+    transition!(pool, clear_lf_next_tx(&m, TENANT, None, Some(origin)));
     let again = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(
         again.version, v,
@@ -94,12 +97,12 @@ async fn a_competing_anmeldung_is_recorded_beside_the_pending_one() {
     let m = malo();
     let origin = uuid::Uuid::new_v4();
 
-    announce(&vs, &m, "9911111111111", date!(2026 - 10 - 01), origin).await;
+    announce(&pool, &m, "9911111111111", date!(2026 - 10 - 01), origin).await;
 
     // A different supplier announces while the first is still pending.
     let other_origin = uuid::Uuid::new_v4();
     announce(
-        &vs,
+        &pool,
         &m,
         "9922222222222",
         date!(2026 - 11 - 01),
@@ -136,15 +139,16 @@ async fn a_competing_anmeldung_is_recorded_beside_the_pending_one() {
     );
 
     // The refusal of one leaves the other standing.
-    vs.clear_lf_next(&m, TENANT, Some("9922222222222"), Some(other_origin))
-        .await
-        .expect("clear the refused one");
+    transition!(
+        pool,
+        clear_lf_next_tx(&m, TENANT, Some("9922222222222"), Some(other_origin))
+    );
     let after = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(after.lf_mp_id_next(), Some("9911111111111"));
 
     // The same supplier re-sending (corrected date, at-least-once redelivery)
     // updates its own announcement rather than adding a second.
-    announce(&vs, &m, "9911111111111", date!(2026 - 10 - 15), origin).await;
+    announce(&pool, &m, "9911111111111", date!(2026 - 10 - 15), origin).await;
     let corrected = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(corrected.angekuendigte().count(), 1, "no duplicate");
     assert_eq!(
@@ -158,7 +162,7 @@ async fn a_competing_anmeldung_is_recorded_beside_the_pending_one() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn confirmed_switches_keep_the_effective_recipient_roster() {
     let (pool, _pg) = crate::test_pool().await;
-    let repo = PgVersorgungsStatusRepository::new(pool);
+    let repo = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
     let first = "9911111111111";
     let second = "9922222222222";
@@ -170,13 +174,14 @@ async fn confirmed_switches_keep_the_effective_recipient_roster() {
         (second, date!(2026 - 02 - 01)),
     ] {
         let origin = uuid::Uuid::new_v4();
-        announce(&repo, &m, lf, start, origin).await;
-        repo.confirm_supply(&m, TENANT, Some(lf), Some(origin))
-            .await
-            .unwrap();
+        announce(&pool, &m, lf, start, origin).await;
+        transition!(
+            pool,
+            confirm_supply_tx(&m, TENANT, Some(lf), Some(origin), None, &[])
+        );
     }
     announce(
-        &repo,
+        &pool,
         &m,
         pending,
         date!(2026 - 05 - 01),
@@ -215,21 +220,24 @@ async fn a_tranchierte_marktlokation_holds_several_suppliers_at_once() {
     for (i, lf) in ["9911111111111", "9922222222222"].into_iter().enumerate() {
         let tranche = format!("TR-{i}");
         let origin = uuid::Uuid::new_v4();
-        vs.announce_lf_next(
-            &m,
-            TENANT,
-            lf,
-            Some(date!(2026 - 10 - 01)),
-            Decimal::from(25),
-            Some(&tranche),
-            NB,
-            Some(origin),
-        )
-        .await
-        .expect("announce tranche");
-        vs.confirm_supply(&m, TENANT, Some(lf), Some(origin))
-            .await
-            .expect("confirm tranche");
+        transition!(
+            pool,
+            announce_lf_next_tx(
+                &m,
+                TENANT,
+                lf,
+                Some(date!(2026 - 10 - 01)),
+                None,
+                Decimal::from(25),
+                Some(&tranche),
+                NB,
+                Some(origin),
+            )
+        );
+        transition!(
+            pool,
+            confirm_supply_tx(&m, TENANT, Some(lf), Some(origin), None, &[])
+        );
     }
 
     let rec = vs.find(&m, TENANT).await.expect("find").expect("row");
@@ -246,16 +254,17 @@ async fn a_tranchierte_marktlokation_holds_several_suppliers_at_once() {
 
     // One LFA leaving does not make the Marktlokation unsupplied — the §38
     // Ersatzversorgung must not open while the other Tranche still runs.
-    vs.end_supply(
-        &m,
-        TENANT,
-        "9911111111111",
-        NB,
-        date!(2026 - 10 - 31),
-        uuid::Uuid::new_v4(),
-    )
-    .await
-    .expect("end one Tranche");
+    transition!(
+        pool,
+        end_supply_tx(
+            &m,
+            TENANT,
+            "9911111111111",
+            NB,
+            date!(2026 - 10 - 31),
+            uuid::Uuid::new_v4(),
+        )
+    );
     let rec = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(rec.aktive().count(), 1);
     assert_eq!(
@@ -265,16 +274,17 @@ async fn a_tranchierte_marktlokation_holds_several_suppliers_at_once() {
     );
 
     // The last one does.
-    vs.end_supply(
-        &m,
-        TENANT,
-        "9922222222222",
-        NB,
-        date!(2026 - 10 - 31),
-        uuid::Uuid::new_v4(),
-    )
-    .await
-    .expect("end the rest");
+    transition!(
+        pool,
+        end_supply_tx(
+            &m,
+            TENANT,
+            "9922222222222",
+            NB,
+            date!(2026 - 10 - 31),
+            uuid::Uuid::new_v4(),
+        )
+    );
     let rec = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(rec.aktive().count(), 0);
     assert_eq!(rec.lieferstatus, LieferStatus::Unbeliefert);
@@ -292,18 +302,20 @@ async fn a_supplier_decision_consumes_only_its_originating_share() {
     let second = uuid::Uuid::new_v4();
     let third = uuid::Uuid::new_v4();
     for (tranche, origin) in [("A", first), ("B", second), ("A", third)] {
-        vs.announce_lf_next(
-            &m,
-            TENANT,
-            lf,
-            Some(date!(2026 - 10 - 01)),
-            Decimal::from(25),
-            Some(tranche),
-            NB,
-            Some(origin),
-        )
-        .await
-        .unwrap();
+        transition!(
+            pool,
+            announce_lf_next_tx(
+                &m,
+                TENANT,
+                lf,
+                Some(date!(2026 - 10 - 01)),
+                None,
+                Decimal::from(25),
+                Some(tranche),
+                NB,
+                Some(origin),
+            )
+        );
     }
     let before = vs.find(&m, TENANT).await.unwrap().unwrap();
     assert_eq!(before.angekuendigte().count(), 3);
@@ -384,18 +396,20 @@ async fn concurrent_decisions_transition_the_same_anmeldung_once() {
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let m = malo();
     let origin = uuid::Uuid::new_v4();
-    vs.announce_lf_next(
-        &m,
-        TENANT,
-        "9911111111111",
-        Some(date!(2026 - 10 - 01)),
-        Decimal::ONE_HUNDRED,
-        None,
-        NB,
-        Some(origin),
-    )
-    .await
-    .unwrap();
+    transition!(
+        pool,
+        announce_lf_next_tx(
+            &m,
+            TENANT,
+            "9911111111111",
+            Some(date!(2026 - 10 - 01)),
+            None,
+            Decimal::ONE_HUNDRED,
+            None,
+            NB,
+            Some(origin),
+        )
+    );
     let before = vs.find(&m, TENANT).await.unwrap().unwrap();
     let decide = |pid| {
         let pool = pool.clone();
@@ -661,12 +675,13 @@ async fn announce_confirm_end_walks_the_lieferstatus_and_records_history() {
     let m = malo();
     let origin = uuid::Uuid::new_v4();
 
-    announce(&vs, &m, "9911111111111", date!(2026 - 10 - 01), origin).await;
+    announce(&pool, &m, "9911111111111", date!(2026 - 10 - 01), origin).await;
 
     // 55003: confirm → the announced LF becomes active, status Beliefert.
-    vs.confirm_supply(&m, TENANT, None, Some(origin))
-        .await
-        .expect("confirm");
+    transition!(
+        pool,
+        confirm_supply_tx(&m, TENANT, None, Some(origin), None, &[])
+    );
     let active = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(active.lieferstatus.to_string(), "Beliefert");
     assert_eq!(active.lf_mp_id(), Some("9911111111111"));
@@ -676,16 +691,17 @@ async fn announce_confirm_end_walks_the_lieferstatus_and_records_history() {
     );
 
     // 55005 (Bestätigung Lieferende): end → Unbeliefert, active LF cleared.
-    vs.end_supply(
-        &m,
-        TENANT,
-        "9911111111111",
-        NB,
-        date!(2026 - 10 - 31),
-        uuid::Uuid::new_v4(),
-    )
-    .await
-    .expect("end");
+    transition!(
+        pool,
+        end_supply_tx(
+            &m,
+            TENANT,
+            "9911111111111",
+            NB,
+            date!(2026 - 10 - 31),
+            uuid::Uuid::new_v4(),
+        )
+    );
     let ended = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(ended.lieferstatus.to_string(), "Unbeliefert");
     assert!(ended.lf_mp_id().is_none());
@@ -694,17 +710,18 @@ async fn announce_confirm_end_walks_the_lieferstatus_and_records_history() {
     // 55013 (Anmeldung/Zuordnung EOG completed): the Grundversorger becomes
     // the supplier of record — §38 EnWG Ersatzversorgung, eog_seit anchors
     // the 3-month maximum (may be retroactive).
-    vs.begin_eog_supply(
-        &m,
-        TENANT,
-        "9922222222222",
-        "9900000000001",
-        mako_markt::repository::LieferStatus::Ersatzversorgung,
-        Some(time::macros::date!(2026 - 11 - 15)),
-        Some(uuid::Uuid::new_v4()),
-    )
-    .await
-    .expect("begin eog");
+    transition!(
+        pool,
+        begin_eog_supply_tx(
+            &m,
+            TENANT,
+            "9922222222222",
+            "9900000000001",
+            mako_markt::repository::LieferStatus::Ersatzversorgung,
+            Some(time::macros::date!(2026 - 11 - 15)),
+            Some(uuid::Uuid::new_v4()),
+        )
+    );
     let eog = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(eog.lieferstatus.to_string(), "Ersatzversorgung");
     assert_eq!(eog.lf_mp_id(), Some("9922222222222"));
@@ -713,15 +730,16 @@ async fn announce_confirm_end_walks_the_lieferstatus_and_records_history() {
     // A regular switch confirmation ends the fallback supply and clears
     // the §38 clock.
     let switch = uuid::Uuid::new_v4();
-    announce(&vs, &m, "9911111111111", date!(2027 - 01 - 01), switch).await;
-    vs.confirm_supply(&m, TENANT, None, Some(switch))
-        .await
-        .expect("confirm ends EoG");
+    announce(&pool, &m, "9911111111111", date!(2027 - 01 - 01), switch).await;
+    transition!(
+        pool,
+        confirm_supply_tx(&m, TENANT, None, Some(switch), None, &[])
+    );
     let back = vs.find(&m, TENANT).await.expect("find").expect("row");
     assert_eq!(back.lieferstatus.to_string(), "Beliefert");
     assert!(
         back.eog_seit.is_none(),
-        "confirm_supply clears the §38 clock"
+        "confirm_supply_tx clears the §38 clock"
     );
 
     // Every transition left a history row.
@@ -986,12 +1004,24 @@ async fn melo_msb_timeline_resolves_the_responsible_msb_at_a_past_date() {
     let repo = PgMeloMsbRepository::new(pool.clone());
 
     // MSB-A from 2024-01-01, then MSB-B from 2025-06-01 (closes A).
-    repo.assign_msb(tenant, melo, "9900000000010", date!(2024 - 01 - 01))
-        .await
-        .expect("assign A");
-    repo.assign_msb(tenant, melo, "9900000000011", date!(2025 - 06 - 01))
-        .await
-        .expect("assign B");
+    repo.assign_msb_with(
+        tenant,
+        melo,
+        "9900000000010",
+        date!(2024 - 01 - 01),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("assign A");
+    repo.assign_msb_with(
+        tenant,
+        melo,
+        "9900000000011",
+        date!(2025 - 06 - 01),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("assign B");
 
     // Point-in-time resolution.
     assert_eq!(
@@ -1328,13 +1358,25 @@ async fn a_backdated_msb_assignment_does_not_leave_two_open_rows() {
         .expect("seed melo");
 
     let repo = PgMeloMsbRepository::new(pool.clone());
-    repo.assign_msb(tenant, melo, "9900000000011", date!(2025 - 06 - 01))
-        .await
-        .expect("current assignment");
+    repo.assign_msb_with(
+        tenant,
+        melo,
+        "9900000000011",
+        date!(2025 - 06 - 01),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("current assignment");
     // Backdated correction: an earlier assignment arrives late.
-    repo.assign_msb(tenant, melo, "9900000000010", date!(2024 - 01 - 01))
-        .await
-        .expect("backdated assignment");
+    repo.assign_msb_with(
+        tenant,
+        melo,
+        "9900000000010",
+        date!(2024 - 01 - 01),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("backdated assignment");
 
     let hist = repo.history(tenant, melo).await.unwrap();
     assert_eq!(
@@ -1396,9 +1438,15 @@ async fn the_msb_zuordnung_follows_the_gesamtvorgang_not_the_anmeldebestaetigung
         .expect("seed MeLo");
 
     // The MSBA holds the Messlokation.
-    repo.assign_msb(TENANT, melo, msba, time::macros::date!(2024 - 01 - 01))
-        .await
-        .expect("initial assignment");
+    repo.assign_msb_with(
+        TENANT,
+        melo,
+        msba,
+        time::macros::date!(2024 - 01 - 01),
+        marktd::pg::MsbDetails::default(),
+    )
+    .await
+    .expect("initial assignment");
 
     let mut tx = pool.begin().await.expect("begin");
 
@@ -2242,7 +2290,7 @@ async fn a_44023_withdraws_only_the_originating_gas_registration() {
     );
     assert_eq!(project_from(&pool, cancellation(), origin).await.len(), 1);
     assert!(project_from(&pool, cancellation(), origin).await.is_empty());
-    let vs = PgVersorgungsStatusRepository::new(pool);
+    let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let status = vs.find(&malo(), TENANT).await.expect("read").expect("row");
     assert_eq!(status.lf_mp_id(), None);
 }
@@ -2545,21 +2593,24 @@ async fn signed_lieferende_requires_one_supplier_and_complete_evidence() {
     let m = malo();
     for (lf, tranche) in [("9911111111111", "TR-A"), ("9922222222222", "TR-B")] {
         let process = uuid::Uuid::new_v4();
-        vs.announce_lf_next(
-            &m,
-            OWNER,
-            lf,
-            Some(date!(2026 - 10 - 01)),
-            Decimal::from(50),
-            Some(tranche),
-            NB,
-            Some(process),
-        )
-        .await
-        .unwrap();
-        vs.confirm_supply(&m, OWNER, Some(lf), Some(process))
-            .await
-            .unwrap();
+        transition!(
+            h.pool,
+            announce_lf_next_tx(
+                &m,
+                OWNER,
+                lf,
+                Some(date!(2026 - 10 - 01)),
+                None,
+                Decimal::from(50),
+                Some(tranche),
+                NB,
+                Some(process),
+            )
+        );
+        transition!(
+            h.pool,
+            confirm_supply_tx(&m, OWNER, Some(lf), Some(process), None, &[])
+        );
     }
     let event = json!({
         "dataclassification":"confidential","datacategory":"standard","dataregulation":"GDPR",

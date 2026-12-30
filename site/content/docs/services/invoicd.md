@@ -76,7 +76,7 @@ is sent; an event that cannot become a receipt goes to `invoic_dlq` with its
 reason.
 
 The runner adds `/health/live`, `/health/ready` and a separate operations listener for `/metrics`; invoicd's own
-gauges are at `GET /invoicd/metrics`. `GET /api/v1/openapi.json` serves the
+gauges are on that listener too, at `GET /invoicd/metrics`. `GET /api/v1/openapi.json` serves the
 OpenAPI document of every `/api/v1` route; `services/invoicd/openapi.json` is
 its committed copy. `tests/it/cedar_actions.rs` holds the
 actions in code and policy to each other in both directions.
@@ -560,6 +560,7 @@ hmac_secret = "env:INVOICD_ERP_HMAC_SECRET"
 [subscriptions]
 retention_days = 7        # how long emitted events stay replayable
 # allow_loopback = true    # `just dev` only: admit http and loopback endpoints
+# proxy = "http://egress:3128" # the only way out; it must refuse internal addresses
 
 # Required unless allow_insecure_no_auth = true.
 [oidc]

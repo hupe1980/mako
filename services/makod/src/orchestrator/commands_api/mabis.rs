@@ -226,8 +226,9 @@ pub(super) fn filed_message_ref(command: &str, process_id: ProcessId) -> Option<
         .then(|| summenzeitreihe_message_ref(process_id))
 }
 
-/// Dispatch `mabis.summenzeitreihe.uebermitteln` — NB/ÜNB sends a BG-SZR to the
-/// BIKO as MSCONS Prüfidentifikator 13003.
+/// Dispatch `mabis.summenzeitreihe.uebermitteln` — NB or ÜNB sends a
+/// Summenzeitreihe it forms as MSCONS Prüfidentifikator 13003; the BK-SZR
+/// (Kategorie A) is the NB's, the BG-SZR the ÜNB's (MaBiS Tabelle 1, S. 8).
 ///
 /// This is the outbound half of MaBiS, distinct from `mabis.abrechnung.*`, which
 /// models the BKV receiving an Abrechnungssummenzeitreihe and answering with a
@@ -244,7 +245,7 @@ pub(super) fn filed_message_ref(command: &str, process_id: ProcessId) -> Option<
 /// | `bilanzierungsgebiet_id` | Yes | Bilanzierungsgebiet EIC — the filing's key; the 13003 column carries no `LOC+107` |
 /// | `obis_code` | Yes | `SG9 PIA+5+<OBIS>:SRW` — the Summenzeitreihe's OBIS-Kennzahl (MSCONS AHB 3.2 Kap. 8.3.1, Muss) |
 /// | `balancing_period` | Yes | Bilanzierungsmonat, `CCYYMM` |
-/// | `series` | Yes | Series CAV (e.g. `Z95` for BG-SZR) |
+/// | `series` | Yes | Series CAV (e.g. `Z97` for the BK-SZR Kategorie A) |
 /// | `version` | Yes | Versionsangabe, `CCYYMMDDHHMMSSZZZ`, ascending per Kap. 3.8.2 |
 /// | `receiver_mp_id` | Yes | BIKO code |
 /// | `sender_mp_id` | No | defaults to this operator's MP-ID |
@@ -257,7 +258,7 @@ pub(super) fn filed_message_ref(command: &str, process_id: ProcessId) -> Option<
 /// `netzbilanzd` states the Prüfidentifikator it believes it is filing under, and
 /// a mismatch is refused here: a filer wired to the wrong command would otherwise
 /// have its Zeitreihe rendered as a 13003 Summenzeitreihe whatever it meant to
-/// send, and the BIKO would settle a Bilanzierungsgebiet from it.
+/// send, and the BIKO would settle a Bilanzkreis from it.
 pub(super) async fn dispatch_mabis_summenzeitreihe_uebermitteln(
     state: &CommandsApiState,
     payload: &serde_json::Value,

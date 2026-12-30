@@ -4,7 +4,7 @@
 use billing::Rounding::HalfAwayFromZero;
 use grid_billing::msbg::{
     Entgeltschuldner, MessstellenKategorie, PflichtEinstufung, Preisobergrenze,
-    preisobergrenze_eur_per_jahr,
+    pflichteinbau_ueber_kw, preisobergrenze_eur_per_jahr,
 };
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -294,11 +294,17 @@ impl Netzanschluss {
             .sum::<Decimal>();
         let kwh = self.consumption_kwh.map(|v| v + devices_kwh);
         // § 29 Abs. 1 MsbG: above 6 000 kWh (Nr. 1) and with a § 14a
-        // Vereinbarung (Nr. 2 a) the duty holds; above 7 kW (Nr. 2 b) only
-        // „soweit dies erforderlich ist“ for the § 45 Abs. 1 shares — the MSB's
-        // rollout decides, so the plant alone makes it conditional.
-        let duty = steuerbar || kwh.is_some_and(|k| k > Decimal::from(6000u16));
-        let conditional = !duty && kw > Decimal::from(7u8);
+        // Vereinbarung (Nr. 2 a) the duty holds. For a plant above the Nr. 2 b
+        // threshold it holds from 2027 without a condition („bei Betreibern von
+        // Anlagen mit einer installierten Leistung von mehr als 2 Kilowatt.“,
+        // BGBl. 2026 I Nr. 426, Art. 4 Nr. 2, p. 57); until then only „soweit
+        // dies erforderlich ist“ for the § 45 Abs. 1 shares — the MSB's rollout
+        // decides, so the plant alone makes it conditional.
+        let plant = kw > pflichteinbau_ueber_kw(today);
+        let duty = steuerbar
+            || kwh.is_some_and(|k| k > Decimal::from(6000u16))
+            || (plant && today.year() >= 2027);
+        let conditional = !duty && plant;
         let category = if duty || conditional {
             MessstellenKategorie::Pflichteinbau(PflichtEinstufung {
                 jahresverbrauch_kwh: kwh,

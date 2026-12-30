@@ -205,6 +205,7 @@ pub async fn sweep_deadlines(rt: &WorkerRuntime) -> Result<SweepOutcome, sqlx::E
                  deadline_at, deadline_source, deadline_risk, tenant
           FROM process_projections
           WHERE state NOT IN ({terminal})
+            AND answered_at IS NULL
             AND deadline_at IS NOT NULL
             AND deadline_alerted_at IS NULL
             AND deadline_at <= now() + make_interval(hours => $1::int)
@@ -324,7 +325,7 @@ pub async fn sweep_parity(rt: &WorkerRuntime) -> Result<bool, sqlx::Error> {
                  COUNT(*) FILTER (WHERE state = 'rejected')  AS rejected,
                  COUNT(*) FILTER (
                      WHERE deadline_at IS NOT NULL
-                       AND deadline_at < COALESCE(completed_at, now())
+                       AND deadline_at < COALESCE(answered_at, completed_at, now())
                  ) AS frist_breached
           FROM process_projections
           WHERE tenant = $1

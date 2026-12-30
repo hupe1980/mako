@@ -36,9 +36,9 @@
 //!   ]
 //! }
 //! ```
-//! For regulatory overrides (e.g. Stromsteuerbefreiung §9 StromStG):
+//! A Stromsteuer exemption names its ground (§ 9 Abs. 1 StromStG):
 //! ```json
-//! { "stromsteuer_ct_per_kwh_override": "0" }
+//! { "stromsteuer_tarif": { "art": "BEFREIUNG", "grund": "NOTSTROM" } }
 //! ```
 //!
 //! ## Authentication and authorization
@@ -173,7 +173,10 @@ impl Daemon for Productd {
             // `read-config`) and GET /api/v1/policy (Cedar `read-policy`) ──────
             .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
             .merge(api)
-            .merge(mako_service::openapi::serve(doc.clone()))
+            .merge(mako_service::openapi::serve_with_mcp(
+                doc.clone(),
+                include_str!("../mcp.snapshot.json"),
+            ))
             .layer(Extension(mako_service::oidc::ExpectedTenant(
                 cfg.tenant.clone(),
             )))

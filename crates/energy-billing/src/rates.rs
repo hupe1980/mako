@@ -87,6 +87,14 @@ pub fn co2kostaufg_preis_eur_per_t(year: i32) -> Option<(Decimal, &'static str)>
     rate.reservation.is_none().then_some((rate.value, rate.law))
 }
 
+/// The § 3 Abs. 4 Nr. 4 b CO2KostAufG price for network heat from EU ETS 1
+/// plants, by the year the invoice is **issued** — not the delivery year.
+#[must_use]
+pub fn co2kostaufg_ets_preis_eur_per_t(rechnungsjahr: i32) -> Option<(Decimal, &'static str)> {
+    let rate = abgaben::carbon_price_for_network_heat(rechnungsjahr).ok()?;
+    rate.reservation.is_none().then_some((rate.value, rate.law))
+}
+
 /// Convert a supplier price to ct/kWh on the gas Brennwert basis, refusing any loss of precision.
 ///
 /// # Errors
@@ -404,17 +412,19 @@ impl RegulatoryRates {
 
     // ── Override-based helpers (used by providers) ────────────────────────────
 
-    /// Effective Stromsteuer — a product `override_ct` wins, else the period's
-    /// statutory rate.
+    /// The period's Stromsteuer rate under § 3 StromStG.
+    ///
+    /// No product states a rate of its own: an exemption or a reduced rate is a
+    /// [`crate::steuer::StromsteuerTarif`] with its ground, so a rate outlives
+    /// no change of the statute.
     ///
     /// # Errors
     ///
-    /// No override and no statutory rate for the period.
-    pub fn effective_stromsteuer(
-        &self,
-        override_ct: Option<Decimal>,
-    ) -> Result<Decimal, crate::EngineError> {
-        resolve(override_ct, &self.stromsteuer_ct_per_kwh)
+    /// No statutory rate for the period.
+    pub fn effective_stromsteuer(&self) -> Result<Decimal, crate::EngineError> {
+        self.stromsteuer_ct_per_kwh
+            .clone()
+            .map_err(crate::EngineError::RateRefused)
     }
 
     /// Effective Energiesteuer Erdgas — a product `override_ct` wins, else the
@@ -548,24 +558,23 @@ mod tests {
     }
 
     /// A year outside the series is refused by the provider that bills it,
-    /// naming the tax and the year — and a product override still wins.
+    /// naming the tax and the year. Only the Energiesteuer takes a product
+    /// override in its place.
     #[test]
-    fn an_unread_year_refuses_and_an_override_still_wins() {
+    fn an_unread_year_refuses_and_the_gas_override_still_wins() {
         let rates = RegulatoryRates::for_year(2028);
-        let err = rates
-            .effective_stromsteuer(None)
-            .expect_err("2028 is unread");
+        let err = rates.effective_stromsteuer().expect_err("2028 is unread");
         let msg = err.to_string();
         assert!(msg.contains("Stromsteuer") && msg.contains("2028"), "{msg}");
         assert_eq!(err.code(), "RATE_REFUSED");
         assert!(rates.effective_energiesteuer_gas(None).is_err());
         assert_eq!(
-            rates.effective_stromsteuer(Some(dec!(1.5))).unwrap(),
+            rates.effective_energiesteuer_gas(Some(dec!(1.5))).unwrap(),
             dec!(1.5)
         );
         assert_eq!(
             RegulatoryRates::for_year(2026)
-                .effective_stromsteuer(None)
+                .effective_stromsteuer()
                 .unwrap(),
             dec!(2.05)
         );

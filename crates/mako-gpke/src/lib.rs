@@ -51,7 +51,6 @@
 //! | PID   | Process name (AWH)              | Direction |
 //! |-------|---------------------------------|-----------|
 //! | 17115 | Sperrauftrag                    | LF → NB   |
-//! | 17116 | Anfrage Sperrung (NB asks MSB)  | NB → MSB  |
 //! | 17117 | Entsperrauftrag                 | LF → NB   |
 //!
 //! #### Stornierung — routed to `gpke-stornierung`
@@ -308,8 +307,7 @@ pub use geschaeftsdatenanfrage::{
 };
 pub use konfiguration::{
     BeauftragungData, GpkeKonfigurationWorkflow, KonfigurationCommand, KonfigurationEvent,
-    KonfigurationProjection, KonfigurationRecord, KonfigurationState, ORDERS_PIDS,
-    WORKFLOW_NAME as KONFIGURATION_WORKFLOW_NAME,
+    KonfigurationState, ORDERS_PIDS, WORKFLOW_NAME as KONFIGURATION_WORKFLOW_NAME,
 };
 pub use konfiguration_aenderung::{
     GpkeKonfigurationAenderungWorkflow, IFTSTA_PIDS as KONFIGURATION_AENDERUNG_IFTSTA_PIDS,
@@ -356,9 +354,10 @@ pub use partin::{
     WORKFLOW_NAME as PARTIN_WORKFLOW_NAME,
 };
 pub use sperrung::{
-    GpkeSperrungWorkflow, MSB_ANTWORT_PIDS, ORDCHG_STORNIERUNG_PIDS, SPERRUNG_PIDS,
-    SPERRUNG_WINDOW_LABEL, SperrungCommand, SperrungData, SperrungEvent, SperrungState,
-    WORKFLOW_NAME as SPERRUNG_WORKFLOW_NAME,
+    ANTWORT_WINDOW_LABEL as SPERRUNG_WINDOW_LABEL, GpkeSperrungWorkflow, MSB_ANTWORT_PIDS,
+    ORDCHG_STORNIERUNG_PIDS, SPERRUNG_PIDS,
+    STORNIERUNG_WINDOW_LABEL as SPERRUNG_STORNIERUNG_WINDOW_LABEL, SperrungNbCommand,
+    SperrungNbData, SperrungNbEvent, SperrungNbState, WORKFLOW_NAME as SPERRUNG_WORKFLOW_NAME,
 };
 pub use sperrung_lf::{
     ANTWORT_WINDOW_LABEL as SPERRUNG_LF_ANTWORT_WINDOW_LABEL, GpkeSperrungLfWorkflow,
@@ -389,9 +388,8 @@ pub use utilts::{
     UtiltsKonfigState, WORKFLOW_NAME as UTILTS_WORKFLOW_NAME,
 };
 pub use wechselprozesse::{
-    GPKE_PROCESS_RESPONSE_LABEL, GpkeSupplierChangeWorkflow, InitiatedData, InitiatedDetails,
-    SupplierChangeCommand, SupplierChangeEvent, SupplierChangeProjection, SupplierChangeRecord,
-    SupplierChangeState, UTILMD_ANFRAGE_PIDS, UTILMD_PIDS,
+    GPKE_PROCESS_RESPONSE_LABEL, GpkeSupplierChangeWorkflow, InitiatedData, SupplierChangeCommand,
+    SupplierChangeEvent, SupplierChangeState, UTILMD_ANFRAGE_PIDS, UTILMD_PIDS,
     WORKFLOW_NAME as SUPPLIER_CHANGE_WORKFLOW_NAME,
 };
 pub use zuordnungsmeldung::{
@@ -750,10 +748,8 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             router.register(pid, ankuendigung_zuordnung_lf::WORKFLOW_NAME);
         }
 
-        // ORDERS PIDs 17115/17116/17117 (Sperrung/Entsperrung) — NB-role workflow.
+        // ORDERS PIDs 17115/17117 (Sperrung/Entsperrung) — NB-role workflow.
         // Per BDEW PID overview: "AWH Sperrprozesse" applies to both Strom and Gas.
-        // Direction: LF → NB (17115 Sperrauftrag, 17117 Entsperrauftrag);
-        //            NB → MSB (17116 Anfrage Sperrung).
         //
         // Every Sperrung PID is also registered Sparte-qualified: GeLi Gas
         // carries the same ORDERS/ORDRSP/ORDCHG PIDs, and the Sparte-agnostic

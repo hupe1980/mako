@@ -327,58 +327,6 @@ impl PgEinwilligungRepository {
         Ok(Some(rec))
     }
 
-    /// Close out every consent whose **`valid_to` has passed**, returning the
-    /// records so the caller can stop the deliveries they authorised.
-    ///
-    /// # Why expiry is not a quieter revocation
-    ///
-    /// A consent is the ESA's whole legal basis (§ 49 Abs. 2 Nr. 9 MsbG), and
-    /// `E_0256` Prüfschritt 8 makes its lapse market-visible: the MSB refuses a
-    /// *new* Bestellung with `A08` („widerrufen **oder ihre Gültigkeit ist
-    /// abgelaufen**"). But nothing in the protocol stops a delivery that is
-    /// already running — the only stop signal is the ORDERS 17008, and it is
-    /// the ESA that has to send it.
-    ///
-    /// Nothing else closes that gap: the gate refuses only *new* orders, the
-    /// registry's listing drops the row, and the MSB keeps sending until it is
-    /// told to stop.
-    ///
-    /// Idempotent by construction: it stamps `revoked_at` in the same statement
-    /// that selects, so a second sweep returns nothing and the 17008 is sent
-    /// once per consent.
-    pub async fn revoke_expired(
-        &self,
-        now: time::Date,
-        tenant: &str,
-    ) -> Result<Vec<EinwilligungRecord>, MdmError> {
-        // Closes the rows and returns them, and that is all it does — no
-        // `einwilligung.widerrufen` event rides along. The expiry sweep does
-        // **not** take this path (see [`Self::expired_candidates`] /
-        // [`Self::claim_expired`]): a committed `revoked_at` is invisible to
-        // every later sweep, so closing a batch here and losing the events
-        // afterwards would leave the ESA delivering with no lawful basis and no
-        // row left to retry from.
-        //
-        // `valid_to` is the last day the consent is good for — the gate reads
-        // it as `valid_to >= heute()` — so a row expires the day *after*
-        // it, and `< $1` is that boundary.
-        sqlx::query(
-            "UPDATE esa_einwilligungen SET revoked_at = now(), updated_at = now() \
-             WHERE tenant = $2 AND revoked_at IS NULL AND valid_to IS NOT NULL \
-               AND valid_to < $1 \
-             RETURNING *",
-        )
-        .bind(now)
-        .bind(tenant)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| MdmError::Internal(e.to_string()))?
-        .iter()
-        .map(map_consent)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| MdmError::Internal(e.to_string()))
-    }
-
     /// Upsert a framework agreement.
     pub async fn upsert_framework(&self, rec: EsaFrameworkAgreement) -> Result<(), MdmError> {
         sqlx::query(

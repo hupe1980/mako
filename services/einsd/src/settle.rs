@@ -50,6 +50,23 @@ pub fn gehalten(cfg: &EinsdConfig, anlage: &AnlageRow, year: i16, month: i16) ->
         .zahlbar()
 }
 
+/// Whether the plant's declaration under § 102 EEG 2027 runs for the month and
+/// a recorded approval covers it ([`eeg_billing::negativpreis::sect102_optin`]).
+#[must_use]
+pub fn sect102_optin(cfg: &EinsdConfig, anlage: &AnlageRow, year: i16, month: i16) -> bool {
+    anlage
+        .sect51_optin_erklaert_am
+        .zip(periodenbeginn(year, month))
+        .is_some_and(|(erklaert, beginn)| {
+            eeg_billing::negativpreis::sect102_optin(
+                erklaert,
+                anlage.imesys_rollout_datum,
+                beginn,
+                &cfg.beihilfevorbehalt.genehmigungen,
+            )
+        })
+}
+
 /// Settle again every held month whose payment is no longer held.
 ///
 /// Each month stands on its own: one that fails is logged and stays held, and
@@ -269,13 +286,10 @@ pub async fn settle_plant(
             anlage.zuschlagswert_ct,
             anlage.gebotstermin,
         )?;
-        let regime = eeg_billing::NegativpreisRegime::fuer_periode(
+        let regime = eeg_billing::NegativpreisRegime::fuer_anlage(
             anlage.inbetriebnahme,
             bid_date,
-            anlage.sect51_optin_erklaert_am.and_then(|date| {
-                eeg_billing::negativpreis::optin_wirksam_ab(date, anlage.imesys_rollout_datum)
-            }),
-            Some(period.0),
+            sect102_optin(cfg, anlage, year, month),
         );
         crate::handlers::derive_negativpreis_from_edmd(
             cfg,
@@ -350,6 +364,7 @@ pub async fn settle_plant(
             sect51_abs3_unreported_days,
             ausfallverguetung,
             gehalten: gehalten(cfg, anlage, year, month),
+            sect102_optin: sect102_optin(cfg, anlage, year, month),
             sect52_aufrechnen: matches!(
                 cfg.policy.sect52_aufrechnung.get(),
                 crate::config::Sect52Aufrechnung::Aufrechnen

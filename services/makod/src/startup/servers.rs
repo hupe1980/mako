@@ -37,7 +37,7 @@ use tracing::info;
 use crate::{
     api::{
         edifact_api, einrichtung_api, format_impact_api, invoic_api, malo_admin_api, mcp_server,
-        metrics_api, migration_api, openapi, partner_api,
+        metrics_api, openapi, partner_api,
     },
     cedar_authz::CedarAuthorizer,
     commands_api, contrl_ack, health, ingest_dispatcher, malo_cache, malo_sync,
@@ -232,12 +232,6 @@ pub(crate) async fn serve_http(
         .with_zertifikate(cfg.zertifikate.clone()),
     );
 
-    let migration_state = Arc::new(migration_api::MigrationApiState {
-        store: Arc::new(deps.store.clone()),
-        cedar: Arc::clone(&deps.cedar),
-        tenant: deps.tenant.to_string(),
-    });
-
     let einrichtung_state = Arc::new(einrichtung_api::EinrichtungState {
         einrichtung: cfg.einrichtung,
         dienste: cfg.einrichtung_dienste,
@@ -309,11 +303,13 @@ pub(crate) async fn serve_http(
         .merge(api)
         .merge(malo_admin_api::router(admin_state))
         .merge(partner_api::router(partner_admin_state))
-        .merge(migration_api::router(migration_state))
         .merge(einrichtung_api::router(einrichtung_state))
         .merge(mcp_server::router(mcp_state, deps.shutdown_token.clone()))
         .merge(health::router(deps.health_state.clone()))
-        .merge(mako_service::openapi::serve(doc))
+        .merge(mako_service::openapi::serve_with_mcp(
+            doc,
+            include_str!("../../mcp.snapshot.json"),
+        ))
         // Per-peer rate limit, the same GCRA policy the AS4 and API-Webdienste
         // ports carry. The port is authenticated, but a holder of one valid key
         // could still exhaust the event-store write budget through the command
@@ -424,6 +420,8 @@ pub(crate) struct WebdiensteServerConfig {
     /// Only sound where a proxy sets that header and strips any copy the client
     /// sent; otherwise the value is the caller's own claim about who it is.
     pub trust_client_mp_id_header: bool,
+    /// The CAs an inbound content signature must be issued under.
+    pub signers: crate::transport::sm_pki::SignerTrust,
 }
 
 /// Build and start the BDEW API-Webdienste Strom server.
@@ -460,6 +458,7 @@ pub(crate) async fn serve_webdienste(
         auth,
         cfg.max_body_bytes,
         cfg.trust_client_mp_id_header,
+        cfg.signers,
     )
     .merge(health::router(deps.health_state.clone()))
     // Per-peer rate limit, same GCRA policy as the AS4 port, and W3C

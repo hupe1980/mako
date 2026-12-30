@@ -613,11 +613,6 @@ type Span = (String, time::Date, Option<time::Date>, BTreeSet<u32>);
 /// An ausserordentliche release — mako carries 01.01.2026 and 06.06.2025 — sits
 /// outside both timetables for the same reason and is admitted on the same
 /// terms: state the date the documents actually carry, and cite it.
-///
-/// This is also what makes a release lead time computable. While the field was
-/// *derived*, a metric over it measured the Festlegung's schedule against
-/// itself; observed and sourced, it is one half of the figure — the other half
-/// is when a profile entered this repository, which is git's to answer.
 fn entailed_publikationsdatum(valid_from: &str) -> Option<String> {
     let d = date(valid_from)?;
     match (d.month() as u8, d.day()) {

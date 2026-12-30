@@ -1,0 +1,473 @@
+{
+  "$ref": "#/$defs/Feldauftrag",
+  "description": "The `data` of `de.mako.feld.auftrag.erledigt`.",
+  "title": "Erledigt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Feldauftrag": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "art": {
+          "$ref": "#/$defs/Art"
+        },
+        "rolle": {
+          "$ref": "#/$defs/Rolle"
+        },
+        "sparte": {
+          "$ref": "#/$defs/Sparte"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "schritt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Feldschritt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the order waits for; `null` once nothing is left to do."
+        },
+        "schritt_faellig_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Until when: the end of `letzter_arbeitstag` while the visit is not\nplanned, the end of the appointment once it is.",
+          "format": "date-time"
+        },
+        "einsatzort": {
+          "$ref": "#/$defs/Einsatzort"
+        },
+        "fenster": {
+          "$ref": "#/$defs/Fenster"
+        },
+        "beschreibung": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What is to be done, in the words of whoever ordered it."
+        },
+        "produkte": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Produkt"
+          },
+          "description": "The Produkt-Codes of a market order."
+        },
+        "external_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workforce tool's own reference, unique per tenant."
+        },
+        "termin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Termin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "process_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The makod process of a market order.",
+          "format": "uuid"
+        },
+        "partner_mp_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who ordered the work in the market."
+        },
+        "auftragsreferenz": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The document number of the partner's order."
+        },
+        "ergebnis": {
+          "description": "The result as it was posted. `null` on an order closed at makod directly."
+        },
+        "besuch_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The day of the visit the result rests on.",
+          "format": "date"
+        },
+        "meldung": {
+          "$ref": "#/$defs/Meldung",
+          "description": "Where the report to the ordering market partner stands."
+        },
+        "meldung_fehler": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why makod refused the report."
+        },
+        "storno_grund": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the order was withdrawn."
+        },
+        "ergebnis_nach_storno": {
+          "description": "A result that came in after the withdrawal. The work happened or was\ntried all the same; a person resolves it."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "abgeschlossen_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "When the order was done, failed or was withdrawn.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "art",
+        "rolle",
+        "sparte",
+        "status",
+        "schritt",
+        "schritt_faellig_at",
+        "einsatzort",
+        "fenster",
+        "beschreibung",
+        "produkte",
+        "external_ref",
+        "termin",
+        "process_id",
+        "partner_mp_id",
+        "auftragsreferenz",
+        "ergebnis",
+        "besuch_am",
+        "meldung",
+        "meldung_fehler",
+        "storno_grund",
+        "ergebnis_nach_storno",
+        "created_at",
+        "abgeschlossen_at"
+      ],
+      "description": "One order as it stands: what every route answers with, and the `data` of\nevery `de.mako.feld.*` event."
+    },
+    "Art": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "zaehlereinbau",
+          "description": "A meter is installed where there was none."
+        },
+        {
+          "type": "string",
+          "const": "zaehlerwechsel",
+          "description": "One meter is exchanged for another."
+        },
+        {
+          "type": "string",
+          "const": "imsys_einbau",
+          "description": "An intelligentes Messsystem is installed."
+        },
+        {
+          "type": "string",
+          "const": "inbetriebsetzung",
+          "description": "A connection or a plant is put into operation."
+        },
+        {
+          "type": "string",
+          "const": "technikaenderung",
+          "description": "The metering equipment of a Messlokation is changed (ORDERS 17011)."
+        }
+      ],
+      "description": "The kind of work; [`crate::feld::ergebnis::arten`] holds what each asks for."
+    },
+    "Rolle": {
+      "type": "string",
+      "enum": [
+        "NB",
+        "MSB"
+      ],
+      "description": "The Marktrolle whose work this is. Only its callers see the order."
+    },
+    "Sparte": {
+      "type": "string",
+      "enum": [
+        "STROM",
+        "GAS"
+      ]
+    },
+    "Status": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "angelegt",
+          "description": "Open, and nobody has taken it."
+        },
+        {
+          "type": "string",
+          "const": "vergeben",
+          "description": "A workforce tool or a contractor has it, under its `external_ref`."
+        },
+        {
+          "type": "string",
+          "const": "terminiert",
+          "description": "The appointment stands."
+        },
+        {
+          "type": "string",
+          "const": "erledigt",
+          "description": "Done."
+        },
+        {
+          "type": "string",
+          "const": "gescheitert",
+          "description": "Not done, and no further visit is planned."
+        },
+        {
+          "type": "string",
+          "const": "storniert",
+          "description": "Withdrawn."
+        }
+      ],
+      "description": "Where the order stands."
+    },
+    "Feldschritt": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "planen",
+          "description": "Nobody has it and no appointment stands."
+        },
+        {
+          "type": "string",
+          "const": "besuch",
+          "description": "The visit."
+        },
+        {
+          "type": "string",
+          "const": "melden",
+          "description": "The appointment or the window is over, and its result is not in."
+        },
+        {
+          "type": "string",
+          "const": "klaeren",
+          "description": "makod refused the report on a market order."
+        }
+      ],
+      "description": "What an order waits for."
+    },
+    "Einsatzort": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "malo_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "melo_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "geraetenummer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The meter that hangs there today.",
+          "default": null
+        },
+        "strasse": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Street and number.",
+          "default": null
+        },
+        "plz": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "bundesland": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "ISO 3166-2:DE without `DE-` (`BY`). It decides the public holidays of\nthe visit; without it a holiday of any Land counts.",
+          "default": null
+        },
+        "zugang": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How to get in: whom to call, where the cabinet is.",
+          "default": null
+        }
+      },
+      "required": [
+        "malo_id",
+        "melo_id",
+        "geraetenummer",
+        "strasse",
+        "plz",
+        "ort",
+        "bundesland",
+        "zugang"
+      ],
+      "description": "Where the work is."
+    },
+    "Fenster": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fruehestens_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "spaetestens_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "quelle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "letzter_arbeitstag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The last Monday to Friday of the window that is no public holiday in\nthe Land of the visit: plan by this day. `null` without a last day, or\nwhere the window holds no working day.",
+          "format": "date"
+        }
+      },
+      "required": [
+        "fruehestens_am",
+        "spaetestens_am",
+        "quelle",
+        "letzter_arbeitstag"
+      ],
+      "description": "The window and its last working day."
+    },
+    "Produkt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "bezeichnung": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The wording of the Codeliste der Konfigurationen, where mako holds it."
+        }
+      },
+      "required": [
+        "code",
+        "bezeichnung"
+      ],
+      "description": "A Produkt-Code of the order and what it asks for."
+    },
+    "Termin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "von": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "bis": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "von",
+        "bis"
+      ],
+      "description": "The appointment with the customer."
+    },
+    "Meldung": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "keine",
+          "description": "Nobody in the market waits for this result."
+        },
+        {
+          "type": "string",
+          "const": "offen",
+          "description": "The result is not in yet."
+        },
+        {
+          "type": "string",
+          "const": "unterwegs",
+          "description": "Recorded, and on its way to makod."
+        },
+        {
+          "type": "string",
+          "const": "zugestellt",
+          "description": "makod has it."
+        },
+        {
+          "type": "string",
+          "const": "abgewiesen",
+          "description": "makod refused it: a person has to act, `meldung_fehler` says why."
+        }
+      ],
+      "description": "Where the report to the ordering market partner stands."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.feld.auftrag.erledigt.json"
+}

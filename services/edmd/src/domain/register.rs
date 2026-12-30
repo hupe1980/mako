@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 use metering::{MeterInterval, ObisCode, Unit};
 use time::OffsetDateTime;
 
-use super::{MeterRead, QualityFlag};
+use super::{MeterRead, QualityFlag, Sparte};
 
 /// The direction of energy flow a figure is about.
 ///
@@ -66,7 +66,7 @@ impl EnergyDirection {
     ///
     /// **Only electricity encodes a direction there.** For gas, water and heat,
     /// value group C names the Messgröße and nothing else: the gas energy code
-    /// `7-1:99.33.17` is neither import nor export, and testing it against either
+    /// `7-20:99.33.17` is neither import nor export, and testing it against either
     /// predicate answers `false` for both. A medium-blind filter therefore
     /// projected every gas, water and heat series onto the empty set, and every
     /// aggregate over one silently became zero. Those media meter a single flow
@@ -97,18 +97,89 @@ impl EnergyDirection {
     }
 }
 
-/// Whether `code` counts a quantity that may enter a **kWh** sum.
+/// The unit a register counts in: the one its code names, else the Sparte's
+/// measured unit.
+#[must_use]
+pub fn register_unit(sparte: Sparte, code: Option<ObisCode>) -> Unit {
+    code.and_then(|c| c.unit())
+        .unwrap_or_else(|| sparte.measured_unit())
+}
+
+/// The unit an interval value is held in: the one its code names, else the
+/// Sparte's billing unit.
 ///
-/// Three refusals, each for a different reason:
+/// kvarh or m³ held as `KWH` would add straight into an energy total, for every
+/// reader that trusts the unit.
+#[must_use]
+pub fn stored_unit(sparte: Sparte, code: Option<ObisCode>) -> Unit {
+    code.and_then(|c| c.unit())
+        .unwrap_or_else(|| sparte.billing_unit())
+}
+
+/// Whether a value under `code` can arrive in `unit`.
+#[must_use]
+pub fn admits_unit(sparte: Sparte, code: Option<ObisCode>, unit: Unit) -> bool {
+    match code.and_then(|c| c.unit()) {
+        Some(named) => named == unit,
+        None => unit == sparte.measured_unit() || unit == sparte.billing_unit(),
+    }
+}
+
+/// Why `unit` is refused under `code`, in words a sender can act on.
+#[must_use]
+pub fn unit_refusal(sparte: Sparte, code: Option<ObisCode>, unit: Unit) -> String {
+    match code.and_then(|c| c.unit().map(|named| (c, named))) {
+        Some((c, named)) => format!(
+            "unit {} does not match OBIS-Kennzahl {c}, which counts {}",
+            unit.as_str(),
+            named.as_str()
+        ),
+        None => format!(
+            "unit {} is not valid for sparte {} — expected {} (as measured) or {} (as billed)",
+            unit.as_str(),
+            sparte.as_str(),
+            sparte.measured_unit().as_str(),
+            sparte.billing_unit().as_str()
+        ),
+    }
+}
+
+/// The code a gas volume carries once it is converted to kWh_Hs: the final
+/// Energiewert, `7-20:99.33.17` for Ausspeisung and `7-20:99.36.17` for
+/// Einspeisung (Codeliste der OBIS-Kennzahlen und Medien 2.5c Kap. 2.3).
+///
+/// A code that is no gas volume is returned as it is.
+#[must_use]
+pub fn converted_code(code: ObisCode) -> ObisCode {
+    if !code.is_gas() || code.unit() != Some(Unit::CubicMetre) {
+        return code;
+    }
+    let einspeisung = matches!(
+        (code.c, code.d),
+        (4..=6 | 14..=16, _) | (99, 24..=26)
+    );
+    let energiewert = if einspeisung {
+        "7-20:99.36.17"
+    } else {
+        "7-20:99.33.17"
+    };
+    energiewert.parse().unwrap_or(code)
+}
+
+/// Whether `code` counts a quantity that may enter its Sparte's billed sum:
+/// kWh, and m³ for water.
+///
+/// Four refusals, each for a different reason:
 ///
 /// - the **Fehlerregister** (`E = 63`) counts fault occurrences, not energy;
 /// - **reactive** registers (`C = 3…8`) count kvarh, and Blindarbeit is billed
 ///   separately from Wirkarbeit;
 /// - **maximum** registers (`D = 6`) carry a power in kW — `1-0:1.6.0` is the
 ///   Jahreshöchstleistung priced under § 17 Abs. 2 StromNEV, and adding it to an
-///   Arbeitsmenge bills a peak as if it were energy.
+///   Arbeitsmenge bills a peak as if it were energy;
+/// - a gas **volume** counts m³, and gas is billed in kWh_Hs.
 ///
-/// The last two are one test: [`Unit::is_cumulative`] is false exactly
+/// The middle two are one test: [`Unit::is_cumulative`] is false exactly
 /// for the power units, and `KiloVarHour` names the reactive energy.
 #[must_use]
 pub fn is_energy_register(code: ObisCode) -> bool {
@@ -116,6 +187,7 @@ pub fn is_energy_register(code: ObisCode) -> bool {
         return false;
     }
     match code.unit() {
+        Some(Unit::CubicMetre) => !code.is_gas(),
         // kW / kvar are powers; kvarh is reactive energy.
         Some(u) => u.is_cumulative() && u != Unit::KiloVarHour,
         // Medium 0 (abstract) and 4 (Heizkostenverteiler, dimensionless
@@ -225,7 +297,7 @@ pub fn energy_intervals_from(
                     continue;
                 }
                 // The tariff stage is an **electricity** reading of value group E.
-                // On a gas code like `7-1:99.33.17` the group is part of the
+                // On a gas code like `7-20:99.33.17` the group is part of the
                 // Messgröße, so treating `E ≠ 0` as "a tariff register to be
                 // summed with its siblings" would add two unrelated gas
                 // registers together. Other media get the single canonical
@@ -576,9 +648,62 @@ mod tests {
         );
     }
 
+    /// m³ beside kWh_Hs on one location must not add up to an Arbeitsmenge.
+    #[test]
+    fn a_gas_volume_never_enters_the_energy_sum() {
+        let mut volume = measured(Some("7-1:3.21.0"), 0, 10);
+        volume.sparte = Sparte::Gas;
+        assert!(energy_intervals(&[volume], EnergyDirection::Bezug).is_empty());
+        let water: ObisCode = "8-0:1.0.0".parse().expect("obis");
+        assert!(is_energy_register(water), "water is billed in m³");
+    }
+
+    #[test]
+    fn a_value_is_held_in_the_unit_its_code_names() {
+        let code = |s: &str| Some(s.parse::<ObisCode>().expect("obis"));
+        for (sparte, obis, unit) in [
+            (Sparte::Strom, code("1-0:1.8.0"), Unit::KiloWattHour),
+            (Sparte::Strom, code("1-0:3.8.0"), Unit::KiloVarHour),
+            (Sparte::Gas, code("7-1:3.21.0"), Unit::CubicMetre),
+            (Sparte::Gas, code("7-20:99.33.17"), Unit::KiloWattHour),
+            (Sparte::Gas, None, Unit::KiloWattHour),
+            (Sparte::Waerme, None, Unit::KiloWattHour),
+            (Sparte::Wasser, None, Unit::CubicMetre),
+        ] {
+            assert_eq!(stored_unit(sparte, obis), unit, "{sparte:?} {obis:?}");
+            assert!(admits_unit(sparte, obis, unit), "{sparte:?} {obis:?}");
+        }
+        assert_eq!(register_unit(Sparte::Gas, None), Unit::CubicMetre);
+        assert!(!admits_unit(
+            Sparte::Gas,
+            code("7-1:3.0.0"),
+            Unit::KiloWattHour
+        ));
+        assert!(!admits_unit(
+            Sparte::Strom,
+            code("1-0:3.8.0"),
+            Unit::KiloWattHour
+        ));
+    }
+
+    #[test]
+    fn a_converted_volume_carries_the_energy_code_of_its_direction() {
+        for (volume, energy) in [
+            ("7-1:3.0.0", "7-20:99.33.17"),
+            ("7-1:13.21.0", "7-20:99.33.17"),
+            ("7-1:6.0.0", "7-20:99.36.17"),
+            ("7-1:99.26.17", "7-20:99.36.17"),
+            ("7-1:33.2.0", "7-1:33.2.0"),
+            ("8-0:1.0.0", "8-0:1.0.0"),
+        ] {
+            let code: ObisCode = volume.parse().expect("obis");
+            assert_eq!(converted_code(code).to_string(), energy, "{volume}");
+        }
+    }
+
     #[test]
     fn a_gas_meter_has_no_feed_in_direction() {
-        let mut r = measured(Some("7-1:99.33.17"), 0, 12);
+        let mut r = measured(Some("7-20:99.33.17"), 0, 12);
         r.sparte = crate::domain::Sparte::Gas;
         assert!(
             energy_intervals(std::slice::from_ref(&r), EnergyDirection::Einspeisung).is_empty(),
@@ -588,10 +713,10 @@ mod tests {
 
     #[test]
     fn a_gas_series_is_not_projected_onto_the_empty_set() {
-        // `7-1:99.33.17` is how edmd labels gas energy. Value group C is the
+        // `7-20:99.33.17` is how edmd labels gas energy. Value group C is the
         // Messgröße there, not a direction, so an import/export test answers
         // `false` both ways and a medium-blind filter drops the whole series.
-        let mut r = measured(Some("7-1:99.33.17"), 0, 12);
+        let mut r = measured(Some("7-20:99.33.17"), 0, 12);
         r.sparte = crate::domain::Sparte::Gas;
         let picked = energy_intervals(std::slice::from_ref(&r), EnergyDirection::Bezug);
         assert_eq!(sum(&picked), Decimal::from(12));
@@ -601,8 +726,8 @@ mod tests {
     fn two_gas_registers_on_one_slot_are_not_added_together() {
         // Value group E is a tariff stage only for electricity; on a gas code it
         // is part of the Messgröße, so these are not HT and NT of one quantity.
-        let a = measured(Some("7-1:99.33.17"), 0, 12);
-        let b = measured(Some("7-1:99.33.18"), 0, 90);
+        let a = measured(Some("7-20:99.33.17"), 0, 12);
+        let b = measured(Some("7-1:99.33.16"), 0, 90);
         let picked = energy_intervals(&[a, b], EnergyDirection::Bezug);
         assert_eq!(picked.len(), 1);
         assert_ne!(sum(&picked), Decimal::from(102));

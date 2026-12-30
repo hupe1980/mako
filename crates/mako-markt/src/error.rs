@@ -100,6 +100,16 @@ pub enum MdmError {
         detail: String,
     },
 
+    /// `makod` refused a command as unprocessable: its body, or the message it
+    /// would send, breaks a rule the caller can correct.
+    #[error("makod refused the command ({code}): {detail}")]
+    MakodRefused {
+        /// `makod`'s stable refusal code.
+        code: String,
+        /// `makod`'s detail message.
+        detail: String,
+    },
+
     /// Unexpected internal storage or I/O error.
     #[error("internal: {0}")]
     Internal(String),
@@ -115,7 +125,8 @@ impl MdmError {
             Self::InvalidMaloId { .. }
             | Self::InvalidMeloId { .. }
             | Self::InvalidMpId { .. }
-            | Self::Unprocessable { .. } => 422,
+            | Self::Unprocessable { .. }
+            | Self::MakodRefused { .. } => 422,
             Self::NotFound { .. } => 404,
             Self::VersionConflict { .. } | Self::ConfirmationReceiptPending => 412,
             Self::MakodConflict { .. } => 409,
@@ -137,6 +148,7 @@ impl MdmError {
             Self::Unprocessable { .. } => "unprocessable",
             Self::ConfirmationReceiptPending => "confirmation_receipt_pending",
             Self::MakodConflict { .. } => "makod_conflict",
+            Self::MakodRefused { .. } => "makod_refused",
             Self::MakodSync(_) | Self::MakodDelivery { .. } => "makod_sync_failed",
             Self::Internal(_) => "internal_error",
         }
@@ -155,6 +167,7 @@ impl MdmError {
             Self::Unprocessable { .. } => "Unprocessable Content",
             Self::ConfirmationReceiptPending => "Confirmation Receipt Pending",
             Self::MakodConflict { .. } => "Command Conflict",
+            Self::MakodRefused { .. } => "Command Refused",
             Self::MakodSync(_) | Self::MakodDelivery { .. } | Self::Internal(_) => {
                 "Internal Server Error"
             }

@@ -32,15 +32,11 @@
 //! [`mako_pruefung::msb::pruefe_weiterverpflichtung`]; this module is the
 //! process around it.
 
-use std::collections::HashMap;
-
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::{
-    envelope::EventEnvelope,
     error::WorkflowError,
     ids::DeadlineId,
     outbox::PendingOutbox,
-    projection::Projection,
     types::{MarktpartnerCode, MeLo, MessageRef, Pruefidentifikator, Sparte},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
@@ -592,59 +588,6 @@ impl Workflow for WimWeiterverpflichtungWorkflow {
                     return Ok(WorkflowOutput::events(vec![]));
                 }
                 Ok(vec![WeiterverpflichtungEvent::DeadlineExpired { deadline_id, label }].into())
-            }
-        }
-    }
-}
-
-// ── Read-model projection ─────────────────────────────────────────────────────
-
-/// One Weiterverpflichtung stream, as the read model sees it.
-#[derive(Debug, Default)]
-pub struct WeiterverpflichtungRecord {
-    /// Current lifecycle label.
-    pub status: &'static str,
-    /// The Messlokation, once known.
-    pub melo_id: Option<String>,
-    /// The Antwortcode that closed the process, once sent.
-    pub antwort_code: Option<String>,
-}
-
-/// Read model over [`WeiterverpflichtungEvent`].
-#[derive(Debug, Default)]
-pub struct WeiterverpflichtungProjection {
-    /// One record per process stream.
-    pub records: HashMap<String, WeiterverpflichtungRecord>,
-}
-
-impl Projection for WeiterverpflichtungProjection {
-    fn name(&self) -> &'static str {
-        "WeiterverpflichtungProjection"
-    }
-
-    fn handle_event(&mut self, envelope: &EventEnvelope) {
-        let Ok(event) = envelope.decode::<WeiterverpflichtungEvent>() else {
-            return;
-        };
-        let record = self
-            .records
-            .entry(envelope.stream_id.as_str().to_owned())
-            .or_default();
-        match event {
-            WeiterverpflichtungEvent::Redelivered { .. } => {}
-            WeiterverpflichtungEvent::AuftragEmpfangen { melo_id, .. } => {
-                record.status = "AuftragEmpfangen";
-                record.melo_id = Some(melo_id.as_str().to_owned());
-            }
-            WeiterverpflichtungEvent::AntwortGesendet { antwort_code, .. } => {
-                record.status = "Beantwortet";
-                record.antwort_code = Some(antwort_code);
-            }
-            WeiterverpflichtungEvent::Rejected { .. } => {
-                record.status = "Rejected";
-            }
-            WeiterverpflichtungEvent::DeadlineExpired { .. } => {
-                record.status = "FristAbgelaufen";
             }
         }
     }

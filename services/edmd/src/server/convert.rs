@@ -48,18 +48,16 @@ pub(crate) fn edm_sparte_to_medium(s: EdmSparte) -> Medium {
     }
 }
 
-/// The `Mengeneinheit` a stored quantity of this Sparte is expressed in.
-///
-/// Follows the storage convention (`store::stored_unit`): every reading is held
-/// in its Sparte's **billing** unit. Gas registers m³ but is converted to kWh_Hs
-/// at ingest (§ 25 Nr. 4 MessEV), so only water — whose measured and billed unit
-/// are both m³ — is exported as a volume. Declaring gas as `Kubikmeter` here
-/// understated an exported Energiemenge by the Brennwert factor, roughly
-/// tenfold.
-pub(crate) fn edm_sparte_to_einheit(s: EdmSparte) -> Mengeneinheit {
-    match s.billing_unit() {
-        metering::Unit::CubicMetre => Mengeneinheit::Kubikmeter,
-        _ => Mengeneinheit::Kwh,
+/// The `Mengeneinheit` a reading's value is in, or `None` where BO4E has none.
+pub(crate) fn read_einheit(r: &crate::domain::MeterRead) -> Option<Mengeneinheit> {
+    let code = r.obis_code.as_deref().and_then(|s| s.parse().ok());
+    match crate::domain::register::stored_unit(r.sparte, code) {
+        metering::Unit::KiloWattHour => Some(Mengeneinheit::Kwh),
+        metering::Unit::CubicMetre => Some(Mengeneinheit::Kubikmeter),
+        metering::Unit::KiloVarHour => Some(Mengeneinheit::Kvarh),
+        metering::Unit::KiloWatt => Some(Mengeneinheit::Kw),
+        metering::Unit::KiloVar => Some(Mengeneinheit::Kvar),
+        _ => None,
     }
 }
 
@@ -95,7 +93,7 @@ pub(crate) fn quality_to_messwertstatus(q: QualityFlag) -> Messwertstatus {
 ///
 /// `Energiemenge` is the canonical BO4E Business Object for a metered energy
 /// quantity at a location.  It carries the OBIS-Kennzahl, the measured `Menge`
-/// in kWh, and the billing `Zeitraum` — exactly the triple that MSCONS
+/// in its register's unit, and the billing `Zeitraum` — exactly the triple that MSCONS
 /// communicates per register per interval.
 ///
 /// All timestamps are UTC (`startuhrzeit`/`enduhrzeit` format `HH:MM:SS+00:00`).
@@ -112,7 +110,7 @@ pub(crate) fn read_to_energiemenge(r: &crate::domain::MeterRead) -> Energiemenge
         obis_kennzahl: r.obis_code.as_deref().and_then(|s| ObisCode::new(s).ok()),
         menge: Some(Menge {
             wert: Some(r.quantity_kwh),
-            einheit: Some(edm_sparte_to_einheit(r.sparte)),
+            einheit: read_einheit(r),
             ..Default::default()
         }),
         zeitraum: Some(Zeitraum {

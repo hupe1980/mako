@@ -16,10 +16,7 @@
 //! | input in `<dir>`          | section             |
 //! |---------------------------|---------------------|
 //! | `fidelity.log`            | `fidelity` — stdout of `extraction_fidelity`'s two budget tests |
-//! | `outbound-sweep.json`     | `outbound_sweep`    |
 //! | `guards/<recipe>.exit`    | `guards` — one exit status per recipe of `just ci` |
-//! | `mutation-score.json`     | `mutation_score`    |
-//! | `lead-time.json`          | `release_lead_time` |
 //! | `sbom/*.cdx.json`         | `sbom` — SHA-256 per CycloneDX document |
 //! | `attestations/*.json`     | `attestations` — one record per attested subject |
 //! | `policy-inventory.json`   | `policy_defaults` — every operator setting, its default or `required`, and the source of each option (`cargo xtask policy-inventory --json`) |
@@ -40,10 +37,7 @@ use sha2::{Digest, Sha256};
 /// Every section a pack carries, in order. `--check` requires each.
 pub const SECTIONS: &[&str] = &[
     "fidelity",
-    "outbound_sweep",
     "guards",
-    "mutation_score",
-    "release_lead_time",
     "sbom",
     "attestations",
     "policy_defaults",
@@ -201,16 +195,7 @@ pub fn assemble(
             std::fs::read_to_string(inputs.join("fidelity.log")).ok(),
         )?,
     );
-    pack.insert(
-        "outbound_sweep".into(),
-        opaque(inputs, "outbound-sweep.json"),
-    );
     pack.insert("guards".into(), guards(&recipes, &inputs.join("guards")));
-    pack.insert(
-        "mutation_score".into(),
-        opaque(inputs, "mutation-score.json"),
-    );
-    pack.insert("release_lead_time".into(), opaque(inputs, "lead-time.json"));
     pack.insert("sbom".into(), sbom(&inputs.join("sbom")));
     pack.insert(
         "attestations".into(),
@@ -278,17 +263,6 @@ fn fidelity(src: &str, log: Option<String>) -> Result<Value, String> {
             v["budgets"] = budgets;
             Ok(v)
         }
-    }
-}
-
-/// A producer's JSON output carried as-is, or `not measured` without it.
-fn opaque(inputs: &Path, file: &str) -> Value {
-    let Ok(text) = std::fs::read_to_string(inputs.join(file)) else {
-        return not_measured(&format!("{file} absent: its producer did not run"));
-    };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(v) if !v.is_null() => json!({ "status": MEASURED, "values": v }),
-        _ => not_measured(&format!("{file} is not a JSON value")),
     }
 }
 
@@ -579,11 +553,6 @@ test result: ok. 2 passed; 0 failed; 0 ignored
         std::fs::write(inputs.join("fidelity.log"), LOG).unwrap();
         std::fs::write(inputs.join("outbound-sweep.json"), r#"{"55001":"ok"}"#).unwrap();
         std::fs::write(inputs.join("mutation-score.json"), r#"{"score":0.81}"#).unwrap();
-        std::fs::write(
-            inputs.join("lead-time.json"),
-            r#"[{"profile":"x","days":3}]"#,
-        )
-        .unwrap();
         for g in ["check", "check-vex", "check-licenses"] {
             std::fs::write(inputs.join("guards").join(format!("{g}.exit")), "0\n").unwrap();
         }
@@ -651,9 +620,6 @@ test result: ok. 2 passed; 0 failed; 0 ignored
     fn each_deleted_input_reads_not_measured_and_never_zero() {
         let deletions: &[(&str, &str)] = &[
             ("fidelity.log", "fidelity"),
-            ("outbound-sweep.json", "outbound_sweep"),
-            ("mutation-score.json", "mutation_score"),
-            ("lead-time.json", "release_lead_time"),
             ("guards", "guards"),
             ("sbom", "sbom"),
             ("attestations", "attestations"),
@@ -710,8 +676,8 @@ test result: ok. 2 passed; 0 failed; 0 ignored
         let mut p = pack(&root, &inputs);
         std::fs::remove_dir_all(&root).ok();
         p.as_object_mut().unwrap().remove("sbom");
-        p["outbound_sweep"] = json!({ "status": MEASURED });
-        p["mutation_score"] = json!({ "status": "0" });
+        p["fidelity"] = json!({ "status": MEASURED });
+        p["attestations"] = json!({ "status": "0" });
         let f = check(&p);
         assert_eq!(f.len(), 4, "{f:?}");
         assert!(f.iter().any(|x| x.contains("`sbom` is absent")));

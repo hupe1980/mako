@@ -131,6 +131,7 @@ pub fn api() -> OpenApiRouter {
         .routes(routes!(vertraege::widerruf_kuendigung))
         .routes(routes!(vertraege::stornieren))
         .routes(routes!(vertraege::tarifwechsel))
+        .routes(routes!(vertraege::tarifwechsel_angebot))
         .routes(routes!(
             vertraege::get_preisgarantie,
             vertraege::put_preisgarantie

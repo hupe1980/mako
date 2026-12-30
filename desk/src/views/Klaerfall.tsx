@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useRouter } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { Label, Radio, RadioGroup, TextArea, TextField } from "react-aria-components";
-import { klaerfallAktion, klaerfallHerkunft } from "../app/codes";
+import { klaerfallAktion, klaerfallHerkunft, ursacheWort } from "../app/codes";
 import { nichtErreichbar } from "../app/dienste";
 import { useGehalten, useHold } from "../app/Holds";
 import { useImDrift } from "../app/imDrift";
@@ -357,6 +357,7 @@ export function KlaerfallView() {
   const [geschlossenId, setGeschlossenId] = useState<string | null>(null);
   const verlaufId = useId();
   const f = q.data?.klaerfall;
+  const ursache = f ? ursacheWort(f) : null;
   return (
     <Page width="work">
       {q.isPending && <Skeleton className="h-40" />}
@@ -376,8 +377,7 @@ export function KlaerfallView() {
                 className="text-caption text-text-2 [overflow-wrap:anywhere]"
               >
                 <Link
-                  to="/heute"
-                  search={{ quelle: "klaerfaelle" }}
+                  to="/klaerfaelle"
                   className="rounded-mark text-accent underline underline-offset-2"
                 >
                   {t.quellen.klaerfaelle}
@@ -395,7 +395,7 @@ export function KlaerfallView() {
                   {f.bedeutung ? (
                     <span lang="de">{f.bedeutung}</span>
                   ) : (
-                    k.ursacheCode(f.ursache_code)
+                    (ursache ?? k.ursacheCode(f.ursache_code))
                   )}
                   <Status
                     gross
@@ -407,13 +407,13 @@ export function KlaerfallView() {
                       : eintrag(k.zustand, f.zustand)}
                   </Status>
                 </h1>
-                {!f.bedeutung && <p className="m-0 mt-1 text-body text-text-2">{k.ohneWortlaut}</p>}
+                {!ursache && <p className="m-0 mt-1 text-body text-text-2">{k.ohneWortlaut}</p>}
                 <ul
                   aria-label={t.prozessAnsicht.eckdaten}
                   className="m-0 mt-1.5 flex list-none flex-wrap gap-x-3 p-0 text-body"
                 >
                   <li>
-                    {f.bedeutung && <>{f.ursache_code} · </>}
+                    {ursache && <>{f.ursache_code} · </>}
                     <SourceChip quelle={{ dokument: f.ursache_liste }} />
                   </li>
                   <li>

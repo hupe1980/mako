@@ -712,7 +712,7 @@ fn anmeldung_fehlend(input: &BestellungInput, k: &pg::CreateKomponenteInput) -> 
     fehlend
 }
 
-fn productd(ctx: &Ctx) -> ApiResult<ProductdClient> {
+pub(super) fn productd(ctx: &Ctx) -> ApiResult<ProductdClient> {
     let url = ctx.cfg.productd_url.as_deref().ok_or_else(|| {
         ApiError::unavailable("productd_url is not configured — no offer can be checked")
             .with_code("productd_nicht_konfiguriert")

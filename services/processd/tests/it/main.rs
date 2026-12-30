@@ -9,6 +9,12 @@ mod eog_answer_contract;
 #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
 mod eog_command_contract;
 mod esa_pid_contract;
+#[cfg(any(
+    feature = "role-nb-strom",
+    feature = "role-nb-gas",
+    feature = "role-msb"
+))]
+mod feld;
 mod former_actions;
 mod klaerfall;
 mod mcp_round_trips;

@@ -308,150 +308,56 @@ pub async fn sweep(
     let mut per_lf: std::collections::HashMap<String, SweepCounters> =
         std::collections::HashMap::new();
 
+    let count = candidates.len();
     for cand in &candidates {
-        let counters = per_lf.entry(cand.lf_mp_id.clone()).or_default();
-        counters.candidates += 1;
-
-        // §40 Abs. 1 EnWG: a Jahresrechnung itemises and deducts the paid
-        // Abschläge, and §14 Abs. 5 Satz 2 UStG makes each one's rate part of
-        // the deduction. `bill_one` reads both from the accountingd register.
-        // Without one there is no source, so the run would state the whole
-        // year's gross as `zuZahlen` — refused rather than emitted; the manual
-        // `/calculate` path supplies `abschlaege` and is unaffected.
-        let refuse_settlement = settles_advances(&cand.abrechnungszyklus)
-            && deps.accountingd.is_none()
-            && !cfg.billing_runs.jahresrechnung;
-        if refuse_settlement {
-            // A deliberate skip, not a fault: counted as errors, it would mark
-            // every month `failed` for an operator with annual contracts.
-            tracing::info!(
-                malo_id = %cand.malo_id,
-                zyklus = %cand.abrechnungszyklus,
-                "billing-run: skipping annual settlement — no accountingd_url is configured, \
-                 so the sweep has no source for the paid Abschläge (§40 Abs. 1 EnWG). Configure \
-                 accountingd_url, bill via POST /api/v1/billing/{{malo_id}}/calculate, or set \
-                 [billing_runs] jahresrechnung=true to emit without the deduction anyway"
-            );
-        }
-
-        // Bill every completed period still missing a record — oldest first, so
-        // invoices are created in chronological order and a worker that missed a
-        // cycle catches up rather than skipping periods (§40c) — and, once supply
-        // has ended, the Schlussrechnung after them.
-        let latest_billed_to = if supply_ended(cand, today).is_some() {
-            match pg::latest_billed_to(pool, &cfg.tenant, &cand.malo_id, &cand.lf_mp_id).await {
-                Ok(d) => d,
-                Err(e) => {
-                    tracing::warn!(malo_id = %cand.malo_id, error = %e, "billing-run: last billed day unreadable — skipping");
-                    counters.errors += 1;
-                    incomplete = true;
-                    continue;
+        per_lf.entry(cand.lf_mp_id.clone()).or_default().candidates += 1;
+    }
+    let limit = concurrency(pool.options().get_max_connections());
+    let run = {
+        let (deps, pool, run_id) = (Arc::clone(deps), pool.clone(), run_id.clone());
+        move |group: Vec<BillingCandidate>| {
+            let (deps, pool, run_id) = (Arc::clone(&deps), pool.clone(), run_id.clone());
+            async move {
+                let mut outcomes = Vec::with_capacity(group.len());
+                for cand in &group {
+                    let outcome = bill_candidate(&deps, &pool, cand, today, &run_id).await;
+                    outcomes.push((cand.lf_mp_id.clone(), outcome));
                 }
-            }
-        } else {
-            None
-        };
-        let periods = plan_periods(
-            cand,
-            today,
-            cfg.billing_runs.catch_up_periods,
-            latest_billed_to,
-        );
-        for Planned { from, to, schluss } in periods {
-            match pg::billing_record_exists_for_period(
-                pool,
-                &cfg.tenant,
-                &cand.malo_id,
-                &cand.lf_mp_id,
-                from,
-                to,
-            )
-            .await
-            {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(e) => {
-                    tracing::warn!(malo_id = %cand.malo_id, error = %e, "billing-run: idempotency check failed — skipping");
-                    counters.errors += 1;
-                    incomplete = true;
-                    continue;
-                }
-            }
-            let outcome = if refuse_settlement {
-                Err(anyhow::Error::from(
-                    crate::error::BillingError::unprocessable(
-                        "ABSCHLAEGE_UNBEKANNT",
-                        "no accountingd_url is configured, so the run has no source for the \
-                     paid Abschläge this settlement must deduct (§ 40 Abs. 1 EnWG)",
-                    ),
-                ))
-            } else {
-                bill_one(deps, pool, cand, from, to, schluss, &run_id).await
-            };
-            match outcome {
-                Ok(()) => counters.billed += 1,
-                Err(e) => {
-                    let reason_code = reason_of(&e);
-                    if refuse_settlement {
-                        counters.skipped += 1;
-                    } else {
-                        tracing::warn!(malo_id = %cand.malo_id, %from, %to, error = %e, "billing-run: billing failed");
-                        counters.errors += 1;
-                    }
-                    // The § 40c watch: which customer, which period, which
-                    // refusal, and the day the invoice is owed by.
-                    let due_on = mako_fristen::vorlauf::abrechnung_faellig(
-                        to,
-                        mako_fristen::vorlauf::Abrechnungsart::aus_zyklus(
-                            &cand.abrechnungszyklus,
-                            schluss,
-                        ),
-                    );
-                    // A crash before this write is repaired by the next run,
-                    // which attempts the same period again and records it then.
-                    // committed apart: a refused period emits no event to share a transaction with.
-                    if let Err(e) = pg::record_unbilled_period(
-                        pool,
-                        &pg::NewUnbilledPeriod {
-                            tenant: &cfg.tenant,
-                            malo_id: &cand.malo_id,
-                            lf_mp_id: &cand.lf_mp_id,
-                            period_from: from,
-                            period_to: to,
-                            final_invoice: schluss,
-                            reason_code,
-                            due_on,
-                        },
-                    )
-                    .await
-                    {
-                        // A period nobody can see is the failure this watch
-                        // exists for, so it fails the month even when the
-                        // refusal itself was a deliberate skip.
-                        tracing::error!(malo_id = %cand.malo_id, %from, %to, error = %e, "billing-run: the unbilled period could not be recorded");
-                        incomplete = true;
-                        counters.errors += 1;
-                    }
-                }
+                outcomes
             }
         }
-
-        // § 40b Abs. 3: monthly Abrechnungsinformation for iMSys MaLos — once per
-        // candidate per sweep, independent of the invoice cadence.
-        if cfg.billing_runs.abrechnungsinformation {
-            deliver_abrechnungsinfo(deps, pool, cand, today).await;
+    };
+    let finished = in_parallel(
+        by_malo(candidates),
+        limit,
+        |group| group.iter().map(|c| c.lf_mp_id.clone()).collect::<Vec<_>>(),
+        run,
+    )
+    .await;
+    for (issuers, result) in finished {
+        match result {
+            Ok(outcomes) => {
+                for (lf, outcome) in outcomes {
+                    let counters = per_lf.entry(lf).or_default();
+                    counters.billed += outcome.counters.billed;
+                    counters.skipped += outcome.counters.skipped;
+                    counters.errors += outcome.counters.errors;
+                    incomplete |= outcome.incomplete;
+                }
+            }
+            // A candidate that never reported has recorded nothing about its
+            // periods, so the run is not evidence of a complete sweep.
+            Err(error) => {
+                tracing::error!(%error, ?issuers, "billing-run: a candidate ended without a result");
+                incomplete = true;
+                for lf in issuers {
+                    per_lf.entry(lf).or_default().errors += 1;
+                }
+            }
         }
     }
 
-    let finish = record_outcome(
-        &mut attempt,
-        &cfg.tenant,
-        today,
-        &per_lf,
-        candidates.len(),
-        incomplete,
-    )
-    .await;
+    let finish = record_outcome(&mut attempt, &cfg.tenant, today, &per_lf, count, incomplete).await;
     if let Err(error) = finish {
         attempt.fail(&cfg.tenant, "evidence_write_failed").await?;
         return Err(error);
@@ -498,6 +404,213 @@ async fn record_outcome(
         WHERE tenant=$1 AND run_id=$2 AND status='running'").bind(tenant).bind(attempt.id).bind(status).bind(error).bind(count).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// How many MaLos one sweep bills at once: half the pool, so the daemon's own
+/// requests keep connections while a sweep waits on edmd and productd.
+fn concurrency(pool_size: u32) -> usize {
+    usize::try_from(pool_size / 2).unwrap_or(1).clamp(1, 16)
+}
+
+/// The candidates by MaLo, in the roster's order. One MaLo's supplies are
+/// billed one after another: a later period reads what the earlier one billed.
+fn by_malo(candidates: Vec<BillingCandidate>) -> Vec<Vec<BillingCandidate>> {
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut groups: Vec<Vec<BillingCandidate>> = Vec::new();
+    for cand in candidates {
+        let i = *at.entry(cand.malo_id.clone()).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[i].push(cand);
+    }
+    groups
+}
+
+/// Run `work` over `items`, at most `limit` at a time. Every item comes back
+/// under its `label`, one whose task panicked as an error.
+async fn in_parallel<T, L, R, Fut>(
+    items: Vec<T>,
+    limit: usize,
+    label: impl Fn(&T) -> L,
+    work: impl Fn(T) -> Fut,
+) -> Vec<(L, Result<R, tokio::task::JoinError>)>
+where
+    Fut: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
+    let mut waiting = items.into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    let mut labels = std::collections::HashMap::new();
+    let mut finished = Vec::new();
+    loop {
+        while running.len() < limit.max(1) {
+            let Some(item) = waiting.next() else { break };
+            let name = label(&item);
+            labels.insert(running.spawn(work(item)).id(), name);
+        }
+        let Some(done) = running.join_next_with_id().await else {
+            return finished;
+        };
+        let (id, result) = match done {
+            Ok((id, value)) => (id, Ok(value)),
+            Err(error) => (error.id(), Err(error)),
+        };
+        if let Some(name) = labels.remove(&id) {
+            finished.push((name, result));
+        }
+    }
+}
+
+/// What the sweep did for one candidate.
+#[derive(Debug, Default)]
+struct CandidateOutcome {
+    counters: SweepCounters,
+    /// Evidence about a period could not be read or written.
+    incomplete: bool,
+}
+
+/// Bill every period the candidate is owed, oldest first, and record each refusal.
+async fn bill_candidate(
+    deps: &Arc<BillingDeps>,
+    pool: &PgPool,
+    cand: &BillingCandidate,
+    today: Date,
+    run_id: &str,
+) -> CandidateOutcome {
+    let cfg = &deps.cfg;
+    let mut outcome = CandidateOutcome::default();
+
+    // §40 Abs. 1 EnWG: a Jahresrechnung itemises and deducts the paid
+    // Abschläge, and §14 Abs. 5 Satz 2 UStG makes each one's rate part of
+    // the deduction. `bill_one` reads both from the accountingd register.
+    // Without one there is no source, so the run would state the whole
+    // year's gross as `zuZahlen` — refused rather than emitted; the manual
+    // `/calculate` path supplies `abschlaege` and is unaffected.
+    let refuse_settlement = settles_advances(&cand.abrechnungszyklus)
+        && deps.accountingd.is_none()
+        && !cfg.billing_runs.jahresrechnung;
+    if refuse_settlement {
+        // A deliberate skip, not a fault: counted as errors, it would mark
+        // every month `failed` for an operator with annual contracts.
+        tracing::info!(
+            malo_id = %cand.malo_id,
+            zyklus = %cand.abrechnungszyklus,
+            "billing-run: skipping annual settlement — no accountingd_url is configured, \
+             so the sweep has no source for the paid Abschläge (§40 Abs. 1 EnWG). Configure \
+             accountingd_url, bill via POST /api/v1/billing/{{malo_id}}/calculate, or set \
+             [billing_runs] jahresrechnung=true to emit without the deduction anyway"
+        );
+    }
+
+    // Bill every completed period still missing a record — oldest first, so
+    // invoices are created in chronological order and a worker that missed a
+    // cycle catches up rather than skipping periods (§40c) — and, once supply
+    // has ended, the Schlussrechnung after them.
+    let latest_billed_to = if supply_ended(cand, today).is_some() {
+        match pg::latest_billed_to(pool, &cfg.tenant, &cand.malo_id, &cand.lf_mp_id).await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(malo_id = %cand.malo_id, error = %e, "billing-run: last billed day unreadable — skipping");
+                outcome.counters.errors += 1;
+                outcome.incomplete = true;
+                return outcome;
+            }
+        }
+    } else {
+        None
+    };
+    let periods = plan_periods(
+        cand,
+        today,
+        cfg.billing_runs.catch_up_periods,
+        latest_billed_to,
+    );
+    for Planned { from, to, schluss } in periods {
+        match pg::billing_record_exists_for_period(
+            pool,
+            &cfg.tenant,
+            &cand.malo_id,
+            &cand.lf_mp_id,
+            from,
+            to,
+        )
+        .await
+        {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(malo_id = %cand.malo_id, error = %e, "billing-run: idempotency check failed — skipping");
+                outcome.counters.errors += 1;
+                outcome.incomplete = true;
+                continue;
+            }
+        }
+        let billed = if refuse_settlement {
+            Err(anyhow::Error::from(
+                crate::error::BillingError::unprocessable(
+                    "ABSCHLAEGE_UNBEKANNT",
+                    "no accountingd_url is configured, so the run has no source for the \
+                 paid Abschläge this settlement must deduct (§ 40 Abs. 1 EnWG)",
+                ),
+            ))
+        } else {
+            bill_one(deps, pool, cand, from, to, schluss, run_id).await
+        };
+        match billed {
+            Ok(()) => outcome.counters.billed += 1,
+            Err(e) => {
+                let reason_code = reason_of(&e);
+                if refuse_settlement {
+                    outcome.counters.skipped += 1;
+                } else {
+                    tracing::warn!(malo_id = %cand.malo_id, %from, %to, error = %e, "billing-run: billing failed");
+                    outcome.counters.errors += 1;
+                }
+                // The § 40c watch: which customer, which period, which
+                // refusal, and the day the invoice is owed by.
+                let due_on = mako_fristen::vorlauf::abrechnung_faellig(
+                    to,
+                    mako_fristen::vorlauf::Abrechnungsart::aus_zyklus(
+                        &cand.abrechnungszyklus,
+                        schluss,
+                    ),
+                );
+                // A crash before this write is repaired by the next run,
+                // which attempts the same period again and records it then.
+                // committed apart: a refused period emits no event to share a transaction with.
+                if let Err(e) = pg::record_unbilled_period(
+                    pool,
+                    &pg::NewUnbilledPeriod {
+                        tenant: &cfg.tenant,
+                        malo_id: &cand.malo_id,
+                        lf_mp_id: &cand.lf_mp_id,
+                        period_from: from,
+                        period_to: to,
+                        final_invoice: schluss,
+                        reason_code,
+                        due_on,
+                    },
+                )
+                .await
+                {
+                    // A period nobody can see is the failure this watch
+                    // exists for, so it fails the month even when the
+                    // refusal itself was a deliberate skip.
+                    tracing::error!(malo_id = %cand.malo_id, %from, %to, error = %e, "billing-run: the unbilled period could not be recorded");
+                    outcome.incomplete = true;
+                    outcome.counters.errors += 1;
+                }
+            }
+        }
+    }
+
+    // § 40b Abs. 3: monthly Abrechnungsinformation for iMSys MaLos — once per
+    // candidate per sweep, independent of the invoice cadence.
+    if cfg.billing_runs.abrechnungsinformation {
+        deliver_abrechnungsinfo(deps, pool, cand, today).await;
+    }
+    outcome
 }
 
 /// What one Lieferant's share of a sweep did.
@@ -662,6 +775,7 @@ async fn bill_one(
             rated_charges: &rated_charges,
             tenant: &cfg.tenant,
             malo_id: &cand.malo_id,
+            vertrags_nr: invoice.context.contract_id.as_deref(),
             lf_mp_id: &cand.lf_mp_id,
             product_code: &summary.product_code,
             category: &summary.category,
@@ -813,7 +927,7 @@ async fn deliver_abrechnungsinfo(
         Ok(Some(ref m)) if m.metering_mode == energy_billing::MeteringMode::Imsys => None,
         Ok(Some(ref m)) => Some(format!("Messtyp is {:?}, not iMSys", m.metering_mode)),
         Ok(None) => Some("edmd holds no billing period for the month".to_owned()),
-        Err(ref e) => Some(format!("edmd is not answering: {e}")),
+        Err(ref e) => Some(format!("edmd states no billing period: {e}")),
     };
     if let Some(reason) = reason {
         tracing::info!(
@@ -908,6 +1022,87 @@ async fn deliver_abrechnungsinfo(
 mod tests {
     use super::*;
     use time::macros::date;
+
+    /// The sweep waits on edmd and productd for every period: one customer at a
+    /// time, a large roster does not finish in its day.
+    #[tokio::test]
+    async fn the_sweep_works_on_several_malos_at_once_within_its_bound() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (running, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let work = {
+            let (running, peak) = (Arc::clone(&running), Arc::clone(&peak));
+            move |n: usize| {
+                let (running, peak) = (Arc::clone(&running), Arc::clone(&peak));
+                async move {
+                    let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    n * 2
+                }
+            }
+        };
+        let mut done: Vec<_> = in_parallel((0..23).collect(), 5, |n| *n, work)
+            .await
+            .into_iter()
+            .map(|(n, r)| (n, r.expect("no task fails")))
+            .collect();
+        done.sort_unstable();
+        assert_eq!(done, (0..23).map(|n| (n, n * 2)).collect::<Vec<_>>());
+        assert_eq!(peak.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            (concurrency(10), concurrency(1), concurrency(200)),
+            (5, 1, 16)
+        );
+    }
+
+    /// A candidate whose task dies must come back by name: dropped, its periods
+    /// would read as billed.
+    #[tokio::test]
+    async fn a_task_that_panics_is_reported_under_its_label() {
+        let done = in_parallel(
+            vec!["a", "b", "c"],
+            2,
+            |s| *s,
+            |s| async move {
+                assert_ne!(s, "b", "fixture");
+                s.len()
+            },
+        )
+        .await;
+        assert_eq!(done.len(), 3);
+        for (name, result) in done {
+            assert_eq!(result.is_err(), name == "b", "{name}");
+        }
+    }
+
+    /// Two supplies of one MaLo stay in one group, in the roster's order: in two
+    /// tasks, both could read „nothing billed yet" for the same day.
+    #[test]
+    fn the_supplies_of_one_malo_are_never_billed_side_by_side() {
+        let cand = |malo: &str, lf: &str| BillingCandidate {
+            malo_id: malo.into(),
+            lf_mp_id: lf.into(),
+            nb_mp_id: None,
+            sparte: "STROM".into(),
+            abrechnungszyklus: "MONATLICH".into(),
+            vertragsbeginn: date!(2026 - 01 - 01),
+            vertragsende: None,
+            lieferbeginn: date!(2026 - 01 - 01),
+            lieferende: None,
+            beendet: false,
+        };
+        let groups = by_malo(vec![cand("a", "1"), cand("b", "1"), cand("a", "2")]);
+        let names: Vec<Vec<_>> = groups
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|c| (c.malo_id.as_str(), c.lf_mp_id.as_str()))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(names, [vec![("a", "1"), ("a", "2")], vec![("b", "1")]]);
+    }
 
     #[test]
     fn monatlich_bills_the_previous_calendar_month() {

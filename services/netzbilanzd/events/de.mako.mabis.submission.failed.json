@@ -6,9 +6,6 @@
       "type": "string",
       "format": "uuid"
     },
-    "bilanzierungsgebiet_id": {
-      "type": "string"
-    },
     "period_from": {
       "type": "string",
       "format": "date"
@@ -33,7 +30,6 @@
   },
   "required": [
     "run_id",
-    "bilanzierungsgebiet_id",
     "period_from",
     "period_to",
     "abrechnungslauf",

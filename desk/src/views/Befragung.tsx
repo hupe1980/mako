@@ -2,7 +2,6 @@ import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   Button as AriaButton,
-  Checkbox,
   Disclosure,
   DisclosurePanel,
   Heading,
@@ -30,11 +29,13 @@ import {
 import { Verweigert } from "../data/verweigert";
 import { AiNote } from "../design/AiNote";
 import { Button } from "../design/Button";
+import { Haken } from "../design/Haken";
 import { Icon } from "../design/Icon";
 import { EmptyState, Notice, Panel } from "../design/Panel";
 import { SourceChip } from "../design/SourceChip";
 import { formatCount } from "../format/count";
-import { eintrag, useT } from "../i18n";
+import { eintrag, useWorte } from "../i18n";
+import { EINRICHTUNG } from "../i18n/ansichten/einrichtung";
 
 /** The configuration makod proposes for the interview's answers. */
 export type Vorschlag = ToolOutput<"makod", "einrichtung_vorschlag">;
@@ -116,8 +117,8 @@ function useRuhig<T>(value: T, ms: number): T {
  * Desk asks; makod builds the proposal; nothing is written to a server.
  */
 export function Befragung() {
-  const t = useT();
-  const b = t.einrichtung.befragung;
+  const w = useWorte(EINRICHTUNG);
+  const b = w.befragung;
   const { rolle } = useRolle();
   const titel = useId();
   const [antworten, setAntworten] = useState<Antworten | null>(null);
@@ -269,29 +270,6 @@ function ListenFeld({
   );
 }
 
-function Haken({
-  isSelected,
-  onChange,
-  children,
-}: {
-  isSelected: boolean;
-  onChange: (v: boolean) => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <Checkbox
-      isSelected={isSelected}
-      onChange={onChange}
-      className="group flex min-h-8 cursor-default items-center gap-2 rounded-control text-body text-text"
-    >
-      <span className="squircle flex size-4.5 shrink-0 items-center justify-center rounded-mark border border-separator bg-surface text-text-on-accent group-data-[selected]:border-accent group-data-[selected]:bg-accent">
-        <Icon name="check" size={12} className="opacity-0 group-data-[selected]:opacity-100" />
-      </span>
-      {children}
-    </Checkbox>
-  );
-}
-
 function Fragen({
   a,
   setze,
@@ -303,8 +281,8 @@ function Fragen({
   as4Offen: boolean;
   setAs4Offen: (v: boolean) => void;
 }) {
-  const t = useT();
-  const b = t.einrichtung.befragung;
+  const w = useWorte(EINRICHTUNG);
+  const b = w.befragung;
   const rollen = a.rollen ?? [];
   const gewaehlt = (r: RolleToken) => rollen.find((x) => x.rolle === r);
   const mpIds = [...new Set(rollen.map((r) => r.mp_id?.trim() ?? "").filter((m) => m.length > 0))];
@@ -632,15 +610,15 @@ function angebote(angaben: Angaben, namen: (r: string) => string, b: Befragungst
   return out;
 }
 
-type Befragungstexte = ReturnType<typeof useT>["einrichtung"]["befragung"];
+type Befragungstexte = (typeof EINRICHTUNG)["de"]["befragung"];
 
 function Vorbelegen({
   onUebernehmen,
 }: {
   onUebernehmen: (f: (a: Antworten) => Antworten) => void;
 }) {
-  const t = useT();
-  const b = t.einrichtung.befragung;
+  const w = useWorte(EINRICHTUNG);
+  const b = w.befragung;
   const [satz, setSatz] = useState("");
   const [erledigt, setErledigt] = useState<Record<string, "uebernommen" | "verworfen">>({});
   const lauf = useMutation<string, Error, string>({ mutationFn: vorbelegen });
@@ -773,9 +751,9 @@ function Ergebnis({
   laedt: boolean;
   fehler: Error | null;
 }) {
-  const t = useT();
-  const e = t.einrichtung.befragung.ergebnis;
-  const c = t.einrichtung.checkliste;
+  const w = useWorte(EINRICHTUNG);
+  const e = w.befragung.ergebnis;
+  const c = w.checkliste;
   if (fehler && !vorschlag)
     return (
       <Notice
@@ -900,8 +878,8 @@ const ZEILE: Record<string, string> = {
 
 /** One proposed file: its lines as makod marked them, with copy and download. */
 export function DateiAnsicht({ datei }: { datei: Datei }) {
-  const t = useT();
-  const e = t.einrichtung.befragung.ergebnis;
+  const w = useWorte(EINRICHTUNG);
+  const e = w.befragung.ergebnis;
   const [kopiert, setKopiert] = useState(false);
   let vorige: string | undefined;
   return (

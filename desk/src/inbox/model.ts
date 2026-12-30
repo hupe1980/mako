@@ -14,6 +14,8 @@ export type Ziel =
   | { to: "/freigaben"; search: { id: string } }
   | { to: "/prozess"; search: { key: string; p?: string } }
   | { to: "/fristen"; search: { id: string } }
+  | { to: "/sperrauftraege"; search: { id: string } }
+  | { to: "/feldauftraege"; search: { id: string } }
   | { to: "/kunde/$id"; params: { id: string } }
   | { to: "/klaerfall/$id"; params: { id: string } }
   | { to: "/zahlungen" }
@@ -42,6 +44,8 @@ export interface Eintrag {
   anker: Anker | null;
   /** Where ↵ goes; none while the Desk has no view of the record. */
   ziel: Ziel | null;
+  /** What to do about an item with no view of its own, said under its row. */
+  naechster?: string;
   /** A Freigabe, a Disput, a Prüfposten and a geparkte Buchung are decided in place, from Heute. */
   freigabe?: Freigabe;
   disput?: Disput;
@@ -50,6 +54,14 @@ export interface Eintrag {
   /** An INVOIC whose Entscheidungsbaum stopped at Prüfschritte no record answers. */
   gehalten?: GehalteneRechnung;
 }
+
+/** What a Sperr-/Entsperrauftrag waits for next, as processd orders them. */
+export const SCHRITTE = ["stornierung", "antwort", "ausfuehrung", "bericht"] as const;
+export type Schritt = (typeof SCHRITTE)[number];
+
+/** What a Feldauftrag waits for next, in the order the work takes. */
+export const FELDSCHRITTE = ["planen", "besuch", "melden", "klaeren"] as const;
+export type Feldschritt = (typeof FELDSCHRITTE)[number];
 
 /** Every source Heute reads, in no particular order. */
 export const QUELLE_IDS = [
@@ -61,6 +73,8 @@ export const QUELLE_IDS = [
   "ableseauftraege",
   "dispute",
   "gehalten",
+  "sperrauftraege",
+  "feldauftraege",
   "pruefposten",
   "geparkt",
   "abrechnungen",
@@ -88,6 +102,10 @@ export const OHNE_WARUM: Partial<Record<QuelleId, string>> = {
     "Der Assistent liest die Rechnungsprüfung nicht; zur MaLo nennte er nicht, warum die Rechnung angehalten ist.",
   gehalten:
     "Der Assistent liest die offenen Prüfschritte nicht; warum die Rechnung gehalten ist, steht schon in der Zeile.",
+  sperrauftraege:
+    "Der Assistent liest die Sperraufträge nicht; was der Lieferant erwartet, steht schon in der Zeile.",
+  feldauftraege:
+    "Der Assistent liest die Feldaufträge nicht; worauf der Auftrag wartet, steht schon in der Zeile.",
   zahlungen:
     "Der Assistent liest die Zahlungen nicht; den Vorschlag, welches Konto passt, machen die Kundenkonten selbst.",
   anlagen:
@@ -114,8 +132,12 @@ export interface Stand {
   label: string;
   eintraege: Eintrag[];
   laedt: boolean;
-  /** The service's refusal or failure, in its words; null when it answered. */
+  /** Why there is no answer, in the Desk's words; null when the service answered. */
   fehler: string | null;
+  /** The service's own text to `fehler`, for „Details". */
+  roh?: string | null;
+  /** How many items the service holds, where it counts them beyond the page. */
+  gesamt?: number | undefined;
   /** The service returned a full page: there are more than shown. */
   mehr: boolean;
 }

@@ -57,6 +57,10 @@ impl Daemon for Edmd {
         cfg.policy_report()
     }
 
+    fn operations(_cfg: &Arc<Config>, ctx: &ServiceContext) -> Router {
+        crate::server::operations(ctx.pool().clone())
+    }
+
     async fn build(cfg: Arc<Config>, ctx: ServiceContext) -> anyhow::Result<Router> {
         if cfg.allow_insecure_no_auth {
             tracing::warn!(

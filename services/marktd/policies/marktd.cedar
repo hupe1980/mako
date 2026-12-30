@@ -8,6 +8,8 @@
 //   context.resource_tenant   — owning tenant passed by the handler
 //                                (= `[markt] tenant` for this instance)
 //
+// Every rule asks for a role: a token without one is a customer's.
+//
 // Isolation model:
 //   A token issued by the IDP carries `mako_tenant = "<operator-MP-ID>"`.
 //   The running marktd instance is configured with the same MP-ID in `tenant`.
@@ -22,7 +24,7 @@
 //   checked somewhere in code.
 //
 // Role model:
-//   Reads are open to any authenticated principal of the tenant.
+//   Reads are open to any role of the tenant.
 //   Writes to *counterparty-facing authority data* — price sheets, grid and
 //   balancing topology, the §36 Grundversorger Feststellung, the §42 Energiemix
 //   — require the NB role, because the NB is the party the regulation makes
@@ -50,6 +52,7 @@ permit(
         Action::"read-sr",
         Action::"read-sharing-eligibility",
         Action::"read-netzzugang",
+        Action::"read-netzanschluss",
         Action::"read-msb-rv",
         Action::"read-melo-msb",
         Action::"read-bilanzierung",
@@ -57,7 +60,6 @@ permit(
         Action::"read-zuordnungsermaechtigung",
         Action::"read-grundversorger",
         Action::"read-energiemix",
-        Action::"read-correlation",
         Action::"read-lokationszuordnung",
         Action::"read-pricat",
         Action::"read-mmma-preis",
@@ -69,7 +71,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── Write access — any role, same tenant ─────────────────────────────────────
@@ -93,7 +96,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── NB-authority writes — NB role required ───────────────────────────────────
@@ -120,9 +124,10 @@ permit(
 //                        Gemeinderabatt of the Marktlokation, and its
 //                        Lokationsbündel-Angaben — what a Geschäftsdatenanfrage
 //                        answer 55035/55095/55060 states beside the bündel.
+//   write-netzanschluss  Netzanschlussbegehren and the answers the NB owes on
+//                        them (§ 17d EnWG, §§ 8, 8b EEG).
 //   write-mmma-preis     MMMA Gas / MMM Strom settlement prices used by
 //                        netzbilanzd's MMM billing and invoicd's check 6.
-//   dispatch-pricat      (Re-)sends PRICAT 27003 to every active LF partner.
 
 permit(
     principal,
@@ -135,7 +140,7 @@ permit(
         Action::"write-energiemix",
         Action::"write-mmma-preis",
         Action::"write-netznutzungsdaten",
-        Action::"dispatch-pricat"
+        Action::"write-netzanschluss"
     ],
     resource
 ) when {

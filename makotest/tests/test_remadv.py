@@ -122,9 +122,9 @@ class TestTheCodeCatalogue:
             assert_antwort_code("A70", ebd="E_0622")
 
     def test_the_catch_all_codes_want_an_erlaeuterung(self):
-        """`A96` and `A99` are „Sonstiges" — bare, they say nothing correctable."""
+        """The tree asks for the reason beside each code that does not name it."""
         wants = {c.code for c in antwort_codes("E_0406") if c.braucht_bemerkung}
-        assert wants == {"A96", "A99"}
+        assert wants == {"A06", "A90", "A95", "A96", "A99"}
 
 
 class TestZahlungsavis:

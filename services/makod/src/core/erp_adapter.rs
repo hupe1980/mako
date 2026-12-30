@@ -378,7 +378,17 @@ where
                     std::sync::atomic::Ordering::Relaxed,
                 );
             }
-            let batch = match self.store.pending_now(self.batch_size).await {
+            // Ownership, read from the one place that defines it: the transport
+            // worker declines exactly what this claims, so no message has two
+            // owners and none has none. A `payload_schema` is not an ERP marker
+            // — a UTILMD carrying BO4E has one.
+            let due = self
+                .store
+                .pending_where(self.batch_size, time::OffsetDateTime::now_utc(), &|m| {
+                    is_erp_notification(&m.message_type)
+                })
+                .await;
+            let batch = match due {
                 Ok(b) => b,
                 Err(e) => {
                     warn!(error = %e, "OutboxErpWorker: store error (will retry)");
@@ -406,11 +416,7 @@ where
                 continue;
             }
 
-            // Whether this poll found work of its own. A batch made entirely of
-            // the transport's messages must still sleep before the next poll,
-            // or one un-owned EDIFACT message turns this into a tight loop that
-            // pins a core and starves the runtime.
-            let mut handled_any = false;
+            let mut store_refused = false;
             for msg in batch {
                 if self
                     .shutdown
@@ -423,23 +429,14 @@ where
                     );
                     return;
                 }
-                // Ownership, read from the one place that defines it: the AS4
-                // worker declines exactly what this claims, so no message has
-                // two owners and none has none. A `payload_schema` is not an
-                // ERP marker — a UTILMD carrying BO4E has one.
-                if !is_erp_notification(&msg.message_type) {
-                    continue;
-                }
-                handled_any = true;
-
-                let Some(event) = erp_event(&msg) else {
-                    tracing::debug!(
-                        message_id  = %msg.message_id,
-                        message_type = %msg.message_type,
-                        "OutboxErpWorker: unrecognised message type; skipping",
-                    );
-                    continue;
-                };
+                // `ERP_…` is this worker's by prefix; one it cannot map is
+                // nobody else's either, so it is dead-lettered by name.
+                let event = erp_event(&msg).unwrap_or_else(|| {
+                    Err(ErpAdapterError::permanent(format!(
+                        "no ERP event for outbox message type {}",
+                        msg.message_type
+                    )))
+                });
 
                 let delivery = match event {
                     Ok(event) => {
@@ -451,6 +448,7 @@ where
                 match delivery {
                     Ok(outcome) => {
                         if let Err(e) = self.store.acknowledge(msg.message_id).await {
+                            store_refused = true;
                             warn!(
                                 message_id = %msg.message_id,
                                 error = %e,
@@ -475,6 +473,7 @@ where
                                 "OutboxErpWorker: max delivery attempts reached; dead-lettering",
                             );
                             if !self.dead_letter(&msg, &e.to_string()).await {
+                                store_refused = true;
                                 continue;
                             }
                             // The acknowledge is what actually removes the
@@ -489,6 +488,7 @@ where
                             // deduplicate. Nothing above can act on this, so it
                             // is logged loudly enough to be found.
                             if let Err(ack) = self.store.acknowledge(msg.message_id).await {
+                                store_refused = true;
                                 tracing::error!(
                                     message_id   = %msg.message_id,
                                     message_type = %msg.message_type,
@@ -517,6 +517,7 @@ where
                                 "OutboxErpWorker: transient ERP error; rescheduling",
                             );
                             if let Err(re) = self.store.reschedule(msg.message_id, retry_at).await {
+                                store_refused = true;
                                 warn!(
                                     message_id = %msg.message_id,
                                     error = %re,
@@ -537,6 +538,7 @@ where
                         // crashing would lose the audit record entirely, whereas
                         // this way the worst case is a duplicate one.
                         if !self.dead_letter(&msg, &e.to_string()).await {
+                            store_refused = true;
                             continue;
                         }
                         // Same reasoning as the exhausted-budget branch above:
@@ -545,6 +547,7 @@ where
                         // refused it permanently and appending a dead-letter
                         // record each time.
                         if let Err(ack) = self.store.acknowledge(msg.message_id).await {
+                            store_refused = true;
                             tracing::error!(
                                 message_id   = %msg.message_id,
                                 message_type = %msg.message_type,
@@ -559,8 +562,8 @@ where
                 }
             }
 
-            // Nothing in this batch was ours — sleep before polling again.
-            if !handled_any
+            // What the store refused is still due; do not spin on it.
+            if store_refused
                 && !mako_engine::builder::sleep_or_cancel(
                     self.poll_interval,
                     self.shutdown.as_ref(),
@@ -590,25 +593,6 @@ struct ProcessDeliveredData {
 
 impl mako_service::cloudevent::EventPayload for ProcessDeliveredData {
     const TYPE: &'static str = mako_events::mako::PROCESS_DELIVERED;
-}
-
-/// E_0233 decision received by the gMSB while the LF/NB notices remain due.
-#[derive(serde::Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ProcessAnsweredData {
-    pid: u32,
-    melo_id: String,
-    empfaengerrolle: String,
-    own_role: String,
-    partner_mp_id: String,
-    answer_context: String,
-    sparte: String,
-    antwortcode: String,
-    codeliste: String,
-}
-
-impl mako_service::cloudevent::EventPayload for ProcessAnsweredData {
-    const TYPE: &'static str = mako_events::mako::PROCESS_ANSWERED;
 }
 
 /// Validate and map an ERP outbox notice. Other delivery channels return `None`.
@@ -656,6 +640,10 @@ pub fn erp_event(
         (pid, msg.workflow_name.as_ref()),
         (55238, "emob-anmeldung") | (55240, "emob-zuordnungsende") | (55242, "emob-abmeldung")
     );
+    let sperrung_nb = matches!(
+        msg.workflow_name.as_ref(),
+        mako_gpke::SPERRUNG_WORKFLOW_NAME | mako_geli_gas::GELI_GAS_SPERRUNG_NB_WORKFLOW_NAME
+    );
     let occurred_at = match msg.occurred_at {
         Some(received) => received,
         None if event_type == ErpEventType::ProcessDelivered => {
@@ -694,7 +682,8 @@ pub fn erp_event(
                     pid,
                     mako_wim::ersteinbau::VORABINFORMATION_PID
                         | mako_gpke::sperrung_msb::ANFRAGE_PID
-                ))
+                )
+                || sperrung_nb)
             && msg.payload["answer_context"] == "owed" =>
         {
             return Some(Err(ErpAdapterError::payload(
@@ -806,6 +795,26 @@ pub fn erp_event(
         data.remove("order_reference");
         data.insert("market_reference".into(), serde_json::json!(reference));
     }
+    if sperrung_nb
+        && matches!(
+            event_type,
+            ErpEventType::ProcessInitiated
+                | ErpEventType::ProcessAnswered
+                | ErpEventType::ProcessCompleted
+        )
+        && let Err(error) = address_received_order(&mut payload, pid)
+    {
+        return Some(Err(error));
+    }
+    if mako_wim::technik_aenderung::RECEIVE_ORDERS_PIDS.contains(&pid)
+        && matches!(
+            event_type,
+            ErpEventType::ProcessAnswered | ErpEventType::ProcessCompleted
+        )
+        && let Err(error) = address_field_order(&mut payload, pid)
+    {
+        return Some(Err(error));
+    }
     if event_type == ErpEventType::ProcessCompleted
         && pid == 55_691
         && let Some(origin) = payload["paket"]["origin"].as_object_mut()
@@ -824,16 +833,6 @@ pub fn erp_event(
             mako_events::mako::PROCESS_DELIVERED,
         ));
     }
-    if event_type == ErpEventType::ProcessAnswered {
-        let data = match serde_json::from_value::<ProcessAnsweredData>(payload) {
-            Ok(data) => data,
-            Err(error) => return Some(Err(ErpAdapterError::payload(error.to_string()))),
-        };
-        payload = serde_json::to_value(data).expect("ProcessAnsweredData contains JSON scalars");
-        payload_schema = Some(mako_service::cloudevent::schema_url(
-            mako_events::mako::PROCESS_ANSWERED,
-        ));
-    }
     Some(Ok(ErpEvent {
         payload,
         idempotency_key: msg.message_id.to_string(),
@@ -849,6 +848,56 @@ pub fn erp_event(
         trace_context: msg.trace_context.clone(),
         akteur: msg.akteur,
     }))
+}
+
+/// The LF's Sperr- or Entsperrauftrag, addressed the way every notice about it
+/// addresses it — the Stornierung 39000 included, whose own number the notice
+/// does not carry.
+fn address_received_order(
+    payload: &mut serde_json::Value,
+    pid: u32,
+) -> Result<(), ErpAdapterError> {
+    let order_pid = payload["order_pid"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(pid);
+    let reference = crate::orchestrator::market_reference::order(
+        mako_service::market_reference::Direction::Inbound,
+        (payload["partner_mp_id"].as_str().unwrap_or_default(), "LF"),
+        (payload["own_mp_id"].as_str().unwrap_or_default(), "NB"),
+        payload["order_reference"].as_str().unwrap_or_default(),
+        order_pid,
+    );
+    let (true, Some(data)) = (reference.is_valid(), payload.as_object_mut()) else {
+        return Err(ErpAdapterError::payload(
+            "incomplete Sperrauftrag reference",
+        ));
+    };
+    data.remove("order_reference");
+    data.remove("order_pid");
+    data.insert("market_reference".into(), serde_json::json!(reference));
+    Ok(())
+}
+
+/// The Auftrag Änderung der Technik, addressed once the MSB has stated the
+/// Marktrolle its sender ordered in.
+fn address_field_order(payload: &mut serde_json::Value, pid: u32) -> Result<(), ErpAdapterError> {
+    let reference = crate::orchestrator::market_reference::order(
+        mako_service::market_reference::Direction::Inbound,
+        (
+            payload["partner_mp_id"].as_str().unwrap_or_default(),
+            payload["besteller"].as_str().unwrap_or_default(),
+        ),
+        (payload["own_mp_id"].as_str().unwrap_or_default(), "MSB"),
+        payload["document_number"].as_str().unwrap_or_default(),
+        pid,
+    );
+    let (true, Some(data)) = (reference.is_valid(), payload.as_object_mut()) else {
+        return Err(ErpAdapterError::payload("incomplete 17011 reference"));
+    };
+    data.remove("besteller");
+    data.insert("market_reference".into(), serde_json::json!(reference));
+    Ok(())
 }
 
 fn announcement_reference(
@@ -1022,14 +1071,12 @@ mod tests {
     #[test]
     fn process_schemas_match_the_emitted_data() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("events");
-        let schema = mako_service::cloudevent::event_schema::<super::ProcessAnsweredData>();
         let delivery = mako_service::cloudevent::event_schema::<super::ProcessDeliveredData>();
         let mut contracts = super::records::schemas();
         contracts.push(mako_service::cloudevent::event_schema::<
             crate::orchestrator::netzzugang::GridAccessSubmission,
         >());
         contracts.extend([
-            schema,
             delivery,
             mako_service::cloudevent::event_schema::<crate::transport::as4_sender::EdifactOutbound>(
             ),
@@ -1497,6 +1544,85 @@ mod terminal_outcome_tests {
             .unwrap();
         assert!(store.pending_now(1).await.unwrap().is_empty());
         assert_eq!(counts(), [accepted, rejected + 1]);
+    }
+
+    /// The ERP worker reads its own messages behind any backlog of market
+    /// messages, and an `ERP_…` type it cannot map is dead-lettered: no other
+    /// worker claims it, so it would stay pending for good.
+    #[tokio::test]
+    async fn the_erp_worker_reaches_its_messages_behind_a_market_backlog() {
+        use mako_engine::{
+            erp::{ErpAdapter, ErpAdapterError, ErpEvent},
+            ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId},
+            outbox::{OutboxMessage, OutboxStore as _},
+            store_slatedb::SlateDbStore,
+        };
+        use std::time::Duration;
+        use tokio_util::sync::CancellationToken;
+
+        struct StopOnDelivery(CancellationToken);
+        impl ErpAdapter for StopOnDelivery {
+            async fn notify(&self, _event: ErpEvent) -> Result<(), ErpAdapterError> {
+                self.0.cancel();
+                Ok(())
+            }
+        }
+
+        let store = SlateDbStore::open_in_memory().await.unwrap();
+        let tenant = TenantId::new();
+        let message = |message_type: &str, payload| {
+            OutboxMessage::new(
+                StreamId::new("test/erp"),
+                ProcessId::new(),
+                tenant,
+                CorrelationId::new(),
+                ConversationId::new(),
+                EventId::new(),
+                message_type,
+                "",
+                payload,
+            )
+        };
+        for _ in 0..5 {
+            store
+                .enqueue(&[message("UTILMD", serde_json::json!({}))])
+                .await
+                .unwrap();
+        }
+        store
+            .enqueue(&[message("ERP_NoSuchEvent", serde_json::json!({}))])
+            .await
+            .unwrap();
+        store
+            .enqueue(&[message(
+                "ProcessCompleted",
+                serde_json::json!({"pid":31003,"invoice_ref":"RE1","workflow":"wim-invoic","outcome":"accepted"}),
+            )])
+            .await
+            .unwrap();
+        let shutdown = CancellationToken::new();
+        // A batch of one: five foreign messages would fill it five times over.
+        let worker = super::OutboxErpWorker::new(
+            store.clone(),
+            StopOnDelivery(shutdown.clone()),
+            1,
+            Duration::from_millis(1),
+        )
+        .with_dead_letter_sink(std::sync::Arc::new(store.as_dead_letter_sink(tenant)))
+        .with_shutdown(shutdown);
+        tokio::time::timeout(Duration::from_secs(5), worker.run())
+            .await
+            .expect("the delivery is reached");
+        let left = store.pending_now(100).await.unwrap();
+        assert_eq!(
+            left.iter()
+                .filter(|m| m.message_type.as_ref() == "UTILMD")
+                .count(),
+            5,
+            "market messages are the transport worker's"
+        );
+        assert!(!left.iter().any(|m| m.message_type.starts_with("ERP_")));
+        assert_eq!(store.list_dead_letters(10).await.unwrap().len(), 1);
     }
 
     /// A lapse on a process that keeps running is no completion: the

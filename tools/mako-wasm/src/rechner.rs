@@ -6,7 +6,8 @@
 use eeg_billing::ErzeugungsArt;
 use grid_billing::msbg::{
     Entgeltschuldner, MessstellenKategorie, PflichtEinstufung, Preisobergrenze,
-    STEUEREINRICHTUNG_OBERGRENZE_EUR_PER_JAHR, preisobergrenze_eur_per_jahr,
+    STEUEREINRICHTUNG_OBERGRENZE_EUR_PER_JAHR, pflichteinbau_ueber_kw,
+    preisobergrenze_eur_per_jahr,
 };
 use grid_billing::umlagen::{self, Letztverbrauchergruppe};
 use rust_decimal::Decimal;
@@ -29,6 +30,9 @@ fn betrag(p: Preisobergrenze) -> Value {
 
 /// `pog`: what an intelligentes Messsystem may cost per year (§ 30 MsbG),
 /// split between the Netzbetreiber and the Letztverbraucher.
+///
+/// Facts that meet no § 29 Abs. 1 criterion on `stichtag` are answered with the
+/// § 30 Abs. 3 cap and `unter_pflicht`, so the page holds no threshold itself.
 pub(crate) fn pog(
     verbrauch_kwh: Option<Decimal>,
     leistung_kw: Option<Decimal>,
@@ -39,7 +43,10 @@ pub(crate) fn pog(
     let Some(tag) = datum(stichtag) else {
         return refused("datum_ungueltig", "Das Datum ist kein Kalenderdatum.");
     };
-    let (kategorie, band) = if optional {
+    let unter_pflicht = verbrauch_kwh.unwrap_or_default() <= Decimal::from(6000u16)
+        && leistung_kw.unwrap_or_default() <= pflichteinbau_ueber_kw(tag)
+        && !sect14a;
+    let (kategorie, band) = if optional || unter_pflicht {
         (MessstellenKategorie::OptionalerEinbau, None)
     } else {
         let e = PflichtEinstufung {
@@ -47,10 +54,11 @@ pub(crate) fn pog(
             installierte_leistung_kw: leistung_kw,
             steuerbare_verbrauchseinrichtung: sect14a,
         };
-        (MessstellenKategorie::Pflichteinbau(e), Some(e.band()))
+        (MessstellenKategorie::Pflichteinbau(e), Some(e.band(tag)))
     };
     json!({ "ok": {
         "band": band.map(|b| format!("{b:?}")),
+        "unter_pflicht": unter_pflicht,
         "letztverbraucher": betrag(preisobergrenze_eur_per_jahr(kategorie, Entgeltschuldner::Letztverbraucher, tag)),
         "netzbetreiber": betrag(preisobergrenze_eur_per_jahr(kategorie, Entgeltschuldner::Netzbetreiber, tag)),
         "steuereinrichtung_eur": STEUEREINRICHTUNG_OBERGRENZE_EUR_PER_JAHR.to_string(),

@@ -48,7 +48,7 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 --     knows or decides carries `tenant`: `versorgungsstatus`, `bilanzierungen`,
 --     `lf_zuordnung`, `melo_msb_zuordnungen`, `nelo`, `tranche`, the devices
 --     and the ESA tables. Two exceptions with reasons of their own — the
---     plumbing (`processed_events`, `process_correlation`) is per-deployment by
+--     plumbing (`processed_events`) is per-deployment by
 --     construction, and `zaehler_saisons` is scoped through its
 --     `zaehler_register` parent.
 --
@@ -872,19 +872,7 @@ CREATE TABLE preisblaetter_hardware (
 CREATE INDEX preisblaetter_hw_msb ON preisblaetter_hardware (msb_mp_id, valid_from DESC NULLS LAST);
 CREATE INDEX preisblaetter_hw_gin ON preisblaetter_hardware USING GIN (data jsonb_path_ops);
 
--- ── PRICAT version history + dispatch log ─────────────────────────────────────
---
--- pricat_versions: versioned history of PreisblattNetznutzung per NB.
---   Populated by PUT /api/v1/preisblaetter/{nb_mp_id}.
---   Replaces single-row preisblaetter as the primary versioned source;
---   preisblaetter remains for point-in-time reads (invoicd, MCP server).
---
--- pricat_dispatch_log: one row per NB × LF pair per version — audit trail of
---   every PRICAT 27003 outbound dispatch.
---
--- Registering a supplier queues the tenant's latest outstanding sheet for each NB.
-
--- ── PRICAT 27003 dispatch ledger ──────────────────────────────────────────────
+-- ── PRICAT version history ───────────────────────────────────────────────────
 --
 -- `pricat_versions` is not a second copy of `preisblaetter`. The two answer
 -- different questions and carry different constraints:
@@ -894,22 +882,19 @@ CREATE INDEX preisblaetter_hw_gin ON preisblaetter_hardware USING GIN (data json
 --                      EXCLUDE … USING gist no-overlap constraint. A correction
 --                      replaces the row.
 --
---   pricat_versions  — "which document did we transmit to the LFs, and when?"
---                      An audit trail. Deliberately has NO no-overlap
---                      constraint: a superseded version stays queryable,
---                      because a PRICAT sent last quarter remains a fact after
---                      the price sheet behind it is corrected. `data` is a
---                      snapshot taken at dispatch time for exactly that reason —
---                      pointing at the live sheet instead would let a later
---                      correction retroactively rewrite what was sent.
+--   pricat_versions  — "which sheets did we publish, and when?"
+--                      History. Deliberately has NO no-overlap constraint: a
+--                      superseded version stays queryable after the price
+--                      sheet behind it is corrected, which is why `data` is a
+--                      snapshot and not a pointer at the live sheet.
 --
 -- Both are written in the same transaction as the `de.mako.markt.pricat.published`
 -- outbox row (handlers/preisblatt.rs), so the sheet, the snapshot and the
--- dispatch trigger cannot diverge.
+-- event cannot diverge.
 --
--- Only the NNE sheet feeds this ledger. PRICAT 27003 is the NB→LF Preisblatt
--- Netznutzung transmission; `preisblaetter_messung` (MSB) and
--- `preisblaetter_konzessionsabgabe` have no PRICAT of their own.
+-- Only the NNE sheet is versioned here: PRICAT 27003 is the NB's Preisblatt.
+-- `preisblaetter_messung` (MSB) and `preisblaetter_konzessionsabgabe` have no
+-- PRICAT of their own.
 CREATE TABLE pricat_versions (
     id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     nb_mp_id              TEXT        NOT NULL,
@@ -920,66 +905,12 @@ CREATE TABLE pricat_versions (
     bo4e_version        TEXT        NOT NULL DEFAULT '202607.1.0',
     source              TEXT        NOT NULL DEFAULT 'api'
                         CHECK (source IN ('api', 'mako')),
-    dispatch_queued_at  TIMESTAMPTZ,
-    dispatch_done_at    TIMESTAMPTZ,
-    dispatch_error      TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE UNIQUE INDEX pricat_versions_nb_tenant_from
     ON pricat_versions (nb_mp_id, tenant, valid_from);
-CREATE INDEX pricat_versions_undispatched
-    ON pricat_versions (tenant, nb_mp_id, valid_from DESC)
-    WHERE dispatch_done_at IS NULL;
-
-CREATE TABLE pricat_dispatch_log (
-    id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    pricat_version_id   UUID        NOT NULL REFERENCES pricat_versions (id) ON DELETE CASCADE,
-    nb_mp_id              TEXT        NOT NULL,
-    lf_mp_id              TEXT        NOT NULL,
-    tenant              TEXT        NOT NULL,
-    process_id          UUID,
-    dispatched_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    outcome             TEXT        NOT NULL DEFAULT 'ok'
-                        CHECK (outcome IN ('ok', 'error')),
-    error_detail        TEXT
-);
-
-CREATE INDEX pricat_dispatch_log_version
-    ON pricat_dispatch_log (pricat_version_id);
-CREATE INDEX pricat_dispatch_log_lf
-    ON pricat_dispatch_log (tenant, lf_mp_id, dispatched_at DESC);
-
--- ── Process correlation index ──────────────────────────────────────────────────
-
-CREATE TABLE process_correlation (
-    process_id       UUID        PRIMARY KEY,       -- makod WorkflowId
-    workflow_name    TEXT,                          -- e.g. "gpke-supplier-change"
-    pid              INTEGER,                       -- BDEW Prüfidentifikator
-    malo_id          TEXT,
-    melo_id          TEXT,
-    contract_id      TEXT,
-    erp_contract_id  TEXT,
-    erp_order_id     TEXT,
-    edifact_conv_id  UUID,                          -- from makoconvid CE extension
-    marktrolle       TEXT,                          -- canonical role (NB, LF, MSB, UNB, …)
-    format_version   TEXT,                          -- e.g. "FV2026-10-01"
-    status           TEXT        NOT NULL CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED')),
-    initiated_at     TIMESTAMPTZ NOT NULL,
-    completed_at     TIMESTAMPTZ
-);
-
-CREATE INDEX process_correlation_erp_order_id
-    ON process_correlation (erp_order_id);
-CREATE INDEX process_correlation_malo_id_status
-    ON process_correlation (malo_id, status);
-CREATE INDEX process_correlation_edifact_conv_id
-    ON process_correlation (edifact_conv_id);
-CREATE INDEX process_correlation_running
-    ON process_correlation (malo_id, initiated_at)
-    WHERE status = 'RUNNING';
-
 -- ── Trading partners ──────────────────────────────────────────────────────────
 
 CREATE TABLE partners (
@@ -1087,16 +1018,13 @@ CREATE INDEX versorgungsstatus_history_at
 CREATE INDEX versorgungsstatus_history_version
     ON versorgungsstatus_history (malo_id, tenant, version);
 
--- ── Netz-Element-Lokation (NeLo) — Redispatch 2.0 ────────────────────────────
+-- ── Netzlokation (NeLo) ──────────────────────────────────────────────────────
 --
--- Stores network element locations used in BDEW Redispatch 2.0 processes.
--- NeLo-ID: 16-char EIC code (ENTSO-E) or 13-digit BDEW
--- Codenummer.  One row per (nelo_id, tenant).
---
--- Source: BDEW Redispatch 2.0 Implementierungsleitfaden v2.x.
+-- Where energy crosses the grid boundary, under the NeLo-ID its NB assigns.
+-- One row per (nelo_id, tenant).
 
 CREATE TABLE nelo (
-    nelo_id      TEXT        NOT NULL,                        -- EIC or BDEW Codenummer
+    nelo_id      TEXT        NOT NULL,                        -- NeLo-ID
     tenant       TEXT        NOT NULL,
     name         TEXT,                                        -- human-readable Bezeichnung
     sparte       TEXT        NOT NULL CHECK (sparte IN ('STROM', 'GAS')),
@@ -1983,47 +1911,58 @@ CREATE INDEX msb_rv_status
 COMMENT ON TABLE msb_rahmenvertraege IS
     'MSB framework contracts NB <-> MSB per Sparte (§ 9 Abs. 1 Nr. 3 MsbG; Gas: GeLi Gas 3.0 Tenor 13-15, KoV XV Anlage 8), read by the NB''s check of an Anmeldung MSB.';
 
--- ── MaBiS-Zählpunkt assignments ──────────────────────────────────────────────
+-- ── MaBiS-Zählpunkt activations ───────────────────────────────────────────────
 --
--- Which MaBiS-Zählpunkt a Bilanzierungsgebiet's Summenzeitreihen are filed
--- under. MSCONS Summenzeitreihen (13003/13023) carry the Meldepunkt as SG6
--- LOC+172 and the Bilanzierungsgebiet as LOC+107 — different identifiers with
--- different meanings, both free text at the MIG level. A wrong Meldepunkt
--- therefore produces a message that parses and validates and is, to the BIKO,
--- indistinguishable from a correct one.
+-- Which MaBiS-Zählpunkt a BK-SZR (Kategorie A) is filed under, per
+-- Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp: every combination of
+-- Stammdaten has its own Zählpunkt (BK6-24-174 Anlage 3 Kap. 3.6, S. 16), and
+-- the MSCONS 13003 carries nothing else that says which series it is
+-- (MSCONS AHB 3.2 Kap. 8.3.1, SG6 LOC+172). A series under another
+-- combination's Zählpunkt parses, validates and settles the wrong Bilanzkreis.
 --
--- Master data rather than service configuration so that a territory with no
--- assignment fails its submission loudly instead of silently substituting the
--- Bilanzierungsgebiet EIC. Read by `netzbilanzd` before every submission.
---
--- BNetzA BK6-24-174 Anlage 3 (MaBiS); MSCONS AHB 3.2 SG6.
+-- One row per activation, so a Zählpunkt deactivated and activated again keeps
+-- the months of both. Read by `netzbilanzd` before every filing.
 
 CREATE TABLE mabis_zaehlpunkte (
-    bilanzierungsgebiet  TEXT        NOT NULL,   -- EIC, 16 chars (LOC+107)
     tenant               TEXT        NOT NULL,
-    mabis_zp_id          TEXT        NOT NULL    -- Meldepunkt (LOC+172)
-                         CHECK (length(trim(mabis_zp_id)) > 0),
-    -- No `sparte`: MaBiS is the Marktregeln für die Durchführung der
-    -- Bilanzkreisabrechnung **Strom**. Gas balancing runs under GaBi Gas, which
-    -- has no MaBiS-Zählpunkt at all, so a row with sparte = 'GAS' described
-    -- something that does not exist and invited an operator to record one.
+    bilanzierungsgebiet  TEXT        NOT NULL,   -- Y-type EIC
+    bilanzkreis          TEXT        NOT NULL,   -- EIC
+    -- `mako_mabis::MaloZeitreihentyp`, pinned by `schema_enum_guard`.
+    zeitreihentyp        TEXT        NOT NULL
+                         CHECK (zeitreihentyp IN ('LGS', 'SLS', 'TLS', 'EGS', 'SES', 'TES')),
+    -- A Zählpunktbezeichnung is 33 characters and an EIC 16, so the length
+    -- keeps a Bilanzierungsgebiet or Bilanzkreis out of LOC+172.
+    mabis_zp_id          TEXT        NOT NULL
+                         CONSTRAINT mabis_zp_ist_zaehlpunktbezeichnung
+                         CHECK (length(trim(mabis_zp_id)) = 33),
+    -- Half-open [aktiviert_ab, deaktiviert_ab). Activation and deactivation
+    -- happen on the first of a month only (Kap. 3.7, S. 17).
+    aktiviert_ab         DATE        NOT NULL
+                         CONSTRAINT mabis_zp_aktiviert_zum_monatsersten
+                         CHECK (EXTRACT(DAY FROM aktiviert_ab) = 1),
+    deaktiviert_ab       DATE
+                         CONSTRAINT mabis_zp_deaktiviert_zum_monatsersten
+                         CHECK (EXTRACT(DAY FROM deaktiviert_ab) = 1),
     source               TEXT        NOT NULL DEFAULT 'manual',
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
 
-    PRIMARY KEY (bilanzierungsgebiet, tenant),
+    PRIMARY KEY (tenant, bilanzierungsgebiet, bilanzkreis, zeitreihentyp, aktiviert_ab),
 
-    -- The Meldepunkt must never be the territory code it belongs to. That
-    -- substitution is the exact defect this table exists to prevent, and it is
-    -- invisible once the message is on the wire.
-    CONSTRAINT mabis_zp_not_the_gebiet CHECK (mabis_zp_id <> bilanzierungsgebiet),
-
-    -- …and it must not be *any* territory code. A Bilanzierungsgebiet EIC is 16
-    -- characters, a Zählpunktbezeichnung 33, so the length alone separates them.
-    -- Without this, territory A's EIC stored as territory B's Meldepunkt passes
-    -- the inequality above and reads as valid master data until a submission run
-    -- refuses it — long after the assignment was made.
-    CONSTRAINT mabis_zp_ist_zaehlpunktbezeichnung
-        CHECK (length(trim(mabis_zp_id)) = 33)
+    CONSTRAINT mabis_zp_window CHECK (deaktiviert_ab > aktiviert_ab),
+    -- One Zählpunkt answers for a combination in a month.
+    CONSTRAINT mabis_zp_no_overlap EXCLUDE USING gist (
+        tenant              WITH =,
+        bilanzierungsgebiet WITH =,
+        bilanzkreis         WITH =,
+        zeitreihentyp       WITH =,
+        daterange(aktiviert_ab, deaktiviert_ab, '[)') WITH &&
+    ),
+    -- One Zählpunkt stands for one combination, at any time.
+    CONSTRAINT mabis_zp_one_combination EXCLUDE USING gist (
+        tenant      WITH =,
+        mabis_zp_id WITH =,
+        (bilanzierungsgebiet || '|' || bilanzkreis || '|' || zeitreihentyp) WITH <>
+    )
 );
 
 -- ── Zuordnungsermächtigungen (UTILMD 55071 / 55072) ──────────────────────────
@@ -2083,3 +2022,50 @@ CREATE TABLE formula_obligations (
     FOREIGN KEY (tenant, origin_id) REFERENCES formula_origins(tenant, origin_id),
     FOREIGN KEY (tenant, revision_id) REFERENCES formula_revisions(tenant, revision_id)
 );
+
+-- § 17d EnWG, §§ 8 and 8b EEG: the Netzanschlussbegehren a Netzbetreiber
+-- received, and every answer it owes on one.
+CREATE TABLE netzanschlussbegehren (
+    id                            UUID        PRIMARY KEY,
+    tenant                        TEXT        NOT NULL,
+    nb_mp_id                      TEXT        NOT NULL,
+    -- The portal's or the operator's own reference — no PII.
+    referenz                      TEXT        NOT NULL,
+    anlagenart                    TEXT        NOT NULL
+        CHECK (anlagenart IN ('solar', 'ee_sonstige', 'kwk', 'speicher', 'verbrauch')),
+    leistung_gesamt_kw            NUMERIC     NOT NULL CHECK (leistung_gesamt_kw > 0),
+    bestehender_anschluss         BOOLEAN     NOT NULL,
+    kapazitaet_ausreichend        BOOLEAN,
+    anschluss_klasse              TEXT        NOT NULL
+        CHECK (anschluss_klasse IN ('kleine_anlage', 'solar_bis_100_kw', 'anlage', 'ohne_eeg')),
+    eingang_am                    DATE        NOT NULL,
+    unterlagen_fehlen_seit        DATE,
+    informationen_vollstaendig_am DATE,
+    netzdaten_verlangt_am         DATE,
+    verknuepfungspunkt_am         DATE,
+    zurueckgezogen_am             DATE,
+    created_at                    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (tenant, nb_mp_id, referenz)
+);
+
+CREATE TABLE netzanschluss_pflichten (
+    begehren_id     UUID    NOT NULL REFERENCES netzanschlussbegehren(id) ON DELETE CASCADE,
+    pflicht         TEXT    NOT NULL
+        CHECK (pflicht IN ('eingangsbestaetigung', 'nachforderung', 'zeitplan',
+                           'statusinformation', 'ergebnis', 'einspeiseort')),
+    -- Counts the repeated Statusinformationen.
+    lfd_nr          INTEGER NOT NULL,
+    faelligkeit     TEXT    NOT NULL
+        CHECK (faelligkeit IN ('am', 'unverzueglich', 'wartet_auf_informationen', 'ohne_frist')),
+    faellig_am      DATE,
+    uebermittelt_am DATE,
+    dokument        TEXT,
+    -- The last announcement the sweep made; whether an answer is late is
+    -- computed from the dates.
+    gemeldet        TEXT    CHECK (gemeldet IN ('faellig_bald', 'versaeumt')),
+    PRIMARY KEY (begehren_id, pflicht, lfd_nr),
+    CHECK ((faelligkeit = 'am') = (faellig_am IS NOT NULL)),
+    CHECK ((uebermittelt_am IS NULL) = (dokument IS NULL))
+);
+CREATE INDEX netzanschluss_pflichten_offen
+    ON netzanschluss_pflichten (faellig_am) WHERE uebermittelt_am IS NULL;

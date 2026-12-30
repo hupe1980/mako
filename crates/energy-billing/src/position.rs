@@ -668,9 +668,16 @@ pub(crate) const CO2KOSTAUFG_PREISBESTANDTEIL_TAG: &str = "co2kostaufg_preisbest
 /// ([`state_co2kostaufg_umsatzsteuer`]).
 ///
 /// Nr. 6 is conditional on the building being a vermietetes Wohngebäude with a
-/// § 43 GEG Heizungsanlage. That is a fact about the Vermieter's building, not
+/// § 43 Abs. 1 GModG Heizungsanlage. That is a fact about the Vermieter's building, not
 /// about the supply, and no party to a Liefervertrag reports it here — so it is
 /// not emitted and the Vermieter's own Abrechnung carries it.
+///
+/// `ets_anteil_pct` is the share of a Wärmelieferung from plants in the EU ETS 1
+/// and zero for a fuel supply. § 3 Abs. 4 Nr. 4 b prices it at the auction
+/// average of the calendar year before the invoice is issued. The share is one
+/// of the **heat**, and the network has one Emissionsfaktor (Nr. 3), so it
+/// divides the emissions as it divides the heat. Each priced part has its own
+/// price and Preisbestandteil line.
 ///
 /// `emissionsfaktor_kg_per_kwh` is the ordinance's Standardwert (§ 3 Abs. 2
 /// permits no other), and the emissions follow from it and the billed quantity
@@ -684,19 +691,32 @@ pub(crate) const CO2KOSTAUFG_PREISBESTANDTEIL_TAG: &str = "co2kostaufg_preisbest
 /// price (from 2027 until the UBA publication is recorded), or when the period
 /// runs from one year into another whose price differs — the price is the one
 /// at the time of delivery, so no single figure is correct for such a period.
+/// Also when `ets_anteil_pct` is outside 0–100, and when an EU ETS 1 share
+/// meets no issue date or a year of issue without a published average.
 pub(crate) fn co2kostaufg_disclosures(
     menge_kwh: Decimal,
     unit: &'static str,
     emissionsfaktor_kg_per_kwh: Decimal,
+    ets_anteil_pct: Decimal,
     tag: &'static str,
     ctx: &crate::BillingContext,
 ) -> Result<Vec<BillingPosition>, crate::EngineError> {
-    let (preis_eur_per_t, preis_quelle) = co2kostaufg_preis_fuer(ctx)?;
+    if !(Decimal::ZERO..=dec!(100)).contains(&ets_anteil_pct) {
+        return Err(crate::EngineError::RateRefused(
+            crate::rates::RateRefusal::new(
+                "CO2KostAufG",
+                ctx.period_from().year(),
+                format!("waerme_ets_anteil_pct {ets_anteil_pct} liegt nicht zwischen 0 und 100"),
+            ),
+        ));
+    }
     let emissionen_kg =
         HalfAwayFromZero.round(exact_line_amount(menge_kwh, emissionsfaktor_kg_per_kwh)?, 2);
-    let emissionen_t = (emissionen_kg / dec!(1000)).normalize();
-    let bestandteil_netto_eur =
-        HalfAwayFromZero.round(exact_line_amount(emissionen_t, preis_eur_per_t)?, 2);
+    // The rest is the difference, so the two parts add up to Nr. 1 exactly.
+    let ets_kg = HalfAwayFromZero.round(
+        exact_line_amount(emissionen_kg, ets_anteil_pct / dec!(100))?,
+        2,
+    );
     let info = |description: String, legal: &str| BillingPosition {
         description,
         legal_basis: Some(legal.to_owned()),
@@ -709,34 +729,66 @@ pub(crate) fn co2kostaufg_disclosures(
         applicable_tax_rate: None,
         trace: PositionTrace::default(),
     };
-    let mut bestandteil = info(
-        format!(
-            "Preisbestandteil CO₂-Kosten: {emissionen_t} t CO₂ × {preis_eur_per_t} EUR/t \
-             = {bestandteil_netto_eur} EUR netto"
-        ),
-        "CO2KostAufG § 3 Abs. 1 Nr. 2, Abs. 3",
-    );
-    bestandteil
-        .tags
-        .push(CO2KOSTAUFG_PREISBESTANDTEIL_TAG.to_owned());
-    // The figures the engine needs to add the Umsatzsteuer, carried as data
-    // rather than re-parsed from the text.
-    bestandteil.trace = PositionTrace::commodity(
-        emissionen_t,
-        "t CO₂",
-        preis_eur_per_t,
-        "CO2KostAufG § 3 Abs. 3",
-    )?;
-    Ok(vec![
-        info(
-            format!("Brennstoffemissionen der Lieferung: {emissionen_kg} kg CO₂"),
-            "CO2KostAufG § 3 Abs. 1 Nr. 1",
-        ),
-        info(
-            format!("Maßgeblicher CO₂-Preis: {preis_eur_per_t} EUR/t CO₂"),
+    let mut positions = vec![info(
+        format!("Brennstoffemissionen der Lieferung: {emissionen_kg} kg CO₂"),
+        "CO2KostAufG § 3 Abs. 1 Nr. 1",
+    )];
+    let mut bewerten = |teil_kg: Decimal,
+                        anteil: &str,
+                        (preis_eur_per_t, preis_quelle): (Decimal, String),
+                        basis: &'static str|
+     -> Result<(), crate::EngineError> {
+        let teil_t = (teil_kg / dec!(1000)).normalize();
+        let netto_eur = HalfAwayFromZero.round(exact_line_amount(teil_t, preis_eur_per_t)?, 2);
+        positions.push(info(
+            format!("Maßgeblicher CO₂-Preis{anteil}: {preis_eur_per_t} EUR/t CO₂"),
             &preis_quelle,
-        ),
-        bestandteil,
+        ));
+        let mut bestandteil = info(
+            format!(
+                "Preisbestandteil CO₂-Kosten{anteil}: {teil_t} t CO₂ × {preis_eur_per_t} EUR/t \
+                 = {netto_eur} EUR netto"
+            ),
+            basis,
+        );
+        bestandteil
+            .tags
+            .push(CO2KOSTAUFG_PREISBESTANDTEIL_TAG.to_owned());
+        // The figures the engine needs to add the Umsatzsteuer, carried as data
+        // rather than re-parsed from the text.
+        bestandteil.trace =
+            PositionTrace::commodity(teil_t, "t CO₂", preis_eur_per_t, "CO2KostAufG § 3 Abs. 3")?;
+        positions.push(bestandteil);
+        Ok(())
+    };
+    if ets_anteil_pct < dec!(100) {
+        let anteil = if ets_anteil_pct.is_zero() {
+            String::new()
+        } else {
+            format!(
+                " (übrige Wärme, {} %)",
+                (dec!(100) - ets_anteil_pct).normalize()
+            )
+        };
+        bewerten(
+            emissionen_kg - ets_kg,
+            &anteil,
+            co2kostaufg_preis_fuer(ctx)?,
+            "CO2KostAufG § 3 Abs. 1 Nr. 2, Abs. 3",
+        )?;
+    }
+    if !ets_anteil_pct.is_zero() {
+        bewerten(
+            ets_kg,
+            &format!(
+                " (Wärme aus EU-ETS-Anlagen, {} %)",
+                ets_anteil_pct.normalize()
+            ),
+            co2kostaufg_ets_preis_fuer(ctx)?,
+            "CO2KostAufG § 3 Abs. 1 Nr. 2, Abs. 3, Abs. 4 Nr. 4 b",
+        )?;
+    }
+    positions.extend([
         info(
             format!("Heizwertbezogener Emissionsfaktor: {emissionsfaktor_kg_per_kwh} kg CO₂/kWh"),
             "CO2KostAufG § 3 Abs. 1 Nr. 3",
@@ -751,7 +803,43 @@ pub(crate) fn co2kostaufg_disclosures(
                 .to_owned(),
             "CO2KostAufG § 3 Abs. 1 Nr. 5",
         ),
-    ])
+    ]);
+    Ok(positions)
+}
+
+/// The § 3 Abs. 4 Nr. 4 b CO2KostAufG price for the year the invoice is issued.
+///
+/// The period end does not stand in for a missing issue date: heat delivered in
+/// December and billed in January takes the later year's figure.
+fn co2kostaufg_ets_preis_fuer(
+    ctx: &crate::BillingContext,
+) -> Result<(Decimal, String), crate::EngineError> {
+    let refuse = |jahr: i32, grund: String| {
+        crate::EngineError::RateRefused(crate::rates::RateRefusal::new("CO2KostAufG", jahr, grund))
+    };
+    let jahr = ctx
+        .issue_date
+        .ok_or_else(|| {
+            refuse(
+                ctx.period_to().year(),
+                "ohne Rechnungsdatum steht der Preis nach § 3 Abs. 4 Nr. 4 b CO2KostAufG nicht \
+                 fest; er folgt dem Jahr der Rechnungsstellung"
+                    .to_owned(),
+            )
+        })?
+        .year();
+    crate::rates::co2kostaufg_ets_preis_eur_per_t(jahr)
+        .map(|(preis, quelle)| (preis, quelle.to_owned()))
+        .ok_or_else(|| {
+            refuse(
+                jahr,
+                format!(
+                    "kein Durchschnittspreis der Versteigerungen {} für die Rechnungsstellung in \
+                     {jahr} hinterlegt (§ 3 Abs. 4 Nr. 4 b, § 4 Abs. 3 CO2KostAufG)",
+                    jahr - 1
+                ),
+            )
+        })
 }
 
 /// The § 4 Abs. 1 CO2KostAufG price for a period, or its refusal.

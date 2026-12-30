@@ -290,7 +290,7 @@ fn check_open_filter(pids: &[u32], malos: &[String]) -> Result<(), McpError> {
 
 /// `weiter` is the last row's Frist (empty for none) and id: opaque to a
 /// caller, which only hands it back.
-fn encode_cursor(c: &crate::obs::repository::OpenCursor) -> String {
+fn encode_cursor(c: &crate::obs::pg::OpenCursor) -> String {
     format!(
         "{}~{}",
         c.frist.and_then(rfc3339).unwrap_or_default(),
@@ -298,7 +298,7 @@ fn encode_cursor(c: &crate::obs::repository::OpenCursor) -> String {
     )
 }
 
-fn decode_cursor(s: &str) -> Option<crate::obs::repository::OpenCursor> {
+fn decode_cursor(s: &str) -> Option<crate::obs::pg::OpenCursor> {
     use time::format_description::well_known::Rfc3339;
     let (frist, id) = s.split_once('~')?;
     let frist = if frist.is_empty() {
@@ -306,7 +306,7 @@ fn decode_cursor(s: &str) -> Option<crate::obs::repository::OpenCursor> {
     } else {
         Some(time::OffsetDateTime::parse(frist, &Rfc3339).ok()?)
     };
-    Some(crate::obs::repository::OpenCursor {
+    Some(crate::obs::pg::OpenCursor {
         frist,
         process_id: id.parse().ok()?,
     })
@@ -453,8 +453,6 @@ impl ProcessdMcpHandler {
         output_schema = rmcp::handler::server::tool::schema_for_output::<OverdueProcesses>()
     )]
     async fn list_overdue_processes(&self) -> Result<CallToolResult, McpError> {
-        use crate::obs::repository::ProcessProjectionRepository as _;
-
         let repo = crate::obs::pg::PgProcessProjectionRepository::new(self.state.pool.clone());
         let rows = repo
             .overdue_processes(time::OffsetDateTime::now_utc(), &self.state.tenant)
@@ -492,8 +490,6 @@ impl ProcessdMcpHandler {
         &self,
         Parameters(p): Parameters<ListOpenProcessesParams>,
     ) -> Result<CallToolResult, McpError> {
-        use crate::obs::repository::ProcessProjectionRepository as _;
-
         check_open_filter(&p.pids, &p.malos)?;
         let after = match p.nach.as_deref() {
             Some(c) => Some(
@@ -518,7 +514,7 @@ impl ProcessdMcpHandler {
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         let weiter = if mehr {
             rows.last().map(|l| {
-                encode_cursor(&crate::obs::repository::OpenCursor {
+                encode_cursor(&crate::obs::pg::OpenCursor {
                     frist: l.deadline_at,
                     process_id: l.process_id,
                 })
@@ -551,8 +547,6 @@ impl ProcessdMcpHandler {
         &self,
         Parameters(p): Parameters<CountOpenProcessesParams>,
     ) -> Result<CallToolResult, McpError> {
-        use crate::obs::repository::ProcessProjectionRepository as _;
-
         check_open_filter(&p.pids, &p.malos)?;
         let now = time::OffsetDateTime::now_utc();
         let ende = mako_fristen::berlin_midnight(
@@ -601,8 +595,6 @@ impl ProcessdMcpHandler {
         &self,
         Parameters(p): Parameters<GetKpiReportParams>,
     ) -> Result<CallToolResult, McpError> {
-        use crate::obs::repository::ProcessProjectionRepository as _;
-
         let (from, to) = month_bounds(p.period.as_deref())?;
         let repo = crate::obs::pg::PgProcessProjectionRepository::new(self.state.pool.clone());
         // The repository owns the query, so this tool and `GET /obs/kpis`
@@ -660,7 +652,7 @@ impl ProcessdMcpHandler {
                      COUNT(*) FILTER (WHERE state = 'rejected')  AS rejected,
                      COUNT(*) FILTER (
                          WHERE deadline_at IS NOT NULL
-                           AND deadline_at < COALESCE(completed_at, now())
+                           AND deadline_at < COALESCE(answered_at, completed_at, now())
                      ) AS frist_breached
               FROM process_projections
               WHERE tenant = $1
@@ -746,7 +738,7 @@ impl ProcessdMcpHandler {
                 COUNT(*) FILTER (WHERE state IN ('initiated','running')) AS in_flight,
                 COUNT(*) FILTER (
                     WHERE deadline_at IS NOT NULL
-                      AND deadline_at < COALESCE(completed_at, now())
+                      AND deadline_at < COALESCE(answered_at, completed_at, now())
                 ) AS frist_breached
               FROM process_projections
               WHERE tenant = $1
@@ -800,7 +792,6 @@ impl ProcessdMcpHandler {
         Parameters(p): Parameters<ListByFamilyParams>,
     ) -> Result<CallToolResult, McpError> {
         use crate::obs::domain::{ObsQuery, ProcessState};
-        use crate::obs::repository::ProcessProjectionRepository as _;
 
         // An unknown state is refused rather than ignored: dropping the filter
         // returns every row, which reads as "the filter matched everything".

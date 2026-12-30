@@ -114,14 +114,13 @@
 // (`billingd`, `vertragd`, `portald`, `makod`) already carry.
 
 // ── Reads that change nothing ────────────────────────────────────────────────
-// Any authenticated caller of this tenant may read the catalogue and the market
+// Any role of this tenant may read the catalogue and the market
 // price series it bills against. Reading is deliberately a different action
-// from every write below, so a role-less token — an auditor's, or the narrow
-// service credential `billingd` resolves products with — reaches the catalogue
-// and cannot move a single price.
+// from every write below, so a Netzbetreiber's token reaches the catalogue and
+// cannot move a single price.
 //
 // The published subset of exactly this data already leaves the house
-// unauthenticated under § 41c Abs. 5; what a role-less token adds is the unpublished
+// unauthenticated under § 41c Abs. 5; what a token adds is the unpublished
 // draft and the history, neither of which is a price anyone is billed at.
 permit(
     principal,
@@ -133,7 +132,8 @@ permit(
     ],
     resource
 ) when {
-    context.principal_tenant == context.resource_tenant
+    context.principal_tenant == context.resource_tenant &&
+    !context.principal_roles.isEmpty()
 };
 
 // ── Writing the price sheet ──────────────────────────────────────────────────
@@ -215,7 +215,7 @@ permit(
 // The blanket gate the shared middleware applies
 // (`mako_service::mcp_auth::McpAuth::authenticate`). The tools are reads, but
 // they include the Angebot register, so the gate carries the Angebot roles
-// rather than the role-less catalogue read. An API-key caller is a
+// rather than the catalogue read's. An API-key caller is a
 // deployment-trusted boundary the middleware handles on its own.
 permit(
     principal,

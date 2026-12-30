@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/api/v1/portal/{malo_id}/balance": {
@@ -70,6 +70,16 @@
               }
             }
           },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: nothing here is this customer's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The upstream service failed; its body is only logged",
             "content": {
@@ -99,7 +109,7 @@
           "read"
         ],
         "summary": "`GET /api/v1/portal/{malo_id}/dashboard`",
-        "description": "Supply status, account balance, latest invoice, current billing period and\nadvance-payment schedule in one call, fetched concurrently.\n\nA field is `null` when its upstream is not configured or has no data — one\nunreachable backend degrades a tile rather than the whole screen.",
+        "description": "Supply status, account balance, latest invoice, current billing period and\nadvance-payment schedule in one call, fetched concurrently. One unreachable\nbackend costs its field, not the whole screen, and `unavailable` names it.",
         "operationId": "get_dashboard",
         "parameters": [
           {
@@ -114,10 +124,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Supply status, balance, latest invoice, billing period and advance-payment schedule; a field is null when its upstream has no answer",
+            "description": "Supply status, balance, latest invoice, billing period and advance-payment schedule; `unavailable` names the fields whose upstream failed",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
               }
             }
           },
@@ -160,7 +172,7 @@
           "documents"
         ],
         "summary": "`GET /api/v1/portal/{malo_id}/dokumente`",
-        "description": "The customer's document inbox: what was actually issued to them — invoices,\nMahnungen, price-change notices — as `outputd` recorded it.\n\n**Not the same list as `/invoices`.** That one is billing *records* —\nwhat was calculated, drafts included. This is what the customer received.\n\nScoped by the authorised MaLo; `outputd` refuses an unscoped document query\noutright, so the scope is enforced on both sides of the hop.",
+        "description": "The customer's document inbox: what was actually issued to them — invoices,\nMahnungen, price-change notices — as `outputd` recorded it.\n\n**Not the same list as `/invoices`.** That one is billing *records* —\nwhat was calculated, drafts included. This is what the customer received.\n\nScoped by the authorised MaLo — `outputd` refuses an unscoped document query\noutright — and, where the Marktlokation had another customer, by the\nKundennummer and the customer's own invoice numbers.",
         "operationId": "get_dokumente",
         "parameters": [
           {
@@ -261,7 +273,7 @@
           "documents"
         ],
         "summary": "`GET /api/v1/portal/{malo_id}/dokumente/{document_id}`",
-        "description": "The document itself — the bytes that were issued, not a re-render.\n\nThe document is read back and its `malo_id` compared to the authorised one\nbefore anything is streamed, as the invoice download does: a UUID is\nobscurity, not authorization.\n\nFetching it also marks the portal delivery **read** — the evidence a\n§ 41f EnWG dispute asks about.",
+        "description": "The document itself — the bytes that were issued, not a re-render.\n\nThe document is read back and checked to be the customer's before anything is\nstreamed, as the invoice download does: a UUID is obscurity, not\nauthorization.\n\nFetching it also marks the portal delivery **read** — the evidence a\n§ 41f EnWG dispute asks about.",
         "operationId": "get_dokument",
         "parameters": [
           {
@@ -279,7 +291,8 @@
             "description": "outputd document id",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -404,6 +417,16 @@
               }
             }
           },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: nothing here is this customer's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The upstream service failed; its body is only logged",
             "content": {
@@ -433,7 +456,7 @@
           "read"
         ],
         "summary": "`GET /api/v1/portal/{malo_id}/invoices?limit=&outcome=`",
-        "description": "Proxies `billingd GET /api/v1/billing?malo_id=…`. The page size is clamped\nhere: an unbounded `limit` reaches `billingd` as a full-table read on a\ncustomer-facing route.",
+        "description": "The billing records of the customer's own contracts at the Marktlokation.\nThe page size is clamped here: an unbounded `limit` reaches `billingd` as a\nfull-table read on a customer-facing route.",
         "operationId": "get_invoices",
         "parameters": [
           {
@@ -459,10 +482,18 @@
           {
             "name": "outcome",
             "in": "query",
-            "description": "billingd outcome filter, passed through.",
+            "description": "Only records in this state.",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "The states billingd keeps an issued record in.",
+              "enum": [
+                "dispatched",
+                "paid",
+                "partial",
+                "disputed",
+                "cancelled"
+              ]
             }
           }
         ],
@@ -505,6 +536,16 @@
               }
             }
           },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: nothing here is this customer's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The upstream service failed; its body is only logged",
             "content": {
@@ -534,7 +575,7 @@
           "read"
         ],
         "summary": "`GET /api/v1/portal/{malo_id}/invoices/{record_id}/download`",
-        "description": "Stream a billing document as XRechnung 3.0 CII XML (EN 16931).\n\nThe record is read back and its `malo_id` compared to the authorised one\nbefore anything is rendered. Authorising only the path's `malo_id` would let\nany authenticated customer download any invoice in the tenant by id — the id\nis a UUID, but that is obscurity, not authorization.",
+        "description": "Stream a billing document as XRechnung 3.0 CII XML (EN 16931).\n\nOnly an invoice of the customer's own contracts; see [`reads::invoice_xml`].",
         "operationId": "get_portal_invoice_download",
         "parameters": [
           {
@@ -552,7 +593,8 @@
             "description": "billingd record id",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -589,6 +631,16 @@
           },
           "404": {
             "description": "No such record, or it belongs to another Marktlokation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: nothing here is this customer's",
             "content": {
               "application/json": {
                 "schema": {
@@ -799,7 +851,7 @@
           "read"
         ],
         "summary": "`GET /api/v1/portal/{malo_id}/kontoauszug?from=&to=` — account statement\n(§ 666 BGB).",
-        "description": "Both bounds are passed only when both are present — `accountingd` reads them\nas a pair and answers a period statement, opening at the balance the period\nstarted from. Without them the customer gets the whole account.",
+        "description": "With `from` and `to` a period statement, opening at the balance the period\nstarted from; otherwise the whole account. Where the Marktlokation had\nanother customer, both are cut to this customer's own supply.",
         "operationId": "get_kontoauszug",
         "parameters": [
           {
@@ -814,19 +866,21 @@
           {
             "name": "from",
             "in": "query",
-            "description": "Inclusive start, ISO 8601 (`YYYY-MM-DD`).",
+            "description": "Inclusive start (`YYYY-MM-DD`).",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "date"
             }
           },
           {
             "name": "to",
             "in": "query",
-            "description": "Inclusive end, ISO 8601 (`YYYY-MM-DD`).",
+            "description": "Inclusive end (`YYYY-MM-DD`).",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "date"
             }
           }
         ],
@@ -869,6 +923,16 @@
               }
             }
           },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: nothing here is this customer's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The upstream service failed; its body is only logged",
             "content": {
@@ -898,7 +962,7 @@
           "contract"
         ],
         "summary": "`POST /api/v1/portal/{malo_id}/kuendigen`",
-        "description": "Customer-initiated termination. Format-checked here, decided by `vertragd`\n— see [`get_portal_kuendigungsfrist`] for why the period is not duplicated.",
+        "description": "Customer-initiated termination, decided by `vertragd`\n— see [`get_portal_kuendigungsfrist`] for why the period is not duplicated.",
         "operationId": "post_portal_kuendigen",
         "parameters": [
           {
@@ -927,16 +991,6 @@
             "content": {
               "application/json": {
                 "schema": {}
-              }
-            }
-          },
-          "400": {
-            "description": "`lieferende` is not YYYY-MM-DD",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
               }
             }
           },
@@ -1088,7 +1142,7 @@
           "read"
         ],
         "summary": "`GET /api/v1/portal/{malo_id}/lastgang?from=&to=`",
-        "description": "Proxies `edmd GET /api/v1/lastgang/{malo_id}`. Both bounds are passed only\nwhen both are present — `edmd` reads them as a pair.",
+        "description": "edmd's Lastgang on the days the customer was supplied, whatever range is\nasked for; the last 31 days when `from` is absent.",
         "operationId": "get_lastgang",
         "parameters": [
           {
@@ -1103,19 +1157,21 @@
           {
             "name": "from",
             "in": "query",
-            "description": "Inclusive start, ISO 8601 (`YYYY-MM-DD`).",
+            "description": "Inclusive start (`YYYY-MM-DD`).",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "date"
             }
           },
           {
             "name": "to",
             "in": "query",
-            "description": "Inclusive end, ISO 8601 (`YYYY-MM-DD`).",
+            "description": "Inclusive end (`YYYY-MM-DD`).",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "date"
             }
           }
         ],
@@ -1150,6 +1206,16 @@
           },
           "404": {
             "description": "The upstream holds nothing for this Marktlokation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: nothing here is this customer's",
             "content": {
               "application/json": {
                 "schema": {
@@ -1239,6 +1305,16 @@
               }
             }
           },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: the account is another customer's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "accountingd refused; its status (any 4xx) and body are relayed unchanged",
             "content": {
@@ -1276,7 +1352,7 @@
           "contract"
         ],
         "summary": "`POST /api/v1/portal/{malo_id}/tarifwechsel`",
-        "description": "Customer-initiated tariff switch.\n\n**The notice period is not checked here.** § 41 EnWG states none for a\ntariff switch, and the facts that decide the real one — Vertragsart,\nrunning Preisgarantie, billing cycle — live in `vertragd`. A second, simpler\nrule here could only disagree with the one that decides. Only the date\n*format* is this service's business; `vertragd` answers 422 with the rule it\napplied, relayed unchanged.",
+        "description": "Customer-initiated tariff switch.\n\n**The notice period is not checked here.** § 41 EnWG states none for a\ntariff switch, and the facts that decide the real one — Vertragsart,\nrunning Preisgarantie, billing cycle — live in `vertragd`. A second, simpler\nrule here could only disagree with the one that decides. `vertragd` answers\n422 with the rule it applied, relayed unchanged.",
         "operationId": "post_portal_tarifwechsel",
         "parameters": [
           {
@@ -1305,16 +1381,6 @@
             "content": {
               "application/json": {
                 "schema": {}
-              }
-            }
-          },
-          "400": {
-            "description": "`wirksamkeit` is not YYYY-MM-DD",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
               }
             }
           },
@@ -1428,6 +1494,16 @@
           },
           "404": {
             "description": "The upstream holds nothing for this Marktlokation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: nothing here is this customer's",
             "content": {
               "application/json": {
                 "schema": {
@@ -1597,6 +1673,16 @@
               }
             }
           },
+          "409": {
+            "description": "`supply_not_started` / `supply_ended`: nothing here is this customer's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The upstream service failed; its body is only logged",
             "content": {
@@ -1655,6 +1741,49 @@
         },
         "additionalProperties": true
       },
+      "Dashboard": {
+        "type": "object",
+        "description": "The customer's start page: one field per upstream read.\n\nA field is `null` where there is nothing to show. A field that could not be\nread is `null` too and named in `unavailable`: without it, an unreachable\naccountingd reads as a customer without a balance.",
+        "required": [
+          "malo_id",
+          "tenant",
+          "kundentyp",
+          "unavailable"
+        ],
+        "properties": {
+          "balance": {
+            "description": "accountingd's open-items balance."
+          },
+          "kundentyp": {
+            "type": "string"
+          },
+          "last_invoice": {
+            "description": "billingd's newest invoice of the customer, in a list of at most one."
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "meter_summary": {
+            "description": "edmd's consumption of the running month."
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The fields whose upstream failed: `null` above, and not because nothing\nis there. Empty when every read answered."
+          },
+          "versorgung": {
+            "description": "marktd's supply status."
+          },
+          "vorauszahlung": {
+            "description": "accountingd's Abschlag schedule."
+          }
+        }
+      },
       "PortalKontaktRequest": {
         "type": "object",
         "description": "Request body for `PUT /api/v1/portal/{malo_id}/kontakt`.",
@@ -1699,6 +1828,7 @@
           },
           "lieferende": {
             "type": "string",
+            "format": "date",
             "description": "Last day of supply (`YYYY-MM-DD`).\n\n`GET /api/v1/portal/{malo_id}/kuendigungsfrist` answers which dates are\nreachable before this is sent."
           }
         },
@@ -1739,10 +1869,15 @@
         "type": "object",
         "description": "Request body for `POST /api/v1/portal/{malo_id}/tarifwechsel`.",
         "required": [
-          "new_product_code",
+          "angebot_id",
           "wirksamkeit"
         ],
         "properties": {
+          "angebot_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The Endkunden-Angebot of `productd` the customer accepts. It fixes the\nproduct and its prices; the portal names neither."
+          },
           "grund": {
             "type": [
               "string",
@@ -1750,13 +1885,10 @@
             ],
             "description": "Optional customer reason, kept in the contract audit trail."
           },
-          "new_product_code": {
-            "type": "string",
-            "description": "New product code in `productd`."
-          },
           "wirksamkeit": {
             "type": "string",
-            "description": "When the new tariff takes effect (`YYYY-MM-DD`).\n\nWhether that date is reachable is `vertragd`'s decision: it depends on\nthe Vertragsart, the running Preisgarantie and the billing cycle."
+            "format": "date",
+            "description": "When the new tariff takes effect (`YYYY-MM-DD`), after today.\n\nWhether that date is reachable is `vertragd`'s decision: it depends on\nthe offer and the running Preisgarantie."
           }
         },
         "additionalProperties": false

@@ -17,5 +17,4 @@ pub mod market_reference;
 pub(crate) mod metering_complaint;
 pub mod netzzugang;
 pub mod process_family;
-pub mod projection_worker;
 pub mod zuordnungsermaechtigung;

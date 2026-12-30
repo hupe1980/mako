@@ -313,24 +313,6 @@ pub(super) fn cmd_gpke_lieferbeginn_aktivieren<'a>(
     Box::pin(dispatch_lf_activate(s, p))
 }
 
-pub(super) fn cmd_gpke_sperrung_bestaetigen<'a>(
-    s: &'a CommandsApiState,
-    p: &'a serde_json::Value,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
-> {
-    Box::pin(dispatch_gpke_sperrung_ausfuehrung(s, p, true))
-}
-
-pub(super) fn cmd_gpke_sperrung_fehlgeschlagen<'a>(
-    s: &'a CommandsApiState,
-    p: &'a serde_json::Value,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
-> {
-    Box::pin(dispatch_gpke_sperrung_ausfuehrung(s, p, false))
-}
-
 pub(super) fn cmd_gpke_abrechnung_annehmen<'a>(
     s: &'a CommandsApiState,
     p: &'a serde_json::Value,
@@ -2103,110 +2085,6 @@ pub(super) async fn dispatch_lf_activate(
         malo_id.as_str(),
         mako_gpke::lf_anmeldung::WORKFLOW_NAME,
         || LfAnmeldungCommand::Activate,
-    )
-    .await
-}
-
-/// Record a field-service outcome on the addressed NB-side order.
-pub(super) async fn dispatch_gpke_sperrung_ausfuehrung(
-    state: &CommandsApiState,
-    payload: &serde_json::Value,
-    durchgefuehrt: bool,
-) -> Result<DispatchOutcome, DispatchError> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct FieldReport {
-        malo_id: rubo4e::identifiers::MaloId,
-        process_id: mako_engine::ids::ProcessId,
-        lf_mp_id: rubo4e::identifiers::MarktpartnerId,
-        auftragsstatus_qualifier: String,
-        auftragsstatus_code: String,
-        pruefschritt_code: String,
-        #[serde(default, with = "time::serde::rfc3339::option")]
-        fertigstellung: Option<time::OffsetDateTime>,
-        note: Option<String>,
-        reason: Option<String>,
-    }
-    let report: FieldReport = serde_json::from_value(payload.clone())
-        .map_err(|error| DispatchError::InvalidPayload(error.to_string()))?;
-    let expected_status = if durchgefuehrt { "Z14" } else { "Z13" };
-    if report.auftragsstatus_code != expected_status
-        || (durchgefuehrt && report.fertigstellung.is_none())
-        || report
-            .fertigstellung
-            .is_some_and(|at| !durchgefuehrt || at > state.store.business_clock().now())
-    {
-        return Err(DispatchError::InvalidPayload("the field outcome requires its matching status and a past completion instant on success".into()));
-    }
-    let outcome = match report.fertigstellung {
-        Some(completed_at) => mako_gpke::sperrung::FieldOutcome::Executed {
-            completed_at,
-            code: report.pruefschritt_code,
-            note: report.note,
-        },
-        None => mako_gpke::sperrung::FieldOutcome::Failed {
-            code: report.pruefschritt_code,
-            reason: report
-                .reason
-                .filter(|r| !r.trim().is_empty())
-                .ok_or_else(|| {
-                    DispatchError::InvalidPayload("a failed field outcome requires a reason".into())
-                })?,
-        },
-    };
-    let nb = state
-        .parties
-        .mp_id_for_role("NB")
-        .ok_or_else(|| DispatchError::InvalidPayload("a configured Strom NB is required".into()))?;
-    let identity = find_correlated_identity(
-        state,
-        report.malo_id.as_ref(),
-        SPERRUNG_WORKFLOW_NAME,
-        Some(report.process_id),
-    )
-    .await?;
-    dispatch_to_identity_in_version::<GpkeSperrungWorkflow, _>(
-        state,
-        identity,
-        &[],
-        move |current, _| {
-            let order = current.sperrung_data().ok_or_else(|| {
-                DispatchError::InvalidPayload("missing original supplier order".into())
-            })?;
-            let operation = match order.pruefidentifikator.as_u32() {
-                17115 => "Z37",
-                17117 => "Z38",
-                _ => {
-                    return Err(DispatchError::InvalidPayload(
-                        "unsupported physical order".into(),
-                    ));
-                }
-            };
-            if order.receiver.as_str() != nb
-                || order.sender.as_str() != report.lf_mp_id.as_ref()
-                || order.location_id.as_str() != report.malo_id.as_ref()
-                || operation != report.auftragsstatus_qualifier
-            {
-                return Err(DispatchError::MarketReferenceMismatch {
-                    ambiguous: false,
-                    candidates: vec![],
-                });
-            }
-            if !outcome.applies_to(order.pruefidentifikator.as_u32()) {
-                return Err(DispatchError::InvalidPayload(
-                    "the EBD code does not match the reported operation and outcome".into(),
-                ));
-            }
-            if report.fertigstellung.is_some_and(|at| {
-                crate::adapters::parse_dtm_datetime(&order.document_date, Some("303"))
-                    .is_none_or(|issued| at < issued)
-            }) {
-                return Err(DispatchError::InvalidPayload(
-                    "field completion predates the original order or lacks its issue time".into(),
-                ));
-            }
-            Ok(SperrungCommand::RecordFieldOutcome { outcome })
-        },
     )
     .await
 }

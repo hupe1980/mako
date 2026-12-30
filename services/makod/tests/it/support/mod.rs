@@ -120,9 +120,41 @@ mayoxWud1h4dojF0x6vq8b6sIm5ioUQDQgAEZjxttfRXS/7q6e/L/5twKtuq8AY5
 wEY/04iUgojgCGAwUkuaNezmwWsbyD2kKYS7N/eLNvNl7gKUoPpn4HbUiQ==
 -----END PRIVATE KEY-----";
 
-/// A self-signed brainpoolP256r1 certificate over [`WEBDIENSTE_CALLER_KEY`]'s public key, DER in
-/// standard Base64.
-pub const WEBDIENSTE_CALLER_CERT: &str = "MIIBXDCCAQOgAwIBAgIUCrSvhAF+CHlv78s+Rom9vWI0fVkwCgYIKoZIzj0EAwIwHDEaMBgGA1UEAwwRbWFrb2QgdGVzdCBzaWduZXIwIBcNMjAwMTAxMDAwMDAwWhgPMjA1MDAxMDEwMDAwMDBaMBwxGjAYBgNVBAMMEW1ha29kIHRlc3Qgc2lnbmVyMFowFAYHKoZIzj0CAQYJKyQDAwIIAQEHA0IABGY8bbX0V0v+6unvy/+bcCrbqvAGOcBGP9OIlIKI4AhgMFJLmjXs5sFrG8g9pCmEuzf3izbzZe4ClKD6Z+B21ImjIDAeMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMAoGCCqGSM49BAMCA0cAMEQCIHlzcRZhbYTLSlGGcHQJHXGHAvb09/q0KTY+zd293fWmAiBXPrOF/eB9dytqraTGMwuLeqWI+A5rhIr3hV0cOH25ig==";
+/// The test SM-PKI: its root, and the Sub-CA that issues the callers'
+/// signature certificates.
+static WEBDIENSTE_PKI: std::sync::LazyLock<(asx::testkit::pki::TestCa, asx::testkit::pki::TestCa)> =
+    std::sync::LazyLock::new(|| {
+        use asx::testkit::pki::{KeyAlg, TestCa};
+        let root = TestCa::new("SM-Root", KeyAlg::EcBrainpoolP256r1);
+        let sub = root.sub_ca("SM-Sub", KeyAlg::EcBrainpoolP256r1);
+        (root, sub)
+    });
+
+/// The certificates a request's signature must be issued under.
+pub fn webdienste_signers() -> makod::transport::sm_pki::SignerTrust {
+    let (root, sub) = &*WEBDIENSTE_PKI;
+    let pem = [root.cert_pem(), sub.cert_pem()].concat();
+    makod::transport::sm_pki::SignerTrust::from_pem(&String::from_utf8(pem).expect("PEM"))
+        .expect("the Sub-CA is issued by the root")
+}
+
+/// The certificate over [`WEBDIENSTE_CALLER_KEY`] naming `mp_id`, as DER.
+pub fn webdienste_caller_cert(mp_id: &str) -> Vec<u8> {
+    use asx::testkit::pki::{IssueOptions, KeyAlg, Nid};
+    let leaf = WEBDIENSTE_PKI.1.issue_with_options(
+        mp_id,
+        KeyAlg::EcBrainpoolP256r1,
+        IssueOptions {
+            subject: vec![(Nid::ORGANIZATIONALUNITNAME, mp_id.to_owned())],
+            key_pem: Some(WEBDIENSTE_CALLER_KEY.as_bytes().to_vec()),
+            ..IssueOptions::default()
+        },
+    );
+    let pem = String::from_utf8(leaf.cert_pem.clone()).expect("PEM");
+    makod::transport::sm_pki::pem_certificates(&pem)
+        .expect("one certificate")
+        .remove(0)
+}
 
 /// `req` signed with [`WEBDIENSTE_CALLER_KEY`] as an API-Webdienste
 /// counterparty signs it: over `https://{Host}{path?query}`, the RFC 8785
@@ -131,7 +163,6 @@ pub const WEBDIENSTE_CALLER_CERT: &str = "MIIBXDCCAQOgAwIBAgIUCrSvhAF+CHlv78s+Ro
 pub async fn webdienste_signed(
     req: axum::http::Request<axum::body::Body>,
 ) -> axum::http::Request<axum::body::Body> {
-    use base64::Engine as _;
     use energy_api::transport::content_security::{self, SignedInputs};
     let (mut parts, body) = req.into_parts();
     let bytes = axum::body::to_bytes(body, usize::MAX).await.expect("body");
@@ -172,10 +203,12 @@ pub async fn webdienste_signed(
         &key,
     )
     .expect("sign");
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(WEBDIENSTE_CALLER_CERT)
-        .expect("fixture");
     let headers = &mut parts.headers;
+    let der = webdienste_caller_cert(
+        headers
+            .get(makod::webdienste::CLIENT_MP_ID_HEADER)
+            .map_or("9900001000002", |v| v.to_str().expect("ascii header")),
+    );
     headers.insert(
         content_security::HEADER_DIGEST,
         digest.parse().expect("header"),

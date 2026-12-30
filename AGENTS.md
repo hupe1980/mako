@@ -66,7 +66,7 @@ The split is **who reads it**, not frontend vs. backend.
 - **German for what a user sees**: Desk and portal labels, buttons, empty
   states, dialogs, validation and error messages, addressed with „du". Dates
   `31.12.2026`, numbers `1.234,56 €`. The Desk is German first with English
-  selectable, every string from `desk/src/i18n/{de,en}.ts`.
+  selectable, every string from `desk/src/i18n/`.
 - **A letter to an end customer** takes its address from the operator's
   `outputd [policy] anrede` (`sie`, the default, or `du`), so every letter
   template carries both forms. Two documents are always „Sie": the
@@ -298,10 +298,10 @@ a cutover.
 Every daemon except `makod` builds on the `mako-service` SDK. Do **not** hand-roll the lifecycle.
 
 `makod` is the one exemption, named in `check-runner-routes`' `EXEMPT` list: it drives its own
-`main` because it opens a SlateDB engine store rather than a PostgreSQL pool, runs `migrate` as a
-subcommand, builds its Tokio runtime with a configured worker count before anything else, and
-reads clap flags with its TOML file as an overlay — none of which `run()` hosts. It mounts
-`/metrics` and `/health/*` itself, on each of its ports.
+`main` because it opens a SlateDB engine store rather than a PostgreSQL pool, builds its Tokio
+runtime with a configured worker count before anything else, and reads clap flags with its TOML
+file as an overlay — none of which `run()` hosts. It mounts `/metrics` and `/health/*` itself, on
+each of its ports.
 
 - **Bootstrap.** `fn main()` is one line: `mako_service::run::<MyDaemon>().await`. Implement the
   `Daemon` trait — supply `type Config`, `const NAME`, `migrate(&PgPool)` (usually
@@ -313,6 +313,8 @@ reads clap flags with its TOML file as an overlay — none of which `run()` host
   `Daemon::listeners` (`Listener { name, addr, router }`); the runner binds each, merges
   `/health/*` into it outside the daemon's own layers, serves it on the shared shutdown token and
   joins it with the main port.
+- **Business gauges** go on the operations listener, beside `/metrics`: return their routes from
+  `Daemon::operations`, never from `build`, whose port customers and partners reach.
 - **Validation and policy.** Put every check a loaded config must pass in `Daemon::validate`,
   which returns **every** `mako_service::Befund` (severity, TOML path, optional source and
   operator-policy anchor), never the first as an error (`check-config-findings`). The runner
@@ -609,9 +611,9 @@ engine it silently becomes money.
 | "§41 Abs. 3 EnWG = 6-week price-change notice" | §41 Abs. 3 is an advertising-information duty. Six weeks is **§5 Abs. 2 StromGVV/GasGVV** (Grundversorgung); Sonderverträge: **§41 Abs. 5 EnWG** — ≥1 month for Haushaltskunden, ≥2 weeks otherwise, plus Sonderkündigungsrecht |
 | "§38a EEG 2023 = Mieterstromzuschlag" | §38a is Zahlungsberechtigungen for first-segment solar tenders. Mieterstromzuschlag is **§21 Abs. 3 EEG 2023** (rate via §48a) |
 | "MaBiS vorläufig day 3 / endgültig day 8" | BK6-24-174 Anlage 3 Kap. 3.10 counts **Werktage**: Erstaufschlag ≤ 10 WT, BKA-Clearing ≤ 30 WT, then KBKA |
-| "§29 MsbG mandatory iMSys 7–100 kW band" | Current §29 Abs. 1 Nr. 2b has only a **> 7 kW** lower bound; no 100 kW cap exists |
+| "§29 MsbG mandatory iMSys 7–100 kW band" | §29 Abs. 1 Nr. 2b has only a lower bound — **> 7 kW** until 31.12.2026, **> 2 kW** from 01.01.2027 (BGBl. 2026 I Nr. 426, Art. 4 Nr. 2) — and no 100 kW cap; ask `grid_billing::msbg::pflichteinbau_ueber_kw` |
 | "§42c Energy Sharing reduces Netzentgelte" | No reduction exists in current law — full Netzentgelte apply (BK6 Mitteilung Nr. 73, BK6-06-009) |
-| "A Netzentgelt component keys on the Lokalitätskomponente" | No published Festlegung or statute names it: AgNes has no Festlegung yet, and the word is trade reporting's for what is under discussion. A symbol or config key built on it models a price element no primary source defines; an NNE period under AgNes is refused (`grid-billing` `an_agnes_regime_is_not_berechenbar`) until the Festlegung publishes |
+| "A Netzentgelt component keys on the Lokalitätskomponente" | No Festlegung or statute names it: the AgNes Festlegung **GBK-25-01-1#3** (22.12.2026) contains neither the word nor a reduction for § 42c EnWG. It governs Netzentgelte **from 01.01.2029** (Tz. 1.2): Einspeiseentgelt (Tz. 9), Bestellkapazität with Kapazitätspreis (Tz. 8.5), Prosumer-Aufschlag (Tz. 8.2). An NNE period from 2029 is refused (`grid-billing` `an_agnes_regime_is_not_berechenbar`) until those price elements are implemented |
 | "2022 heating-gas Energiesteuer = 0 (Energiesteuersenkungsgesetz)" | The 2022 cut (BGBl. I 2022 S. 810, Jun–Aug) hit **motor fuels** only; §2 Abs. 3 Nr. 4 heating gas stayed 0.55 ct/kWh. The real gas reliefs: EWSG Dezemberhilfe + **7 % USt 01.10.2022–31.03.2024** (§28 Abs. 5/6 UStG) |
 | Any "§… MessZV" citation | The **MessZV was repealed** by Art. 12 G. v. 29.08.2016 (folded into the MsbG). Living anchors: Ersatzwertbildung/Plausibilisierung **§ 60 Abs. 1 MsbG** — Abs. 2 is a *Soll*-rule about **where** the Aufbereitung runs and obliges nobody to form an Ersatzwert; Messwert-Audit/Löschfrist **§ 60 Abs. 6 MsbG**; RLM/Spitzenleistung and MMM were **§ 12 / § 13 StromNZV bis 31.12.2025** and are **§ 20 Abs. 3 EnWG über BK6-24-174** ab 01.01.2026, because **StromNZV und GasNZV mit Ablauf des 31.12.2025 außer Kraft getreten sind**; business-record retention **§ 147 AO / GoBD**. Treat any MessZV citation as High (`check-citations` refuses it) |
 | "§40a EnWG = Abschlagszahlungen" | §40a is **Verbrauchsermittlung**. Abschlag rules: §13 StromGVV/GasGVV (via §41 EnWG for Sonderverträge). Deadlines + 2-week due-date rule: **§40c** (3 weeks for monthly billing) |
@@ -633,8 +635,8 @@ engine it silently becomes money.
 | "A MIG defines where a data element sits in a segment" | A MIG lists which elements a profile **uses**; the **position** is fixed by the UN/EDIFACT directory and is what the counterparty writes. Generating positions from the MIG's list order shifts everything after an omitted element — it puts REQOTE's `FTX.C108` at 2 instead of 4 and **rejects valid inbound** `FTX+ACB+++text`. A missing element is a different defect: fix the profile against the MIG PDF, not the builder |
 | "Blindmehrarbeit rests on StromNEV §18" | §18 StromNEV is the **Entgelt für dezentrale Erzeugung** (the crate's own `sect18.rs` says so). Reactive-energy excess is charged from the Netzbetreiber's **Preisblatt**, formed under StromNEV §17. §19 is Sonderformen der Netznutzung. The free share (cos φ 0,9 → tan φ ≈ 0,4843, often rounded to 50 %) is a price-sheet term and must be an input, not a constant |
 | "Parse-don't-validate applies uniformly to inbound and outbound" | It does not. A value the system **produces** should be a validating newtype (`MabisZaehlpunktId`) so a malformed one is unconstructible. A value it **receives** must stay representable — requiring the type on an inbound command leaves the workflow unable to record what arrived and therefore unable to reject it properly. Type the outbound side; keep the inbound side raw and refuse explicitly |
-| "A DB `CHECK` is enough to protect an identifier that reaches the wire" | A `CHECK` only guards rows written to *that* table. A payload assembled from a fixture, a replay, or a caller passing a value straight through never meets it. MSCONS SG6's `LOC+172`/`107`/`237` are free text at the MIG level, so a swapped pair parses, validates and is **accepted by the BIKO** — the guard has to live in the pure crate as well (`Summenzeitreihe::validate_identifiers`) |
-| "`asx` accepts a sign-only override, so only our own floor rejects it" | **No such override exists.** asx 0.24's `Profile::bdew()` fixes signing and encryption and exposes no setting that relaxes either; `As4::builder(..).build()` refuses a client without a decrypter, and a signed but unencrypted inbound business message is answered `EBMS:0103`. Run the repository's own tests before reporting an upstream defect. `build()` is only a control where something calls it, which is why `check-as4-controls` pins the preflight's `As4Clients::build` call site |
+| "A DB `CHECK` is enough to protect an identifier that reaches the wire" | A `CHECK` only guards rows written to *that* table. A payload assembled from a fixture, a replay, or a caller passing a value straight through never meets it. MSCONS SG6's `LOC+172`/`107`/`237` are free text at the MIG level, so a swapped pair parses, validates and is **accepted by the BIKO** — the guard has to live in the pure crate as well: `mako-mabis` gives each its own newtype, so a swapped pair does not compile |
+| "`asx` accepts a sign-only override, so only our own floor rejects it" | **No such override exists.** asx 0.25's `Profile::bdew()` fixes signing and encryption and exposes no setting that relaxes either; `As4::builder(..).build()` refuses a client without a decrypter, and a signed but unencrypted inbound business message is answered `EBMS:0103`. Run the repository's own tests before reporting an upstream defect. `build()` is only a control where something calls it, which is why `check-as4-controls` pins the preflight's `As4Clients::build` call site |
 | "§13a Abs. 2 EnWG compensation uses one Ausfallarbeit basis" | The counterfactual differs by redispatch case: **Duldungsfall** derives it from the measured Lastgang (the NB steered, so nothing was transmitted), **Aufforderungsfall** from the schedule transmitted to the EIV (that schedule *is* the counterfactual). Resolving both from the Lastgang settles an Aufforderungsfall against what happened rather than what was instructed — a money error nothing downstream detects. `AusfallarbeitBasis` is a required input, carried into the result and trace |
 | "Gas NNE Grundpreis / Arbeitspreis rests on §14 GasNEV" | **§14 GasNEV is *Teilnetze*** — cost allocation when a Betreiber has formed Teilnetze under §6 Abs. 5 GasNZV. Netzentgelte are **§15 GasNEV** (*Ermittlung der Netzentgelte*), and the Verrechnungspreis specifically **§15 Abs. 7**: „Für leistungsgemessene Ausspeisepunkte sind … ein Entgelt für den Messstellenbetrieb, ein Entgelt … für die Messung und ein Entgelt für die Abrechnung festzulegen." A wrong § here lands in the audit trace of every gas NNE invoice |
 | "Gemeinschaftliche Gebäudeversorgung is §42b **EEG 2023**" | There is no §42b EEG 2023. GGV is **§42b EnWG**. §42a EnWG is Mieterstrom, §42c Energy Sharing; the Mieterstromzuschlag is §21 Abs. 3 EEG 2023 |

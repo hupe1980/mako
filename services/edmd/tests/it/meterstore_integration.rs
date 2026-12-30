@@ -405,7 +405,7 @@ async fn ingest_roundtrip_preserves_gas_sparte() {
         t,
         "3.5",
         Sparte::Gas,
-        "7-1:3.0.0",
+        "7-20:99.33.17",
     )]))
     .await
     .expect("store gas read");
@@ -1922,7 +1922,7 @@ async fn a_gas_reading_is_stored_in_its_billing_unit() {
         t,
         "112.34",
         Sparte::Gas,
-        "7-1:99.33.17",
+        "7-20:99.33.17",
     )]))
     .await
     .expect("store gas reads");
@@ -2691,6 +2691,62 @@ async fn a_billing_period_does_not_add_the_total_register_to_its_own_tariff_spli
         Some(kwh("4.0")),
         "NT is reported"
     );
+}
+
+/// A reactive register, a maximum and a gas volume are held in their own unit,
+/// as intervals and as Zählerstände. Refusing them loses the readings; calling
+/// them kWh adds them to an energy figure.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn every_register_is_held_in_the_unit_its_code_counts() {
+    let (repo, _pool, _pg, _wh) = setup().await;
+    let t = OffsetDateTime::now_utc() - Duration::days(1);
+    let strom = "51238696012";
+    let gas = "51238696129";
+    let cases = [
+        (strom, Sparte::Strom, "1-0:3.8.0", "KVARH"),
+        (strom, Sparte::Strom, "1-0:1.6.0", "KW"),
+        (gas, Sparte::Gas, "7-1:3.21.0", "M3"),
+        (gas, Sparte::Gas, "7-20:99.33.17", "KWH"),
+    ];
+    repo.store_reads(validated(
+        cases
+            .iter()
+            .map(|(malo, sparte, obis, _)| read(malo, t, "9.0", *sparte, obis))
+            .collect(),
+    ))
+    .await
+    .expect("store every register");
+    for (malo, _, obis, unit) in cases {
+        let stored: String = sqlx::query_scalar(
+            r#"SELECT "unit" FROM meter_reads_versions
+                WHERE "malo_id" = $1 AND "obis_code" LIKE $2 || '%'"#,
+        )
+        .bind(malo)
+        .bind(obis)
+        .fetch_one(repo.pool())
+        .await
+        .expect(obis);
+        assert_eq!(stored, unit, "{obis}");
+    }
+
+    repo.store_readings(&[edmd::domain::MeterReading {
+        malo_id: strom.to_owned(),
+        read_at: t,
+        zaehlerstand: kwh("17.0"),
+        quality: QualityFlag::Measured,
+        sparte: Sparte::Strom,
+        obis_code: Some("1-0:3.8.0".to_owned()),
+        melo_id: Some(TEST_MELO.to_owned()),
+        tenant: "9910000000010".to_owned(),
+        source: IngestionSource::DirectPush,
+        sender_mp_id: None,
+        mscons_pid: None,
+        push_session: None,
+        ablesung_herkunft: None,
+    }])
+    .await
+    .expect("store a reactive Zählerstand");
 }
 
 /// A gap in the consumption register is a gap however busy the *other* registers
@@ -4494,4 +4550,84 @@ async fn a_late_delivery_completes_its_effects_on_the_resend() {
     .unwrap();
     assert_eq!(original_kwh, kwh("2.12345"));
     assert_eq!(original_quality, "MEASURED");
+}
+
+/// **Invariant: the parts of a divided period sum to the interval, or the part
+/// is refused.** A range read selects by interval start, so without the check
+/// the first part takes a whole annual reading and the second takes nothing.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn the_parts_of_a_period_sum_to_its_readings_or_are_refused() {
+    use edmd::domain::error::EdmError;
+    use time::macros::{date, datetime};
+
+    let (repo, _pool, _pg, _wh) = setup().await;
+    for (malo, sparte, obis, edge) in [
+        (
+            "51238696012",
+            Sparte::Strom,
+            "1-0:1.8.0",
+            datetime!(2026-12-31 23:00 UTC),
+        ),
+        // The Gastag begins at 06:00 CET.
+        (
+            "51238696129",
+            Sparte::Gas,
+            "7-20:99.33.17",
+            datetime!(2027-01-01 05:00 UTC),
+        ),
+    ] {
+        let query = |from, to| BillingPeriodQuery {
+            sparte,
+            malo_id: malo.to_owned(),
+            period_from: from,
+            period_to: to,
+            tenant: "9910000000010".to_owned(),
+        };
+        let (dezember, januar) = (
+            query(date!(2026 - 12 - 01), date!(2026 - 12 - 31)),
+            query(date!(2027 - 01 - 01), date!(2027 - 01 - 31)),
+        );
+        let ganz = query(date!(2026 - 12 - 01), date!(2027 - 01 - 31));
+
+        // Readings at the edge divide the energy exactly.
+        let quarter = Duration::minutes(15);
+        repo.store_reads(validated(vec![
+            read(malo, edge - quarter, "3", sparte, obis),
+            read(malo, edge, "5", sparte, obis),
+        ]))
+        .await
+        .expect("store the edge quarters");
+        let mut sum = Decimal::ZERO;
+        for teil in [&dezember, &januar] {
+            let period = repo.billing_period(teil).await.expect("divisible");
+            sum += period.expect("has readings").arbeitsmenge_kwh;
+        }
+        let whole = repo.billing_period(&ganz).await.expect("whole").unwrap();
+        assert_eq!(sum, whole.arbeitsmenge_kwh);
+        assert_eq!(sum, kwh("8"));
+
+        // One interval over the edge belongs to neither part.
+        let andere = if sparte == Sparte::Gas {
+            "7-10:99.33.17"
+        } else {
+            "1-0:1.8.1"
+        };
+        let mut lang = read(malo, edge - Duration::days(10), "100", sparte, andere);
+        lang.dtm_to = edge + Duration::days(10);
+        repo.store_reads(validated(vec![lang]))
+            .await
+            .expect("store the crossing interval");
+        for teil in [&dezember, &januar] {
+            let refused = repo.billing_period(teil).await;
+            assert!(
+                matches!(refused, Err(EdmError::IntervalCrossesPeriod { .. })),
+                "{sparte:?} {}: {refused:?}",
+                teil.period_from
+            );
+        }
+        repo.billing_period(&ganz)
+            .await
+            .expect("a period containing the interval is not refused");
+    }
 }

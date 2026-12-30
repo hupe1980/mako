@@ -318,6 +318,7 @@ pub(super) async fn calculate(
             rated_charges: &rated_charges,
             tenant: &cfg.tenant,
             malo_id: &malo_id,
+            vertrags_nr: result.context.contract_id.as_deref(),
             lf_mp_id: &req.lf_mp_id,
             product_code: &summary.product_code,
             category: &summary.category,

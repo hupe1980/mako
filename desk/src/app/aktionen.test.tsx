@@ -42,7 +42,7 @@ const FREIGABE = {
   pid: 55001,
   malo_id: "51238696012",
   marktrolle: "NB",
-  grund: "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2031-01-02)",
+  grund: { code: "affiliate_held", params: { supplier: "9900077000006" } },
   art: "eskaliert",
   antwort: null,
   codes_freigeben: { ebd: "E_0623", codes: [{ code: "E15", bedeutung: "Zustimmung" }] },
@@ -213,8 +213,7 @@ function deskFetch(
       },
       list_pending_approvals: {
         freigaben: [opts.freigabe ?? FREIGABE],
-        count: 1,
-        saturated: false,
+        gesamt: 1,
       },
       list_disputes: { disputes: [DISPUT], count: 1, saturated: false },
       list_review_queue: { records: [POSTEN], count: 1, saturated: false },
@@ -271,7 +270,7 @@ describe("the action registry", () => {
     const view: Post[] = [];
     vi.stubGlobal("fetch", deskFetch(view));
     await open("/freigaben?id=q-1");
-    await screen.findByRole("heading", { name: /verbundenen Lieferanten/ });
+    await screen.findByRole("heading", { name: /gehört zum eigenen Unternehmen/ });
     fireEvent.click(screen.getByRole("radio", { name: "Ablehnen" }));
     fireEvent.click(screen.getByRole("radio", { name: /A02/ }));
     fireEvent.change(screen.getByRole("textbox", { name: /Bemerkung/ }), {
@@ -326,7 +325,7 @@ describe("the action registry", () => {
       ...FREIGABE,
       pid: 35002,
       marktrolle: "MSB",
-      grund: "REQOTE RFQ-A",
+      grund: { code: "quote_requested", params: { location: "RFQ-A" } },
       codes_freigeben: null,
       fakten_freigeben: [{ feld: "nachricht", bezeichnung: "QUOTES", werte: [] }],
     };
@@ -367,7 +366,7 @@ describe("the action registry", () => {
           ...FREIGABE,
           pid: 35005,
           marktrolle: "MSB",
-          grund: "REQOTE RFQ-B",
+          grund: { code: "quote_requested", params: { location: "RFQ-B" } },
           codes_ablehnen: null,
           bemerkung_ablehnen: false,
           fakten_ablehnen: [{ feld: "nachricht", bezeichnung: "IFTSTA", werte: [] }],
@@ -403,7 +402,7 @@ describe("the action registry", () => {
           ...FREIGABE,
           pid: 35002,
           marktrolle: "MSB",
-          grund: "REQOTE RFQ-A",
+          grund: { code: "quote_requested", params: { location: "RFQ-A" } },
           codes_freigeben: null,
           fakten_freigeben: [{ feld: "nachricht", bezeichnung: "QUOTES", werte: [] }],
         },
@@ -430,14 +429,14 @@ describe("the action registry", () => {
       ...FREIGABE,
       pid: 55168,
       marktrolle: "MSB",
-      grund: "Verpflichtungsanfrage",
+      grund: { code: "default_operator_choice", params: {} },
       codes_freigeben: null,
       fakten_freigeben: [{ feld: "stammdaten", bezeichnung: "Stammdaten", werte: [] }],
     };
     const request = deskFetch(posts, { freigabe });
     vi.stubGlobal("fetch", request);
     await open("/freigaben?id=q-1");
-    await screen.findByRole("heading", { name: /Verpflichtungsanfrage/ });
+    await screen.findByRole("heading", { name: /grundzuständige Messstellenbetreiber/ });
     fireEvent.click(screen.getByRole("radio", { name: "Freigeben" }));
     const input = screen.getByLabelText(/Stammdaten der Messlokation/);
     const submit = screen.getByRole("button", { name: "Freigeben" });
@@ -506,7 +505,7 @@ describe("the action registry", () => {
     const view: Post[] = [];
     vi.stubGlobal("fetch", deskFetch(view, { freigabe: EOG }));
     await open("/freigaben?id=q-1");
-    await screen.findByRole("heading", { name: /verbundenen Lieferanten/ });
+    await screen.findByRole("heading", { name: /gehört zum eigenen Unternehmen/ });
     fireEvent.click(screen.getByRole("radio", { name: "Freigeben" }));
     fireEvent.click(screen.getByRole("radio", { name: /E15/ }));
     const senden = screen.getByRole("button", { name: "Freigeben" });
@@ -551,7 +550,7 @@ describe("the action registry", () => {
       ...FREIGABE,
       pid: 55039,
       marktrolle: "MSB",
-      grund: "Kündigung MSB",
+      grund: { code: "notice_period_missing", params: {} },
       codes_ablehnen: {
         ebd: "E_0200",
         codes: [
@@ -566,7 +565,7 @@ describe("the action registry", () => {
     };
     vi.stubGlobal("fetch", deskFetch(posts, { freigabe }));
     await open("/freigaben?id=q-1");
-    await screen.findByRole("heading", { name: /Kündigung MSB/ });
+    await screen.findByRole("heading", { name: /fehlt die Kündigungsfrist/ });
     fireEvent.click(screen.getByRole("radio", { name: "Ablehnen" }));
     fireEvent.click(screen.getByRole("radio", { name: /ZC9/ }));
     expect(screen.queryByLabelText("Termin")).toBeNull();
@@ -727,7 +726,7 @@ describe("the action panel", () => {
   it("opens on the actions of the focused Heute row, and Esc goes back to the search", async () => {
     vi.stubGlobal("fetch", deskFetch([]));
     await open("/heute");
-    const zeile = await screen.findByRole("button", { name: /verbundenen Lieferanten/ });
+    const zeile = await screen.findByRole("button", { name: /gehört zum eigenen Unternehmen/ });
     act(() => zeile.focus());
     fireEvent.keyDown(zeile, { key: "k", metaKey: true });
     const aktionen = await screen.findByRole("listbox", { name: "Aktionen" });
@@ -744,7 +743,7 @@ describe("the action panel", () => {
   it("leaves every letter typed into its search to the search, over a view that answers letters", async () => {
     vi.stubGlobal("fetch", deskFetch([]));
     await open("/freigaben?id=q-1");
-    await screen.findByRole("heading", { name: /verbundenen Lieferanten/ });
+    await screen.findByRole("heading", { name: /gehört zum eigenen Unternehmen/ });
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     await screen.findByRole("listbox", { name: "Aktionen" });
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Aktion filtern" }), {

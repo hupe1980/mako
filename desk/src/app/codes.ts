@@ -48,5 +48,27 @@ export function refusalCode(text: string): { code: string | null; sentence: stri
   };
 }
 
-/** A coded approval reason uses the active catalogue; free-form operator text is preserved. */
-export const freigabeGrund = (raw: string): string => refusalCode(raw).sentence ?? raw;
+/**
+ * A Klärfall's cause in words: the published wording of its code, else the
+ * Desk's sentence for a cause mako itself defines. Null for a code whose list
+ * publishes none.
+ */
+export function ursacheWort(k: {
+  ursache_code: string;
+  ursache_liste: string;
+  bedeutung: string | null;
+}): string | null {
+  const t = katalog();
+  if (k.bedeutung) return k.bedeutung;
+  if (k.ursache_liste === "dead_letter")
+    return eintrag(t.deadLetters.reasons, k.ursache_code, t.deadLetters.unknown);
+  if (k.ursache_liste === "frist") return t.quellen.ursacheFrist;
+  if (k.ursache_liste === "approval_queue") return t.quellen.ursacheFreigabe;
+  return null;
+}
+
+/** The cause as a list row states it: a published wording keeps its code. */
+export const ursacheSatz = (k: Parameters<typeof ursacheWort>[0]): string =>
+  k.bedeutung
+    ? `${k.ursache_code} — ${k.bedeutung}`
+    : (ursacheWort(k) ?? katalog().quellen.ursacheOhneWortlaut(k.ursache_code, k.ursache_liste));

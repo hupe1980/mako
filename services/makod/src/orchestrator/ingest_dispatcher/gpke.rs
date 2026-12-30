@@ -41,55 +41,10 @@ impl EdifactIngestDispatcher {
 
         match workflow_name {
             // ── GPKE Sperrung — NB side ───────────────────────────────────────
-            // PIDs 17115/17117: Sperrauftrag / Entsperrauftrag (LF → NB) — spawn.
-            // PIDs 19118/19119: MSB → NB Antwort — resume.
-            "gpke-sperrung" => match pid {
-                17115 | 17117 => {
-                    let cmd = adapters::gpke_sperrung_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    // Business answer Frist: „spätester ÜT ist der 1. WT nach
-                    // dem ÜT" for the ORDRSP 19116/19117 (GPKE Teil 2
-                    // Kap. 3.5.1.2 / 3.5.2.2 Prozessschritt 2) — a Werktag
-                    // deadline, not 24 wall-clock hours. The APERAK window is
-                    // a separate clock, opened by `dispatch` for every message.
-                    let received = received_at;
-                    let process_due_at = antwort_due_at(pid, received);
-                    let key = received_suspension_key(msg, pid).unwrap_or_default();
-                    let _guard = self.key_locks.acquire(malo_id.as_str()).await;
-                    self.spawn_or_resume_keyed::<GpkeSperrungWorkflow>(
-                        inbound,
-                        &key,
-                        "gpke-sperrung",
-                        cmd,
-                        &fv,
-                        &[(mako_gpke::SPERRUNG_WINDOW_LABEL, process_due_at)],
-                        &[malo_id.as_str()],
-                        Some(occupied_by_own_reference),
-                    )
+            "gpke-sperrung" => {
+                self.receive_sperrung_nb::<mako_gpke::sperrung::SperrenStrom>(msg, pid, inbound)
                     .await
-                }
-                19118 | 19119 => {
-                    let cmd = adapters::gpke_sperrung_msb_response_registry().dispatch(raw, &fv)?;
-                    let key = blocking_order_reply_key(msg, pid, mako_engine::types::Sparte::Strom);
-                    self.resume_by_key::<GpkeSperrungWorkflow>(inbound, &key, "gpke-sperrung", cmd)
-                        .await
-                }
-                39000 => {
-                    let cmd = adapters::gpke_sperrung_stornierung_registry().dispatch(raw, &fv)?;
-                    let order_ref = received_suspension_key(msg, pid).unwrap_or_default();
-                    self.resume_by_key::<GpkeSperrungWorkflow>(
-                        inbound,
-                        &order_ref,
-                        "gpke-sperrung",
-                        cmd,
-                    )
-                    .await
-                }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: "gpke-sperrung",
-                    reason: "pid_not_in_dispatch_table",
-                }),
-            },
+            }
             // ── GPKE Sperrung — LF side ───────────────────────────────────────
             "gpke-sperrung-lf" => {
                 let registry = adapters::gpke_sperrung_lf_registry();

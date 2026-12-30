@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/api/v1/archive/olap/{malo_id}": {
@@ -372,6 +372,26 @@
               }
             }
           },
+          "404": {
+            "description": "No billable reading in the period",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`interval_crosses_period`: an interval runs across the period's edge and no reading divides it; or no Sparte is stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error, with an `error_id` the log carries",
             "content": {
@@ -425,27 +445,47 @@
             }
           },
           {
+            "name": "sparte",
+            "in": "query",
+            "description": "Only MaLos of this commodity (`STROM`, `GAS`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
-            "description": "Max MaLos to return (default 1000, hard cap 5000). The collection is a\ndiscovery surface, so it is always bounded.",
+            "description": "MaLos per page (default 1000, at most 5000).",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "nach",
+            "in": "query",
+            "description": "The `weiter` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "A page of the MaLos with readings in the window",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/BillingPeriodsPage"
+                }
               }
             }
           },
           "400": {
-            "description": "Malformed request",
+            "description": "Malformed request, or an unknown Sparte",
             "content": {
               "application/json": {
                 "schema": {
@@ -2859,7 +2899,7 @@
             }
           },
           "422": {
-            "description": "Refused on its content",
+            "description": "Refused on its content; `sql_timeout` when the statement ran too long",
             "content": {
               "application/json": {
                 "schema": {
@@ -2870,6 +2910,16 @@
           },
           "500": {
             "description": "Internal error, with an `error_id` the log carries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`store_busy`: repeat the request",
             "content": {
               "application/json": {
                 "schema": {
@@ -3071,7 +3121,7 @@
           "reading-orders"
         ],
         "summary": "`POST /api/v1/reading-orders/campaign`",
-        "description": "**Jahresablesung campaign scheduler (§ 40b Abs. 1 EnWG).**\n\nCreates bulk `JAHRESABLESUNG` reading orders for all SLP MaLos in the NB's\ngrid area that have not yet been scheduled for reading this campaign year.\n\n## Pipeline\n\n1. Query `marktd GET /api/v1/malos?bilanzierungsmethode=SLP&size=500` (paginated)\n   to enumerate SLP MaLos in the NB's grid area.\n2. For each MaLo: check `ablese_auftraege` — skip those already having an\n   OFFEN/BEAUFTRAGT/AUSGEFUEHRT `JAHRESABLESUNG` for this year.\n3. Insert `ablese_auftraege` rows with:\n   - `anlass = JAHRESABLESUNG`\n   - `auftraggeber_rolle = NB`\n   - `geplant_am = December 31 of campaign_year`\n   - `ausfuehrt_bis = January 31 of campaign_year+1`\n4. Return campaign summary.\n\n## § 40b Abs. 1 EnWG\n\nNB is obligated to ensure annual SLP meter reading.  Unread SLP meters →\nestimated settlement → potential Mehr-/Mindermengendisputes with the LF.\nThis endpoint enables a single-click annual reading campaign without ERP\nintegration.\n\n## Idempotency\n\nRe-running for the same NB + year is safe — already-scheduled MaLos are\ncounted in `skipped` and not double-scheduled.",
+        "description": "**Jahresablesung campaign scheduler (§ 40b Abs. 1 EnWG).**\n\nCreates bulk `JAHRESABLESUNG` reading orders for all SLP MaLos in the NB's\ngrid area that have not yet been scheduled for reading this campaign year.\n\n## Pipeline\n\n1. Query `marktd GET /api/v1/malos?bilanzierungsmethode=SLP&limit=500`, page by page\n   to enumerate SLP MaLos in the NB's grid area.\n2. For each MaLo: check `ablese_auftraege` — skip those already having an\n   OFFEN/BEAUFTRAGT/AUSGEFUEHRT `JAHRESABLESUNG` for this year.\n3. Insert `ablese_auftraege` rows with:\n   - `anlass = JAHRESABLESUNG`\n   - `auftraggeber_rolle = NB`\n   - `geplant_am = December 31 of campaign_year`\n   - `ausfuehrt_bis = January 31 of campaign_year+1`\n4. Return campaign summary.\n\n## § 40b Abs. 1 EnWG\n\nNB is obligated to ensure annual SLP meter reading.  Unread SLP meters →\nestimated settlement → potential Mehr-/Mindermengendisputes with the LF.\nThis endpoint enables a single-click annual reading campaign without ERP\nintegration.\n\n## Idempotency\n\nRe-running for the same NB + year is safe — already-scheduled MaLos are\ncounted in `skipped` and not double-scheduled.",
         "operationId": "jahresablesung_campaign",
         "requestBody": {
           "description": "A `JahresablesungCampaignRequest`",
@@ -5956,7 +6006,8 @@
         "required": [
           "cold_tier_enabled",
           "backend",
-          "tables"
+          "tables",
+          "unreadable"
         ],
         "properties": {
           "backend": {
@@ -5970,6 +6021,13 @@
             "items": {
               "$ref": "#/components/schemas/ArchiveTable"
             }
+          },
+          "unreadable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tables whose status could not be read; the log carries the cause."
           }
         }
       },
@@ -6011,6 +6069,39 @@
               "null"
             ],
             "format": "int64"
+          }
+        }
+      },
+      "BillingPeriodsPage": {
+        "type": "object",
+        "description": "A page of the MaLos with readings in a window, in `malo_id` order.",
+        "required": [
+          "billing_periods",
+          "from",
+          "to",
+          "weiter"
+        ],
+        "properties": {
+          "billing_periods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredMalo"
+            }
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "weiter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `nach` for the next page; `null` states that the list is\ncomplete, and is always present for a caller to require."
           }
         }
       },
@@ -6065,7 +6156,7 @@
               "string",
               "null"
             ],
-            "description": "The last attempt's failure."
+            "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
           },
           "last_status": {
             "type": [
@@ -6104,6 +6195,19 @@
           }
         }
       },
+      "DeliveryError": {
+        "type": "string",
+        "description": "Why an attempt did not deliver, as the endpoint's owner sees it.\n\nA code and never the client's error text: that names what a host name\nresolves to inside the deployment's network, and an endpoint's owner may be\na sales partner. The text is logged.",
+        "enum": [
+          "endpoint_not_allowed",
+          "connect_failed",
+          "timeout",
+          "request_failed",
+          "http_status",
+          "endpoint_gone",
+          "internal"
+        ]
+      },
       "DeliveryFilter": {
         "type": "string",
         "description": "Which deliveries the log lists.",
@@ -6122,6 +6226,40 @@
           "delivered",
           "dead_lettered"
         ]
+      },
+      "DiscoveredMalo": {
+        "type": "object",
+        "description": "One MaLo with readings in the window.",
+        "required": [
+          "malo_id",
+          "first_interval",
+          "last_interval",
+          "interval_count"
+        ],
+        "properties": {
+          "first_interval": {
+            "type": "string",
+            "description": "Start of the first reading in the window."
+          },
+          "interval_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_interval": {
+            "type": "string",
+            "description": "End of the last reading in the window."
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "sparte": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commodity the readings are stored under."
+          }
+        }
       },
       "Endpoint": {
         "type": "object",
@@ -6477,7 +6615,7 @@
           "quantity_kwh": {
             "type": "string",
             "format": "decimal",
-            "description": "The quantity in the Sparte's billing unit (kWh; m³ for water)."
+            "description": "The quantity in the unit its OBIS-Kennzahl counts: kWh for energy, kvarh for reactive energy, m³ for water and for a gas volume."
           }
         }
       },
@@ -6611,7 +6749,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The last attempt's failure."
+                  "description": "Why the last attempt failed: `endpoint_not_allowed`, `connect_failed`,\n`timeout`, `request_failed`, `http_status`, `endpoint_gone` or `internal`."
                 },
                 "last_status": {
                   "type": [
@@ -7177,11 +7315,15 @@
             "description": "Whether the endpoint answered 2xx."
           },
           "error": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why it was not delivered."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryError",
+                "description": "Why it was not delivered."
+              }
+            ]
           },
           "latency_ms": {
             "type": [
@@ -7221,8 +7363,20 @@
           }
         }
       }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An access token of the issuer named in `[oidc]`, sent as `Authorization: Bearer <token>`. Its roles decide what it reaches."
+      }
     }
   },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
     {
       "name": "messwerte",

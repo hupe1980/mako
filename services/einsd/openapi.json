@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.60.0"
+    "version": "0.61.0"
   },
   "paths": {
     "/api/v1/anlagen": {
@@ -208,6 +208,26 @@
               "type": "integer",
               "format": "int32"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many plants (default 50, at most 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "nach",
+            "in": "query",
+            "description": "The `weiter` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -222,7 +242,7 @@
             }
           },
           "400": {
-            "description": "A negative horizon",
+            "description": "A negative horizon, or `invalid_nach`",
             "content": {
               "application/json": {
                 "schema": {
@@ -255,6 +275,28 @@
           "anlagen"
         ],
         "operationId": "list_plants_without_mastr",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many plants (default 50, at most 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "nach",
+            "in": "query",
+            "description": "The `weiter` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Active plants not registered in the MaStR",
@@ -262,6 +304,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnlagenOhneMastr"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_nach`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -310,6 +362,26 @@
               "type": "integer",
               "format": "int32"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many plants (default 50, at most 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "nach",
+            "in": "query",
+            "description": "The `weiter` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -324,7 +396,7 @@
             }
           },
           "400": {
-            "description": "A month outside 1–12",
+            "description": "A month outside 1–12, or `invalid_nach`",
             "content": {
               "application/json": {
                 "schema": {
@@ -3282,6 +3354,22 @@
               "null"
             ]
           },
+          "nulleinspeisung_beendet_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The first day the plant no longer runs as a Nulleinspeiseanlage."
+          },
+          "nulleinspeisung_erklaert_am": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "§ 3 Nr. 36b EEG — the day the Nulleinspeisung was declared."
+          },
           "parent_tr_id": {
             "type": [
               "string",
@@ -3427,19 +3515,52 @@
           }
         }
       },
+      "AnlageZeile": {
+        "type": "object",
+        "description": "One plant of a list; `get_plant` answers the whole record.",
+        "required": [
+          "tr_id",
+          "malo_id",
+          "erzeugungsart",
+          "leistung_kwp"
+        ],
+        "properties": {
+          "erzeugungsart": {
+            "type": "string"
+          },
+          "foerderendedatum": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "leistung_kwp": {
+            "type": "string",
+            "format": "decimal"
+          },
+          "malo_id": {
+            "type": "string"
+          },
+          "tr_id": {
+            "type": "string"
+          }
+        }
+      },
       "AnlagenOhneMastr": {
         "type": "object",
         "description": "`list_plants_without_mastr`' answer, the largest plant first.",
         "required": [
-          "count",
+          "gesamt",
           "total_monthly_penalty_eur",
           "plants",
           "regulatory_note"
         ],
         "properties": {
-          "count": {
+          "gesamt": {
             "type": "integer",
-            "minimum": 0
+            "format": "int64",
+            "description": "How many plants match, on this page or not."
           },
           "plants": {
             "type": "array",
@@ -3453,7 +3574,14 @@
           "total_monthly_penalty_eur": {
             "type": "string",
             "format": "decimal",
-            "description": "The sum of `monthly_penalty_eur` over the plants that owe one."
+            "description": "The sum of `monthly_penalty_eur` over every matching plant that owes\none, on this page or not."
+          },
+          "weiter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `nach` for the next page; absent on the last."
           }
         }
       },
@@ -3543,13 +3671,14 @@
         "description": "`list_expiring`'s answer: active plants whose Förderung ends within\n`horizon_days`, the earliest Förderende first.",
         "required": [
           "horizon_days",
-          "count",
+          "gesamt",
           "plants"
         ],
         "properties": {
-          "count": {
+          "gesamt": {
             "type": "integer",
-            "minimum": 0
+            "format": "int64",
+            "description": "How many plants match, on this page or not."
           },
           "horizon_days": {
             "type": "integer",
@@ -3558,8 +3687,15 @@
           "plants": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/AnlageRow"
+              "$ref": "#/components/schemas/AnlageZeile"
             }
+          },
+          "weiter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `nach` for the next page; absent on the last."
           }
         }
       },
@@ -3818,7 +3954,7 @@
               "string",
               "null"
             ],
-            "description": "Last day it covers; open-ended when absent."
+            "description": "Last day it covers, at most 2026-12-31 (§ 101 Abs. 1 Satz 1 EEG 2027);\nabsent, it covers until then."
           },
           "nachweis_ref": {
             "type": "string",
@@ -4154,7 +4290,7 @@
         "required": [
           "billing_year",
           "billing_month",
-          "unsettled_count",
+          "gesamt",
           "plants"
         ],
         "properties": {
@@ -4166,15 +4302,23 @@
             "type": "integer",
             "format": "int32"
           },
+          "gesamt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many plants match, on this page or not."
+          },
           "plants": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/AnlageRow"
+              "$ref": "#/components/schemas/AnlageZeile"
             }
           },
-          "unsettled_count": {
-            "type": "integer",
-            "minimum": 0
+          "weiter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `nach` for the next page; absent on the last."
           }
         }
       },
@@ -4352,8 +4496,20 @@
         },
         "additionalProperties": false
       }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An access token of the issuer named in `[oidc]`, sent as `Authorization: Bearer <token>`. Its roles decide what it reaches."
+      }
     }
   },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
     {
       "name": "anlagen",

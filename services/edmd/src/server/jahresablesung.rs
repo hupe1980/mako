@@ -31,7 +31,7 @@ pub struct JahresablesungCampaignRequest {
 ///
 /// ## Pipeline
 ///
-/// 1. Query `marktd GET /api/v1/malos?bilanzierungsmethode=SLP&size=500` (paginated)
+/// 1. Query `marktd GET /api/v1/malos?bilanzierungsmethode=SLP&limit=500`, page by page
 ///    to enumerate SLP MaLos in the NB's grid area.
 /// 2. For each MaLo: check `ablese_auftraege` — skip those already having an
 ///    OFFEN/BEAUFTRAGT/AUSGEFUEHRT `JAHRESABLESUNG` for this year.
@@ -213,19 +213,17 @@ async fn enumerate_slp_malos(
     // reading filed in the wrong dimension is refused rather than stored.
     let mut malos: Vec<(String, crate::domain::Sparte)> = Vec::new();
     let mut refused: Vec<(String, Option<String>)> = Vec::new();
-    // `marktd` pages from 0 (`offset = page × size`); starting at 1 skips the
-    // first page, whose MaLos would receive no reading order.
-    let mut page = 0i64;
-    let page_size = 500i64;
+    let mut nach: Option<String> = None;
 
     loop {
-        let request = marktd.get("/api/v1/malos").query(&[
+        let mut query = vec![
             ("bilanzierungsmethode", "SLP".to_owned()),
             ("zuordnungstyp", "NB".to_owned()),
             ("rollencodenummer", nb_mp_id.to_owned()),
-            ("size", page_size.to_string()),
-            ("page", page.to_string()),
-        ]);
+            ("limit", "500".to_owned()),
+        ];
+        query.extend(nach.clone().map(|n| ("nach", n)));
+        let request = marktd.get("/api/v1/malos").query(&query);
         let body: serde_json::Value = match marktd.json(request).await {
             Ok(Some(v)) => v,
             // marktd knows no MaLos for this grid area — an empty campaign, not
@@ -237,15 +235,19 @@ async fn enumerate_slp_malos(
             }
         };
 
-        let items = match body.get("items").and_then(|v| v.as_array()) {
-            Some(a) => a.clone(),
-            None => break,
+        // An answer without its list, or one that does not say whether it is
+        // complete, would leave MaLos without a reading order and nobody told.
+        let (Some(items), Some(weiter)) = (body["items"].as_array(), body.get("weiter")) else {
+            return Err(CampaignError::Marktd(
+                "GET /api/v1/malos answered without `items` or `weiter`".to_owned(),
+            ));
         };
-        if items.is_empty() {
-            break;
+        // A record marktd cannot read has no Sparte to order a reading in.
+        for malo_id in body["undecodable"].as_array().into_iter().flatten() {
+            refused.extend(malo_id.as_str().map(|m| (m.to_owned(), None)));
         }
 
-        for item in &items {
+        for item in items {
             match campaign_item(item) {
                 Some(Ok(known)) => malos.push(known),
                 Some(Err(unknown)) => refused.push(unknown),
@@ -256,13 +258,18 @@ async fn enumerate_slp_malos(
             }
         }
 
-        // Check pagination — stop when we've retrieved all or hit max.
         let seen = (malos.len() + refused.len()) as i64;
-        let total: i64 = body.get("total").and_then(|v| v.as_i64()).unwrap_or(0);
-        if seen >= total || seen >= max_malos {
-            break;
+        match weiter.as_str() {
+            Some(next) if seen < max_malos => {
+                if nach.as_deref().is_some_and(|n| next <= n) {
+                    return Err(CampaignError::Marktd(format!(
+                        "GET /api/v1/malos does not advance past {next}"
+                    )));
+                }
+                nach = Some(next.to_owned());
+            }
+            _ => break,
         }
-        page += 1;
     }
 
     Ok((malos, refused))
@@ -547,22 +554,29 @@ mod tests {
         );
     }
 
-    /// A `marktd` stand-in paging `n` SLP MaLos the way `marktd` pages: from
-    /// page 0, `size` per page, with the total beside each page.
+    /// A `marktd` stand-in paging `n` SLP MaLos the way `marktd` pages: after
+    /// `nach`, `limit` at a time, `weiter` naming the next page.
     async fn marktd_with(n: usize) -> mako_service::http::Upstream {
         use axum::{Json, extract::Query, routing::get};
         use std::collections::HashMap;
         let app = axum::Router::new().route(
             "/api/v1/malos",
             get(move |Query(q): Query<HashMap<String, String>>| async move {
-                let page: usize = q["page"].parse().unwrap();
-                let size: usize = q["size"].parse().unwrap();
-                let items: Vec<_> = (page * size..((page + 1) * size).min(n))
+                let limit: usize = q["limit"].parse().unwrap();
+                let first = q.get("nach").map_or(0, |m| {
+                    m.trim_start_matches('M').parse::<usize>().unwrap() + 1
+                });
+                let last = n.min(first + limit);
+                let items: Vec<_> = (first..last)
                     .map(
                         |i| serde_json::json!({ "malo_id": format!("M{i:05}"), "sparte": "STROM" }),
                     )
                     .collect();
-                Json(serde_json::json!({ "items": items, "total": n, "page": page, "size": size }))
+                Json(serde_json::json!({
+                    "items": items,
+                    "undecodable": [],
+                    "weiter": (last < n).then(|| format!("M{:05}", last - 1)),
+                }))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -578,16 +592,16 @@ mod tests {
         )
     }
 
-    /// `marktd` pages from 0. Starting at 1 skips the first page, so with 501
-    /// MaLos the first 500 receive no § 40b Abs. 1 EnWG reading order.
+    /// Every page is read: a MaLo on a page left out receives no § 40b Abs. 1
+    /// EnWG reading order.
     #[tokio::test]
-    async fn the_first_page_is_enumerated() {
+    async fn every_page_is_enumerated() {
         let marktd = marktd_with(501).await;
         let (malos, _) = enumerate_slp_malos(&marktd, "9900000000001", 5_000)
             .await
             .expect("enumerates");
-        assert_eq!(malos.len(), 501, "every MaLo, not only the last page");
-        assert_eq!(malos[0].0, "M00000", "page 0 is the first page");
+        assert_eq!(malos.len(), 501, "every MaLo of both pages");
+        assert_eq!(malos[0].0, "M00000", "the first page is among them");
     }
 
     /// Exactly one page's worth is one page, and the ceiling still holds.

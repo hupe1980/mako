@@ -139,7 +139,7 @@ pub struct TestDelivery {
     /// How long it took, when it answered.
     pub latency_ms: Option<i32>,
     /// Why it was not delivered.
-    pub error: Option<String>,
+    pub error: Option<super::DeliveryError>,
 }
 
 /// The body of `POST /api/v1/webhooks/endpoints/{id}/replay`.

@@ -1,50 +1,346 @@
 {
-  "type": "object",
-  "additionalProperties": false,
-  "properties": {
-    "pid": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
+  "anyOf": [
+    {
+      "$ref": "#/$defs/AnnouncementAnswered"
     },
-    "melo_id": {
-      "type": "string"
+    {
+      "$ref": "#/$defs/AddressedMalo",
+      "description": "The NB confirmed the LF's order; the act and its report are due."
     },
-    "empfaengerrolle": {
-      "type": "string"
+    {
+      "$ref": "#/$defs/MeteringWork",
+      "description": "The MSB confirmed a 17011; the visit is due."
+    }
+  ],
+  "description": "An answer given or received while the process still has work to do.",
+  "title": "ProcessAnswered",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "AnnouncementAnswered": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "melo_id": {
+          "type": "string"
+        },
+        "empfaengerrolle": {
+          "type": "string"
+        },
+        "own_role": {
+          "type": "string"
+        },
+        "partner_mp_id": {
+          "type": "string"
+        },
+        "answer_context": {
+          "type": "string"
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "antwortcode": {
+          "type": "string"
+        },
+        "codeliste": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pid",
+        "melo_id",
+        "empfaengerrolle",
+        "own_role",
+        "partner_mp_id",
+        "answer_context",
+        "sparte",
+        "antwortcode",
+        "codeliste"
+      ],
+      "description": "`E_0233` decision received by the gMSB while the LF/NB notices remain due."
     },
-    "own_role": {
-      "type": "string"
+    "AddressedMalo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "own_role": {
+          "type": "string"
+        },
+        "own_mp_id": {
+          "type": "string"
+        },
+        "partner_mp_id": {
+          "type": "string"
+        },
+        "answer_context": {
+          "type": "string"
+        },
+        "market_reference": {
+          "$ref": "#/$defs/MarketReference"
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "completed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "When an `executed` Sperrung or Entsperrung was done."
+        },
+        "msb_mp_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The MSB an executed Sperrung or Entsperrung was reported to beside the\nLF. Absent on an `executed` outcome, no MSB was told."
+        }
+      },
+      "required": [
+        "pid",
+        "sparte",
+        "own_role",
+        "own_mp_id",
+        "partner_mp_id",
+        "answer_context",
+        "market_reference",
+        "malo_id"
+      ]
     },
-    "partner_mp_id": {
-      "type": "string"
+    "MarketReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string",
+          "description": "BGM document number.",
+          "minLength": 1,
+          "maxLength": 35
+        },
+        "transaction": {
+          "type": "string",
+          "description": "Original CNI or IDE, omitted for REQOTE, QUOTES, ORDERS and ORDRSP.",
+          "minLength": 1,
+          "maxLength": 35
+        },
+        "sender": {
+          "$ref": "#/$defs/MarketParty",
+          "description": "Party sending the original."
+        },
+        "receiver": {
+          "$ref": "#/$defs/MarketParty",
+          "description": "Party the original addresses."
+        },
+        "direction": {
+          "$ref": "#/$defs/Direction",
+          "description": "Direction of the original from this deployment."
+        },
+        "pruefidentifikator": {
+          "type": "string",
+          "description": "Prüfidentifikator when the message carries one.",
+          "pattern": "^[0-9]{5}$"
+        }
+      },
+      "required": [
+        "document",
+        "sender",
+        "receiver",
+        "direction"
+      ],
+      "description": "The document, transaction and addressed parties of the original message.",
+      "if": {
+        "required": [
+          "pruefidentifikator"
+        ],
+        "properties": {
+          "pruefidentifikator": {
+            "pattern": "^(15|17|19|35)[0-9]{3}$"
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "transaction"
+        ]
+      }
     },
-    "answer_context": {
-      "type": "string"
+    "MarketParty": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "MP-ID on the original message.",
+          "pattern": "^[0-9]{13}$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Market role on the original message.",
+          "minLength": 2,
+          "maxLength": 8
+        }
+      },
+      "required": [
+        "id",
+        "role"
+      ],
+      "description": "A participant addressed in one market role."
     },
-    "sparte": {
-      "type": "string"
+    "Direction": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "inbound",
+          "description": "Received by this deployment."
+        },
+        {
+          "type": "string",
+          "const": "outbound",
+          "description": "Sent by this deployment."
+        }
+      ],
+      "description": "Direction from the perspective of the local party."
     },
-    "antwortcode": {
-      "type": "string"
-    },
-    "codeliste": {
-      "type": "string"
+    "MeteringWork": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "own_role": {
+          "type": "string"
+        },
+        "own_mp_id": {
+          "type": "string"
+        },
+        "partner_mp_id": {
+          "type": "string",
+          "description": "The NB or LF that ordered."
+        },
+        "answer_context": {
+          "type": "string"
+        },
+        "document_number": {
+          "type": "string",
+          "description": "The Auftrag's `BGM` DE 1004."
+        },
+        "market_reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketReference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "From the answer on: the 17011 does not say in which Marktrolle its\nsender ordered, the MSB states it when it answers."
+        },
+        "melo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "produkte": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`SG29 PIA+5` — the ordered Produkt-Codes."
+        },
+        "fruehestens_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "First day of the ordered period.",
+          "format": "date"
+        },
+        "spaetestens_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Last day of the ordered period.",
+          "format": "date"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`rejected`, `executed` or `failed`."
+        },
+        "besuch_am": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The day of the visit the outcome rests on.",
+          "format": "date"
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "sparte",
+        "own_role",
+        "own_mp_id",
+        "partner_mp_id",
+        "answer_context",
+        "document_number",
+        "melo_id",
+        "produkte"
+      ],
+      "description": "The MSB's Auftrag Änderung der Technik (ORDERS 17011): what is to be done\nat which Messlokation in which period, and what came of it."
     }
   },
-  "required": [
-    "pid",
-    "melo_id",
-    "empfaengerrolle",
-    "own_role",
-    "partner_mp_id",
-    "answer_context",
-    "sparte",
-    "antwortcode",
-    "codeliste"
-  ],
-  "description": "E_0233 decision received by the gMSB while the LF/NB notices remain due.",
-  "title": "ProcessAnsweredData",
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.answered.json"
 }

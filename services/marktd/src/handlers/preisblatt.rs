@@ -35,7 +35,7 @@ use super::{Claims, Tenant};
 /// The preisblatt repo extension type injected via Axum `Extension`.
 pub type PreisblattRepoExt = Arc<PgPreisblattRepository>;
 
-/// PRICAT version history + dispatch repo extension type.
+/// PRICAT version history repo extension type.
 pub type PriCatRepoExt = Arc<PgPriCatRepository>;
 
 // ── DTOs ─────────────────────────────────────────────────────────────────────
@@ -226,8 +226,8 @@ pub async fn put_preisblatt(
 
     // The durable price sheet, its PRICAT version snapshot and the
     // de.mako.markt.pricat.published event commit in ONE transaction. A detached
-    // best-effort task would let the two stores diverge and drop the PRICAT
-    // 27003 dispatch to the LFs while the operator still saw 204.
+    // best-effort task would let the two stores diverge and lose the event
+    // while the operator still saw 204.
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
         Err(e) => return failure(e),

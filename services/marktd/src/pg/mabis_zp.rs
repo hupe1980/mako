@@ -2,10 +2,24 @@
 
 use mako_markt::{error::MdmError, repository::MabisZpRecord};
 use sqlx::{PgPool, Row, postgres::PgRow};
+use time::Date;
 
 #[derive(Clone, Debug)]
 pub struct PgMabisZpRepository {
     pool: PgPool,
+}
+
+fn map_row(row: &PgRow) -> Result<MabisZpRecord, sqlx::Error> {
+    Ok(MabisZpRecord {
+        bilanzierungsgebiet: row.try_get("bilanzierungsgebiet")?,
+        bilanzkreis: row.try_get("bilanzkreis")?,
+        zeitreihentyp: row.try_get("zeitreihentyp")?,
+        mabis_zp_id: row.try_get("mabis_zp_id")?,
+        aktiviert_ab: row.try_get("aktiviert_ab")?,
+        deaktiviert_ab: row.try_get("deaktiviert_ab")?,
+        source: row.try_get("source")?,
+        tenant: row.try_get("tenant")?,
+    })
 }
 
 impl PgMabisZpRepository {
@@ -13,84 +27,81 @@ impl PgMabisZpRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-}
 
-fn map_row(row: &PgRow) -> Result<MabisZpRecord, sqlx::Error> {
-    Ok(MabisZpRecord {
-        bilanzierungsgebiet: row.try_get("bilanzierungsgebiet")?,
-        mabis_zp_id: row.try_get("mabis_zp_id")?,
-        source: row.try_get("source")?,
-        tenant: row.try_get("tenant")?,
-        updated_at: row.try_get("updated_at")?,
-    })
-}
-
-impl PgMabisZpRepository {
-    /// Insert or replace the assignment for a Bilanzierungsgebiet.
+    /// Insert or replace the activation that starts on `aktiviert_ab` for the
+    /// record's combination.
     ///
-    /// Idempotent; `updated_at` is set by the implementation.
-    pub async fn upsert(&self, rec: MabisZpRecord) -> Result<(), MdmError> {
+    /// # Errors
+    ///
+    /// [`MdmError::Unprocessable`] when the entry breaks a constraint: a window
+    /// that overlaps another, a Zählpunkt that stands for another combination.
+    pub async fn upsert(&self, rec: &MabisZpRecord) -> Result<(), MdmError> {
         sqlx::query(
             r#"
             INSERT INTO mabis_zaehlpunkte
-                (bilanzierungsgebiet, tenant, mabis_zp_id, source, updated_at)
-            VALUES ($1, $2, $3, $4, now())
-            ON CONFLICT (bilanzierungsgebiet, tenant)
+                (tenant, bilanzierungsgebiet, bilanzkreis, zeitreihentyp, mabis_zp_id,
+                 aktiviert_ab, deaktiviert_ab, source, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+            ON CONFLICT (tenant, bilanzierungsgebiet, bilanzkreis, zeitreihentyp, aktiviert_ab)
             DO UPDATE SET
-                mabis_zp_id = EXCLUDED.mabis_zp_id,
-                source      = EXCLUDED.source,
-                updated_at  = now()
+                mabis_zp_id    = EXCLUDED.mabis_zp_id,
+                deaktiviert_ab = EXCLUDED.deaktiviert_ab,
+                source         = EXCLUDED.source,
+                updated_at     = now()
             "#,
         )
-        .bind(&rec.bilanzierungsgebiet)
         .bind(&rec.tenant)
+        .bind(&rec.bilanzierungsgebiet)
+        .bind(&rec.bilanzkreis)
+        .bind(&rec.zeitreihentyp)
         .bind(&rec.mabis_zp_id)
+        .bind(rec.aktiviert_ab)
+        .bind(rec.deaktiviert_ab)
         .bind(&rec.source)
         .execute(&self.pool)
         .await
-        .map_err(|e| MdmError::Internal(e.to_string()))?;
+        .map_err(|e| {
+            let foreign = e.as_database_error().and_then(|db| db.constraint())
+                == Some("mabis_zp_one_combination");
+            if foreign {
+                MdmError::Unprocessable {
+                    reason: format!(
+                        "MaBiS-Zählpunkt {} already stands for another combination of \
+                         Bilanzierungsgebiet, Bilanzkreis and Zeitreihentyp",
+                        rec.mabis_zp_id
+                    ),
+                }
+            } else {
+                super::write_error(e)
+            }
+        })?;
         Ok(())
     }
 
-    /// Return the assignment for a Bilanzierungsgebiet, or `None`.
+    /// The tenant's activations, or only those in force on `stichtag`, by
+    /// combination.
     ///
-    /// `None` is the signal to refuse the submission — never to fall back to the
-    /// Bilanzierungsgebiet EIC.
-    pub async fn find(
+    /// # Errors
+    ///
+    /// Propagates database errors.
+    pub async fn list(
         &self,
-        bilanzierungsgebiet: &str,
         tenant: &str,
-    ) -> Result<Option<MabisZpRecord>, MdmError> {
-        let row = sqlx::query(
-            r#"
-            SELECT bilanzierungsgebiet, tenant, mabis_zp_id, source, updated_at
-            FROM mabis_zaehlpunkte
-            WHERE bilanzierungsgebiet = $1 AND tenant = $2
-            "#,
-        )
-        .bind(bilanzierungsgebiet)
-        .bind(tenant)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| MdmError::Internal(e.to_string()))?;
-
-        row.as_ref()
-            .map(map_row)
-            .transpose()
-            .map_err(|e| MdmError::Internal(e.to_string()))
-    }
-
-    /// Every assignment for a tenant, ascending by Bilanzierungsgebiet.
-    pub async fn list(&self, tenant: &str) -> Result<Vec<MabisZpRecord>, MdmError> {
+        stichtag: Option<Date>,
+    ) -> Result<Vec<MabisZpRecord>, MdmError> {
         let rows = sqlx::query(
             r#"
-            SELECT bilanzierungsgebiet, tenant, mabis_zp_id, source, updated_at
+            SELECT tenant, bilanzierungsgebiet, bilanzkreis, zeitreihentyp, mabis_zp_id,
+                   aktiviert_ab, deaktiviert_ab, source
             FROM mabis_zaehlpunkte
             WHERE tenant = $1
-            ORDER BY bilanzierungsgebiet
+              AND ($2::date IS NULL
+                   OR daterange(aktiviert_ab, deaktiviert_ab, '[)') @> $2::date)
+            ORDER BY bilanzierungsgebiet, bilanzkreis, zeitreihentyp, aktiviert_ab
             "#,
         )
         .bind(tenant)
+        .bind(stichtag)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| MdmError::Internal(e.to_string()))?;

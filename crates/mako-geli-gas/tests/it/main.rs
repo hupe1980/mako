@@ -9,5 +9,6 @@ mod invoic;
 mod lieferbeginn;
 mod no_gas_anerkennungsmeldung;
 mod sperrung;
+mod sperrung_nb;
 mod stornierung_routing;
 mod utilmd;
