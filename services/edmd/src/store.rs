@@ -26,7 +26,7 @@ use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 use time::{Date, OffsetDateTime};
 
-use metering::{MeterInterval, ObisCode, Unit};
+use metering::{MeterInterval, ObisCode};
 use meterstore::delivery::{MeasurementSeries, MeasurementSource};
 use meterstore::encode::StoredSeries;
 use meterstore::{
@@ -498,26 +498,44 @@ pub async fn build_stores(
     Ok((catalog.scoped(TENANT_COL, tenant).await?, cold_tier))
 }
 
-/// Let the hot tables hold every unit an OBIS-Kennzahl can name.
+/// The hot tables, each with the statement that lets it hold every unit an
+/// OBIS-Kennzahl can name.
+const UNIT_CHECKS: [(&str, &str); 3] = [
+    (
+        READS_TABLE,
+        "ALTER TABLE meter_reads_versions DROP CONSTRAINT IF EXISTS unit_known, \
+         ADD CONSTRAINT unit_known CHECK \
+         (unit IN ('KWH', 'KVARH', 'KW', 'KVAR', 'M3', 'KWH_PER_M3', 'ONE'))",
+    ),
+    (
+        TYP2_TABLE,
+        "ALTER TABLE esa_typ2_reads_versions DROP CONSTRAINT IF EXISTS unit_known, \
+         ADD CONSTRAINT unit_known CHECK \
+         (unit IN ('KWH', 'KVARH', 'KW', 'KVAR', 'M3', 'KWH_PER_M3', 'ONE'))",
+    ),
+    (
+        ZSG_TABLE,
+        "ALTER TABLE meter_readings_versions DROP CONSTRAINT IF EXISTS unit_known, \
+         ADD CONSTRAINT unit_known CHECK \
+         (unit IN ('KWH', 'KVARH', 'KW', 'KVAR', 'M3', 'KWH_PER_M3', 'ONE'))",
+    ),
+];
+
+/// Widen meterstore's `unit_known` check on every hot table.
 ///
 /// meterstore's encoder requires a reactive register in `KVARH`, while the
-/// `unit_known` check it renders lists only the units a Sparte is measured or
-/// billed in, so every kvarh write is refused. The encoder still holds each unit
-/// against its code.
+/// check it renders lists only the units a Sparte is measured or billed in, so
+/// every kvarh write is refused. The encoder still holds each unit against its
+/// code.
 async fn admit_every_unit(database_url: &str) -> anyhow::Result<()> {
     use sqlx::Connection as _;
-    let codes = Unit::CODES
-        .iter()
-        .map(|code| format!("'{code}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
     let mut conn = sqlx::PgConnection::connect(database_url).await?;
     let mut tx = conn.begin().await?;
     // Two replicas starting together take turns.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('edmd:unit_known'))")
         .execute(&mut *tx)
         .await?;
-    for table in [READS_TABLE, TYP2_TABLE, ZSG_TABLE] {
+    for (table, widen) in UNIT_CHECKS {
         let admits: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_constraint \
               WHERE conrelid = to_regclass($1) AND conname = 'unit_known' \
@@ -527,12 +545,7 @@ async fn admit_every_unit(database_url: &str) -> anyhow::Result<()> {
         .fetch_one(&mut *tx)
         .await?;
         if !admits {
-            sqlx::query(mako_service::sql::dynamic(format!(
-                "ALTER TABLE {table} DROP CONSTRAINT IF EXISTS unit_known, \
-                 ADD CONSTRAINT unit_known CHECK (unit IN ({codes}))"
-            )))
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query(widen).execute(&mut *tx).await?;
         }
     }
     tx.commit().await?;
@@ -3102,6 +3115,20 @@ mod tests {
         let smallest_stated =
             version_of(Some(10_000_000_000_000), datetime!(2020-01-01 0:00 UTC)).expect("version");
         assert!(smallest_stated.get() > fallback.get());
+    }
+
+    /// A unit missing from a table's check refuses every reading in it.
+    #[test]
+    fn each_hot_table_admits_every_unit_metering_names() {
+        for (table, widen) in UNIT_CHECKS {
+            assert!(
+                widen.starts_with(&format!("ALTER TABLE {table} ")),
+                "{widen}"
+            );
+            for code in metering::Unit::CODES {
+                assert!(widen.contains(&format!("'{code}'")), "{table}: {code}");
+            }
+        }
     }
 
     /// Gas balances on the Gastag, electricity on the calendar day.

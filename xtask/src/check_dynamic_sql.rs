@@ -27,11 +27,6 @@ const SITES: &[(&str, usize, &str)] = &[
     ("crates/mako-service/src/subscriptions/routes.rs", 7, SPLICE),
     ("crates/mako-service/src/subscriptions/worker.rs", 2, SPLICE),
     ("services/accountingd/src/pg.rs", 9, SPLICE),
-    (
-        "services/edmd/src/store.rs",
-        1,
-        "an ALTER TABLE over edmd's own table names and metering's unit codes; DDL binds nothing",
-    ),
     ("services/einsd/src/pg_einspeiser.rs", 3, SPLICE),
     (
         "services/einsd/tests/it/settlement_integration.rs",
